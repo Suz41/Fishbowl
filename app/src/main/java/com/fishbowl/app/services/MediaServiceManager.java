@@ -4200,13 +4200,14 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private String postJsonWithResponse(String urlStr, String jsonBody) {
         HttpURLConnection conn = null;
         try {
+            final String key = extractApiKey(urlStr);
+            urlStr = ApiKeyRedactor.stripFromUrl(urlStr);
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
-            String key = extractApiKey(urlStr);
             if (key != null) conn.setRequestProperty("X-Api-Key", key);
             conn.setDoOutput(true);
             conn.getOutputStream().write(jsonBody.getBytes(StandardCharsets.UTF_8));
@@ -5462,12 +5463,13 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private String httpGet(String urlStr) throws Exception {
         HttpURLConnection conn = null;
         try {
+            final String key = extractApiKey(urlStr);
+            urlStr = ApiKeyRedactor.stripFromUrl(urlStr);
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(3000);
             conn.setRequestMethod("GET");
-            String key = extractApiKey(urlStr);
             if (key != null) {
                 conn.setRequestProperty("X-Api-Key", key);
             }
@@ -5488,13 +5490,14 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private boolean postJson(String urlStr, String jsonBody, int timeoutMs) {
         HttpURLConnection conn = null;
         try {
+            final String key = extractApiKey(urlStr);
+            urlStr = ApiKeyRedactor.stripFromUrl(urlStr);
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
-            String key = extractApiKey(urlStr);
             if (key != null) {
                 conn.setRequestProperty("X-Api-Key", key);
             }
@@ -5504,7 +5507,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 String err = readStreamSafe(conn.getErrorStream());
-                Log.w(TAG, "postJson failed HTTP " + code + " for " + urlStr + " (response: " + err + ")");
+                Log.w(TAG, "postJson failed HTTP " + code + " for " + urlStr + " (response: " + ApiKeyRedactor.redact(err) + ")");
                 return false;
             }
             return true;
@@ -5519,13 +5522,14 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private boolean putJson(String urlStr, String jsonBody) {
         HttpURLConnection conn = null;
         try {
+            final String key = extractApiKey(urlStr);
+            urlStr = ApiKeyRedactor.stripFromUrl(urlStr);
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
             conn.setRequestMethod("PUT");
             conn.setRequestProperty("Content-Type", "application/json");
-            String key = extractApiKey(urlStr);
             if (key != null) {
                 conn.setRequestProperty("X-Api-Key", key);
             }
@@ -5535,7 +5539,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 String err = readStreamSafe(conn.getErrorStream());
-                Log.w(TAG, "putJson failed HTTP " + code + " for " + urlStr + " (response: " + err + ")");
+                Log.w(TAG, "putJson failed HTTP " + code + " for " + urlStr + " (response: " + ApiKeyRedactor.redact(err) + ")");
                 return false;
             }
             return true;
@@ -5550,12 +5554,13 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private boolean httpDelete(String urlStr) {
         HttpURLConnection conn = null;
         try {
+            final String key = extractApiKey(urlStr);
+            urlStr = ApiKeyRedactor.stripFromUrl(urlStr);
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("DELETE");
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
-            String key = extractApiKey(urlStr);
             if (key != null) {
                 conn.setRequestProperty("X-Api-Key", key);
             }
