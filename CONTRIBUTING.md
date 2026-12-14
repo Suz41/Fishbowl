@@ -46,7 +46,7 @@ To contribute code to Fishbowl:
    - Maintain backwards compatibility across Android 5.0 through Android 16 (API 21 to 36).
 5. **Verify on Physical Hardware:**
    - Build and test on a physical ARM64 Android device.
-   - Confirm `./gradlew assembleDebug` and `./gradlew assembleRelease` pass with zero errors.
+   - Confirm `./gradlew assembleDebug` and `./gradlew assembleRelease -PvalidateReleaseCompilation=true` pass with zero errors.
 6. **Submit a Pull Request:** Open a PR against `main` with a clear explanation of changes, test evidence, and related issue numbers.
 
 ---
@@ -84,7 +84,10 @@ cd Fishbowl
 # Install directly to connected device
 adb install -r -d app/build/outputs/apk/debug/Fishbowl-*-debug-*.apk
 
-# Compile production release universal APK
+# Check that release code compiles (signed with the public testkey, do not publish)
+./gradlew assembleRelease -PvalidateReleaseCompilation=true
+
+# Compile production release universal APK (needs FISHBOWL_RELEASE_KEYSTORE_PATH)
 ./gradlew assembleRelease
 ```
 
@@ -93,7 +96,7 @@ adb install -r -d app/build/outputs/apk/debug/Fishbowl-*-debug-*.apk
 ## Pull Request Checklist
 
 Before submitting your pull request, verify:
-- [ ] Code builds cleanly with `./gradlew assembleDebug` and `./gradlew assembleRelease`.
+- [ ] Code builds cleanly with `./gradlew assembleDebug` and `./gradlew assembleRelease -PvalidateReleaseCompilation=true`.
 - [ ] No emojis in code, commits, comments, or documentation.
 - [ ] UI changes adhere to the Pure Dark Mode palette (`#121316`, `#1E2025`, `#272930`, `#00A4DC`).
 - [ ] Storage paths respect Android SELinux constraints (test external drive handling if applicable).

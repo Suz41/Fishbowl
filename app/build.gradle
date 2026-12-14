@@ -94,8 +94,7 @@ android {
         release {
             // Secure production keystore resolution:
             // Prioritizes environment variables (CI secrets) or project properties.
-            // Refuses silent testkey fallback when running release tasks in CI.
-            def isCi = (System.getenv("CI") == "true" || System.getenv("GITHUB_ACTIONS") == "true" || project.hasProperty("CI") || project.hasProperty("FISHBOWL_CI"))
+            // Refuses silent testkey fallback for release tasks, in CI and locally.
             def isReleaseTask = gradle.startParameter.taskNames.any { it.contains("Release") }
             def releaseKeyStorePath = System.getenv("FISHBOWL_RELEASE_KEYSTORE_PATH") ?: (project.findProperty("FISHBOWL_RELEASE_KEYSTORE_PATH") ?: null)
             def isReleaseValidation = project.hasProperty("validateReleaseCompilation") ||
@@ -106,11 +105,11 @@ android {
                 keyAlias System.getenv("FISHBOWL_RELEASE_KEY_ALIAS") ?: (project.findProperty("FISHBOWL_RELEASE_KEY_ALIAS") ?: 'alias')
                 storePassword System.getenv("FISHBOWL_RELEASE_STORE_PASSWORD") ?: (project.findProperty("FISHBOWL_RELEASE_STORE_PASSWORD") ?: '')
                 keyPassword System.getenv("FISHBOWL_RELEASE_KEY_PASSWORD") ?: (project.findProperty("FISHBOWL_RELEASE_KEY_PASSWORD") ?: '')
-            } else if (isCi && isReleaseTask && !isReleaseValidation) {
-                throw new GradleException("FISHBOWL_RELEASE_KEYSTORE_PATH must be configured in CI for release builds! Refusing to sign production release APK with untrusted debug testkey.")
+            } else if (isReleaseTask && !isReleaseValidation) {
+                throw new GradleException("FISHBOWL_RELEASE_KEYSTORE_PATH must be configured for release builds: the debug testkey is public, so anyone can sign an update to an APK that uses it. To only check that release code compiles, add -PvalidateReleaseCompilation=true.")
             } else {
-                if (isCi && isReleaseTask) {
-                    logger.warn("[SECURITY NOTICE] Release compilation validation build in CI: FISHBOWL_RELEASE_KEYSTORE_PATH not configured. Signing with untrusted testkey for compilation validation only. This artifact must NOT be published as a production release!")
+                if (isReleaseTask) {
+                    logger.warn("[SECURITY NOTICE] Release compilation validation build: FISHBOWL_RELEASE_KEYSTORE_PATH not configured. Signing with untrusted testkey for compilation validation only. This artifact must NOT be published as a production release!")
                 }
                 storeFile file('testkey_untrusted.jks')
                 keyAlias 'alias'

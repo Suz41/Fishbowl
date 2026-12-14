@@ -104,7 +104,8 @@ cd Fishbowl
 # Assemble debug APK
 ./gradlew assembleDebug
 
-# Assemble release APK (with Proguard/R8 shrinking)
+# Assemble release APK (with Proguard/R8 shrinking).
+# Needs FISHBOWL_RELEASE_KEYSTORE_PATH; to only check that it compiles, add -PvalidateReleaseCompilation=true
 ./gradlew assembleRelease
 ```
 

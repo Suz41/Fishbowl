@@ -119,11 +119,3 @@ jobs:
           name: debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 7
-
-      - name: Upload Release Validation Artifact
-        uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: release-validation-apk
-          path: app/build/outputs/apk/release/*.apk
-          retention-days: 3
