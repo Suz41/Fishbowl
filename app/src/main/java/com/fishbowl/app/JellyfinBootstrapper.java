@@ -432,6 +432,65 @@ public class JellyfinBootstrapper {
         } catch (Throwable ignored) {}
     }
 
+    /**
+     * Bundle files that are 4 KB aligned, so they would not load on 16 KB page devices.
+     * Replacements live under assets/webp16k/ with the same paths as under $PREFIX.
+     */
+    static final String[] ALIGNED_WEBP_FILES = {
+            "lib/libsharpyuv.so", "lib/libwebp.so", "lib/libwebpdecoder.so", "lib/libwebpdemux.so",
+            "lib/libwebpmux.so", "bin/cwebp", "bin/dwebp", "bin/gif2webp", "bin/img2webp",
+            "bin/webpinfo", "bin/webpmux"
+    };
+
+    interface AssetSource {
+        InputStream open(String path) throws java.io.IOException;
+    }
+
+    /** Puts the 16 KB aligned WebP files over the bundled ones. Cheap when already done. */
+    public static void deployAlignedWebp(Context context) {
+        if (context == null) return;
+        deployAlignedWebp(context.getAssets()::open, TermuxConstants.TERMUX_PREFIX_DIR);
+    }
+
+    static void deployAlignedWebp(AssetSource assets, File prefixDir) {
+        for (String path : ALIGNED_WEBP_FILES) {
+            File target = new File(prefixDir, path);
+            if (!target.exists()) continue; // only replace what the bundle installed
+            File tmp = new File(target.getParentFile(), "." + target.getName() + ".tmp");
+            try {
+                byte[] wanted;
+                try (InputStream in = assets.open("webp16k/" + path)) {
+                    wanted = readFully(in);
+                }
+                try (InputStream in = new java.io.FileInputStream(target)) {
+                    if (java.util.Arrays.equals(wanted, readFully(in))) continue;
+                }
+                try (OutputStream out = new FileOutputStream(tmp)) {
+                    out.write(wanted);
+                }
+                ensureExecutablePermissions(tmp);
+                // Rename replaces the file in one step on Android; not every filesystem allows that
+                if (!tmp.renameTo(target) && !(target.delete() && tmp.renameTo(target))) {
+                    Log.w(TAG, "Could not replace " + target);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Could not replace " + target + ": " + t.getMessage());
+            } finally {
+                if (tmp.exists()) tmp.delete();
+            }
+        }
+    }
+
+    private static byte[] readFully(InputStream in) throws java.io.IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int r;
+        while ((r = in.read(buf)) != -1) {
+            out.write(buf, 0, r);
+        }
+        return out.toByteArray();
+    }
+
     public static boolean initializeIfNeeded(Context context) {
         return initializeIfNeeded(context, null);
     }
