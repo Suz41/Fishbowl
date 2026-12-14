@@ -822,6 +822,8 @@ public class JellyfinController {
             }
             BackupRestoreManager.autoRestoreJellyfinDatabaseIfNeeded(ctx != null ? ctx : appContext);
             JellyfinBootstrapper.ensureNativeLibrarySymlinks();
+            JellyfinBootstrapper.deployAlignedWebp(ctx != null ? ctx : appContext);
+            TmdbHost.apply(TermuxConstants.TERMUX_PREFIX_DIR);
 
             File homeDir     = TermuxConstants.TERMUX_HOME_DIR;
             File configDir   = new File(homeDir, ".config/jellyfin");

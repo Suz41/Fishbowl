@@ -541,7 +541,7 @@ public final class FishbowlActivity extends AppCompatActivity
         if ("com.fishbowl.app.ACTION_START_SERVICE".equals(action)) {
             String svcId = intent.getStringExtra("service_id");
             if (svcId != null) {
-                MediaServiceManager.getInstance(this).startService(svcId);
+                MediaServiceManager.getInstance(this).startServiceByUser(svcId);
             }
         } else if ("com.fishbowl.app.ACTION_START_ALL_SERVICES".equals(action)) {
             MediaServiceManager.getInstance(this).startAllServices();
@@ -2690,7 +2690,7 @@ public final class FishbowlActivity extends AppCompatActivity
                         mgr.stopService(id);
                     } else {
                         Toast.makeText(this, "Starting " + name + "...", Toast.LENGTH_SHORT).show();
-                        mgr.startService(id);
+                        mgr.startServiceByUser(id);
                     }
                 }
             }
@@ -4646,7 +4646,7 @@ public final class FishbowlActivity extends AppCompatActivity
                     Toast.makeText(this, "Starting companion media stack...", Toast.LENGTH_SHORT).show();
                     for (ManagedService is : installedServices) {
                         if (!is.isRunning() && !is.isStarting()) {
-                            mgr.startService(is.getId());
+                            mgr.startServiceByUser(is.getId());
                         }
                     }
                     mainHandler.postDelayed(() -> {
@@ -4892,7 +4892,7 @@ public final class FishbowlActivity extends AppCompatActivity
                 if (isJellyfin) {
                     triggerServerAction(JellyfinServerService.ACTION_START);
                 } else {
-                    MediaServiceManager.getInstance(this).startService(svc.getId());
+                    MediaServiceManager.getInstance(this).startServiceByUser(svc.getId());
                 }
                 mainHandler.postDelayed(() -> {
                     refreshServicesTabUI();
@@ -5339,7 +5339,7 @@ public final class FishbowlActivity extends AppCompatActivity
                     if (isJellyfin) {
                         triggerServerAction(JellyfinServerService.ACTION_START);
                     } else {
-                        MediaServiceManager.getInstance(this).startService(svc.getId());
+                        MediaServiceManager.getInstance(this).startServiceByUser(svc.getId());
                     }
                     mainHandler.postDelayed(() -> {
                         refreshServicesTabUI();
@@ -5419,7 +5419,7 @@ public final class FishbowlActivity extends AppCompatActivity
 
         if (!svc.isRunning()) {
             Toast.makeText(this, "Starting " + svc.getDisplayName() + "...", Toast.LENGTH_SHORT).show();
-            MediaServiceManager.getInstance(this).startService(svc.getId());
+            MediaServiceManager.getInstance(this).startServiceByUser(svc.getId());
             refreshServicesTabUI();
             refreshHomeServicesBadge();
         }
@@ -7517,6 +7517,7 @@ public final class FishbowlActivity extends AppCompatActivity
             }
 
             JellyfinBootstrapper.deployMonoPosixHelper(this, new File(prefix, "lib"), parent);
+            JellyfinBootstrapper.deployMonoUnix(new File(getApplicationInfo().nativeLibraryDir), parent);
 
             File jfConfig = new File(prefix, "lib/jellyfin/jellyfin.runtimeconfig.json");
             File targetCfg = new File(parent, baseName + ".runtimeconfig.json");
@@ -8170,7 +8171,7 @@ public final class FishbowlActivity extends AppCompatActivity
             for (String id : servicesToStart) {
                 ManagedService svc = mgr.getService(id);
                 if (svc != null && svc.isEnabled() && !svc.isRunning() && svc.isInstalled()) {
-                    mgr.startService(id);
+                    mgr.startServiceByUser(id);
                     try { Thread.sleep(1200); } catch (InterruptedException ignored) {}
                 }
             }
@@ -8191,7 +8192,7 @@ public final class FishbowlActivity extends AppCompatActivity
             for (String id : servicesToStart) {
                 ManagedService svc = mgr.getService(id);
                 if (svc != null && svc.isEnabled() && !svc.isRunning() && svc.isInstalled()) {
-                    mgr.startService(id);
+                    mgr.startServiceByUser(id);
                     try { Thread.sleep(1200); } catch (InterruptedException ignored) {}
                 }
             }

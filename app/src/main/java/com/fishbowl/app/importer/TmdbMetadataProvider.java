@@ -26,7 +26,7 @@ public final class TmdbMetadataProvider implements MovieMetadataProvider {
     private static final String TAG = "TmdbMetadataProvider";
     public static final String PREF_NAME = "fishbowl_importer";
     public static final String KEY_TMDB_API_KEY = "tmdb_api_key";
-    private static final String TMDB_SEARCH_URL = "https://api.themoviedb.org/3/search/movie";
+    private static final String TMDB_SEARCH_URL = "https://api.tmdb.org/3/search/movie";
     private static final String TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w342";
 
     @Override

@@ -14,6 +14,8 @@ In accordance with Section 6 of the GNU General Public License v3.0 (*Conveying 
 | :--- | :--- | :--- | :--- |
 | **Jellyfin Media Server Core** | `12.4.0` (ARM64) | [jellyfin/jellyfin](https://github.com/jellyfin/jellyfin) | GNU GPLv3 |
 | **Microsoft .NET Runtime Engine** | `10.0.12` (ARM64 Bionic) | [dotnet/runtime](https://github.com/dotnet/runtime) | MIT License |
+| **Mono.Unix Native Library** | `7.1.0.256` (`libMono.Unix.so`, ARM64 Android, relinked for 16 KB pages with NDK r29 from `libMono.Unix.a` in NuGet `Openur.Mono.Unix`, SHA-256 `98aa20cc117abb3a01e039bad0efe9153b58b7837d200da2638fd3e0c104795b`) | [mono/mono.posix](https://github.com/mono/mono.posix) | MIT License |
+| **libwebp** | `1.6.0` (ARM64 Android, 16 KB aligned, from Termux package `1.6.0.0.0.1+really1.6.0`) | [webmproject/libwebp](https://github.com/webmproject/libwebp) | BSD 3-Clause |
 | **Jellyfin FFmpeg Engine** | `7.1.4-Jellyfin` (ARM64) | [jellyfin/jellyfin-ffmpeg](https://github.com/jellyfin/jellyfin-ffmpeg) | GNU GPLv3 / LGPLv3 |
 | **Radarr** | `6.4.4` (ARM64) | [Radarr/Radarr](https://github.com/Radarr/Radarr) | GNU GPLv3 |
 | **Sonarr** | `4.0.9` (ARM64) | [Sonarr/Sonarr](https://github.com/Sonarr/Sonarr) | GNU GPLv3 |
@@ -74,6 +76,18 @@ In accordance with Section 6 of the GNU General Public License v3.0 (*Conveying 
 - **Copyright:** (c) 2011–2016 Jack Palevich
 - **License:** Apache License, Version 2.0
 - **Source:** <https://github.com/jackpal/Android-Terminal-Emulator>
+
+### libwebp
+
+Copyright (c) 2010, Google Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+- Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+- Neither the name of Google nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Microsoft .NET Runtime
 - **Copyright:** (c) .NET Foundation and Contributors

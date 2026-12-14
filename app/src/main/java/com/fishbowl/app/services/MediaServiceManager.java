@@ -884,6 +884,13 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
         startService(id, appContext, callback);
     }
 
+    /** Start asked for by the user: unlike automatic restarts, it clears earlier crashes. */
+    public void startServiceByUser(String id) {
+        ManagedService ms = services.get(id);
+        if (ms != null) ms.resetCrashCount();
+        startService(id);
+    }
+
     public void startService(String id, Context ctx, ServiceLifecycleCallback callback) {
         ManagedService ms = services.get(id);
         if (ms == null) {
@@ -942,6 +949,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
         }
 
         notifyListeners(id, ServiceState.STARTING);
+        // Again, now that the state is STARTING: the service stops itself when it sees nothing active
+        ensureForegroundServiceActive();
         Log.i(TAG, "[ServiceManager] " + ms.getDisplayName() + " STARTING");
         ms.appendLog("Starting " + ms.getManifest().getDisplayName() + "...");
 
@@ -986,7 +995,6 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                 if (checkApiReadiness(ms)) {
                     ms.setState(ServiceState.RUNNING);
                     ms.setHealthy(true);
-                    ms.resetCrashCount();
                     notifyListeners(id, ServiceState.RUNNING);
                     Log.i(TAG, "[ServiceManager] " + ms.getDisplayName() + " RUNNING (port already active & healthy)");
                     if (callback != null) {
@@ -1001,7 +1009,6 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                         if (checkApiReadiness(ms)) {
                             ms.setState(ServiceState.RUNNING);
                             ms.setHealthy(true);
-                            ms.resetCrashCount();
                             notifyListeners(id, ServiceState.RUNNING);
                             if (callback != null) {
                                 callback.onResult(new ServiceLifecycleResult.Success(id, ms.getDisplayName() + " port active and ready"));
@@ -1426,7 +1433,6 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                     // Fully running
                     ms.setState(ServiceState.RUNNING);
                     ms.setHealthy(true);
-                    ms.resetCrashCount();
                     notifyListeners(id, ServiceState.RUNNING);
                     Log.i(TAG, "[ServiceManager] " + ms.getDisplayName() + " RUNNING");
                     ms.appendLog("Service is running and fully operational.");
@@ -1869,7 +1875,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
 
             ms.recordCrash();
             int crashes = ms.getCrashCount();
-            if (crashes > 5) {
+            if (ms.isCrashLooping()) {
                 recordServiceActive(id, false);
                 ms.setLastError("CRASH_LOOP_PROTECTION: Repeated failures (" + crashes + " crashes). Auto-restart halted.");
                 ms.setState(ServiceState.CRASH_LOOP_PROTECTION);
@@ -2314,6 +2320,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             // 4. Ensure Bionic libMonoPosixHelper.so is present from nativeLibraryDir, prefix/lib, or assets (atomic replace to avoid SIGBUS on live mmap)
             com.fishbowl.app.JellyfinBootstrapper.deployMonoPosixHelper(
                     appContext, new File(TermuxConstants.TERMUX_PREFIX_DIR, "lib"), parent);
+            com.fishbowl.app.JellyfinBootstrapper.deployMonoUnix(
+                    new File(appContext.getApplicationInfo().nativeLibraryDir), parent);
 
             // 5. Ensure runtimeconfig uses net10.0 and Bionic frameworks
             File jfConfig = new File(TermuxConstants.TERMUX_PREFIX_DIR, "lib/jellyfin/jellyfin.runtimeconfig.json");
@@ -4192,13 +4200,14 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private String postJsonWithResponse(String urlStr, String jsonBody) {
         HttpURLConnection conn = null;
         try {
+            final String key = extractApiKey(urlStr);
+            urlStr = ApiKeyRedactor.stripFromUrl(urlStr);
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
-            String key = extractApiKey(urlStr);
             if (key != null) conn.setRequestProperty("X-Api-Key", key);
             conn.setDoOutput(true);
             conn.getOutputStream().write(jsonBody.getBytes(StandardCharsets.UTF_8));
@@ -5454,12 +5463,13 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private String httpGet(String urlStr) throws Exception {
         HttpURLConnection conn = null;
         try {
+            final String key = extractApiKey(urlStr);
+            urlStr = ApiKeyRedactor.stripFromUrl(urlStr);
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(3000);
             conn.setRequestMethod("GET");
-            String key = extractApiKey(urlStr);
             if (key != null) {
                 conn.setRequestProperty("X-Api-Key", key);
             }
@@ -5480,13 +5490,14 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private boolean postJson(String urlStr, String jsonBody, int timeoutMs) {
         HttpURLConnection conn = null;
         try {
+            final String key = extractApiKey(urlStr);
+            urlStr = ApiKeyRedactor.stripFromUrl(urlStr);
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
-            String key = extractApiKey(urlStr);
             if (key != null) {
                 conn.setRequestProperty("X-Api-Key", key);
             }
@@ -5496,7 +5507,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 String err = readStreamSafe(conn.getErrorStream());
-                Log.w(TAG, "postJson failed HTTP " + code + " for " + urlStr + " (response: " + err + ")");
+                Log.w(TAG, "postJson failed HTTP " + code + " for " + urlStr + " (response: " + ApiKeyRedactor.redact(err) + ")");
                 return false;
             }
             return true;
@@ -5511,13 +5522,14 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private boolean putJson(String urlStr, String jsonBody) {
         HttpURLConnection conn = null;
         try {
+            final String key = extractApiKey(urlStr);
+            urlStr = ApiKeyRedactor.stripFromUrl(urlStr);
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
             conn.setRequestMethod("PUT");
             conn.setRequestProperty("Content-Type", "application/json");
-            String key = extractApiKey(urlStr);
             if (key != null) {
                 conn.setRequestProperty("X-Api-Key", key);
             }
@@ -5527,7 +5539,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 String err = readStreamSafe(conn.getErrorStream());
-                Log.w(TAG, "putJson failed HTTP " + code + " for " + urlStr + " (response: " + err + ")");
+                Log.w(TAG, "putJson failed HTTP " + code + " for " + urlStr + " (response: " + ApiKeyRedactor.redact(err) + ")");
                 return false;
             }
             return true;
@@ -5542,12 +5554,13 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private boolean httpDelete(String urlStr) {
         HttpURLConnection conn = null;
         try {
+            final String key = extractApiKey(urlStr);
+            urlStr = ApiKeyRedactor.stripFromUrl(urlStr);
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("DELETE");
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
-            String key = extractApiKey(urlStr);
             if (key != null) {
                 conn.setRequestProperty("X-Api-Key", key);
             }
