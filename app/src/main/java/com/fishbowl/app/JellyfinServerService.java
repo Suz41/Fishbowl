@@ -195,7 +195,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                             hasStarted = true;
                             acquireLocks();
                             promoteToForeground(buildNotification("Fishbowl Services", "Starting " + ms.getDisplayName() + "...", false));
-                            serviceManager.startService(serviceId, getApplicationContext());
+                            serviceManager.startServiceByUser(serviceId);
                         }
                     }
                 }

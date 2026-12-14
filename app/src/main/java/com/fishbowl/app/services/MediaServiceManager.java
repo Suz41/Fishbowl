@@ -884,6 +884,13 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
         startService(id, appContext, callback);
     }
 
+    /** Start asked for by the user: unlike automatic restarts, it clears earlier crashes. */
+    public void startServiceByUser(String id) {
+        ManagedService ms = services.get(id);
+        if (ms != null) ms.resetCrashCount();
+        startService(id);
+    }
+
     public void startService(String id, Context ctx, ServiceLifecycleCallback callback) {
         ManagedService ms = services.get(id);
         if (ms == null) {
@@ -986,7 +993,6 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                 if (checkApiReadiness(ms)) {
                     ms.setState(ServiceState.RUNNING);
                     ms.setHealthy(true);
-                    ms.resetCrashCount();
                     notifyListeners(id, ServiceState.RUNNING);
                     Log.i(TAG, "[ServiceManager] " + ms.getDisplayName() + " RUNNING (port already active & healthy)");
                     if (callback != null) {
@@ -1001,7 +1007,6 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                         if (checkApiReadiness(ms)) {
                             ms.setState(ServiceState.RUNNING);
                             ms.setHealthy(true);
-                            ms.resetCrashCount();
                             notifyListeners(id, ServiceState.RUNNING);
                             if (callback != null) {
                                 callback.onResult(new ServiceLifecycleResult.Success(id, ms.getDisplayName() + " port active and ready"));
@@ -1426,7 +1431,6 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                     // Fully running
                     ms.setState(ServiceState.RUNNING);
                     ms.setHealthy(true);
-                    ms.resetCrashCount();
                     notifyListeners(id, ServiceState.RUNNING);
                     Log.i(TAG, "[ServiceManager] " + ms.getDisplayName() + " RUNNING");
                     ms.appendLog("Service is running and fully operational.");
@@ -1869,7 +1873,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
 
             ms.recordCrash();
             int crashes = ms.getCrashCount();
-            if (crashes > 5) {
+            if (ms.isCrashLooping()) {
                 recordServiceActive(id, false);
                 ms.setLastError("CRASH_LOOP_PROTECTION: Repeated failures (" + crashes + " crashes). Auto-restart halted.");
                 ms.setState(ServiceState.CRASH_LOOP_PROTECTION);

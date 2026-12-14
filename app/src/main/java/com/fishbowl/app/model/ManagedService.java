@@ -14,6 +14,11 @@ import java.util.Locale;
  */
 public class ManagedService {
 
+    /** Auto-restarts allowed before crash-loop protection trips. */
+    public static final int MAX_CRASHES = 5;
+    /** A run this long after becoming ready clears earlier crashes. */
+    public static final long HEALTHY_RUN_RESET_MS = 5 * 60 * 1000L;
+
     private final ServiceManifest manifest;
     private ServiceState state = ServiceState.NOT_INSTALLED;
     private String lastError = null;
@@ -21,7 +26,7 @@ public class ManagedService {
     private boolean isHealthy = false;
     private volatile boolean userStopped = false;
     private int crashCount = 0;
-    private long lastCrashTime = 0;
+    private long healthySinceMs = 0;
     private final List<String> logs = new ArrayList<>();
     private final SimpleDateFormat sdf = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
 
@@ -143,6 +148,11 @@ public class ManagedService {
             this.isHealthy = false;
             this.processPid = 0;
         }
+        if (state == ServiceState.RUNNING || state == ServiceState.API_READY) {
+            if (healthySinceMs == 0) healthySinceMs = now();
+        } else if (state == ServiceState.STARTING) {
+            healthySinceMs = 0;
+        }
     }
 
     public synchronized boolean isEnabled() { return enabled; }
@@ -180,18 +190,23 @@ public class ManagedService {
     public synchronized int getCrashCount() { return crashCount; }
 
     public synchronized void recordCrash() {
-        long now = System.currentTimeMillis();
-        // Reset count if previous crash was more than 60 seconds ago
-        if (now - lastCrashTime > 60000) {
+        // Only a healthy run clears the count; the time between crashes does not
+        if (healthySinceMs > 0 && now() - healthySinceMs >= HEALTHY_RUN_RESET_MS) {
             crashCount = 0;
         }
         crashCount++;
-        lastCrashTime = now;
+        healthySinceMs = 0;
     }
+
+    public synchronized boolean isCrashLooping() { return crashCount > MAX_CRASHES; }
 
     public synchronized void resetCrashCount() {
         crashCount = 0;
-        lastCrashTime = 0;
+    }
+
+    /** Clock for the healthy-run check; overridden in tests. */
+    protected long now() {
+        return System.currentTimeMillis();
     }
 
     public synchronized boolean isReady() {
