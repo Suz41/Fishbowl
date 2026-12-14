@@ -2318,6 +2318,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             // 4. Ensure Bionic libMonoPosixHelper.so is present from nativeLibraryDir, prefix/lib, or assets (atomic replace to avoid SIGBUS on live mmap)
             com.fishbowl.app.JellyfinBootstrapper.deployMonoPosixHelper(
                     appContext, new File(TermuxConstants.TERMUX_PREFIX_DIR, "lib"), parent);
+            com.fishbowl.app.JellyfinBootstrapper.deployMonoUnix(
+                    new File(appContext.getApplicationInfo().nativeLibraryDir), parent);
 
             // 5. Ensure runtimeconfig uses net10.0 and Bionic frameworks
             File jfConfig = new File(TermuxConstants.TERMUX_PREFIX_DIR, "lib/jellyfin/jellyfin.runtimeconfig.json");

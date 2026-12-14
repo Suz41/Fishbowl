@@ -7517,6 +7517,7 @@ public final class FishbowlActivity extends AppCompatActivity
             }
 
             JellyfinBootstrapper.deployMonoPosixHelper(this, new File(prefix, "lib"), parent);
+            JellyfinBootstrapper.deployMonoUnix(new File(getApplicationInfo().nativeLibraryDir), parent);
 
             File jfConfig = new File(prefix, "lib/jellyfin/jellyfin.runtimeconfig.json");
             File targetCfg = new File(parent, baseName + ".runtimeconfig.json");

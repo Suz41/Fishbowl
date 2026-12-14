@@ -14,6 +14,7 @@ In accordance with Section 6 of the GNU General Public License v3.0 (*Conveying 
 | :--- | :--- | :--- | :--- |
 | **Jellyfin Media Server Core** | `12.4.0` (ARM64) | [jellyfin/jellyfin](https://github.com/jellyfin/jellyfin) | GNU GPLv3 |
 | **Microsoft .NET Runtime Engine** | `10.0.12` (ARM64 Bionic) | [dotnet/runtime](https://github.com/dotnet/runtime) | MIT License |
+| **Mono.Unix Native Library** | `7.1.0.256` (`libMono.Unix.so`, ARM64 Android, relinked for 16 KB pages with NDK r29 from `libMono.Unix.a` in NuGet `Openur.Mono.Unix`, SHA-256 `98aa20cc117abb3a01e039bad0efe9153b58b7837d200da2638fd3e0c104795b`) | [mono/mono.posix](https://github.com/mono/mono.posix) | MIT License |
 | **Jellyfin FFmpeg Engine** | `7.1.4-Jellyfin` (ARM64) | [jellyfin/jellyfin-ffmpeg](https://github.com/jellyfin/jellyfin-ffmpeg) | GNU GPLv3 / LGPLv3 |
 | **Radarr** | `6.4.4` (ARM64) | [Radarr/Radarr](https://github.com/Radarr/Radarr) | GNU GPLv3 |
 | **Sonarr** | `4.0.9` (ARM64) | [Sonarr/Sonarr](https://github.com/Sonarr/Sonarr) | GNU GPLv3 |

@@ -377,6 +377,29 @@ public class JellyfinBootstrapper {
         }
     }
 
+    /**
+     * Copies the Android build of libMono.Unix.so (used by Radarr) from nativeLibraryDir into a
+     * service directory, replacing the glibc copy that ships with the download.
+     */
+    public static void deployMonoUnix(File nativeLibraryDir, File serviceDir) {
+        File src = new File(nativeLibraryDir, "libMono.Unix.so");
+        if (!src.exists() || serviceDir == null) return;
+
+        File dst = new File(serviceDir, "libMono.Unix.so");
+        if (!dst.exists() || dst.length() != src.length()) {
+            dst.delete(); // not every filesystem renames over an existing file
+            File tmp = new File(serviceDir, ".libMono.Unix.so.tmp");
+            try (InputStream in = new java.io.FileInputStream(src)) {
+                if (!atomicWriteExecutable(in, tmp, dst)) {
+                    Log.w(TAG, "Could not deploy libMono.Unix.so into " + serviceDir);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Could not deploy libMono.Unix.so into " + serviceDir + ": " + t.getMessage());
+            }
+        }
+        ensureExecutablePermissions(dst);
+    }
+
     private static boolean atomicWriteExecutable(InputStream in, File tmpFile, File targetFile) {
         try (OutputStream out = new FileOutputStream(tmpFile)) {
             byte[] buf = new byte[8192];

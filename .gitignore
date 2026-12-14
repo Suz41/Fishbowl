@@ -9,6 +9,7 @@ release/
 *.so
 !app/src/main/jniLibs/**/libMonoPosixHelper.so
 !app/src/main/assets/libMonoPosixHelper.so
+!app/src/main/jniLibs/**/libMono.Unix.so
 .externalNativeBuild
 .cxx
 *.zip
