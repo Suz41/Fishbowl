@@ -949,6 +949,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
         }
 
         notifyListeners(id, ServiceState.STARTING);
+        // Again, now that the state is STARTING: the service stops itself when it sees nothing active
+        ensureForegroundServiceActive();
         Log.i(TAG, "[ServiceManager] " + ms.getDisplayName() + " STARTING");
         ms.appendLog("Starting " + ms.getManifest().getDisplayName() + "...");
 

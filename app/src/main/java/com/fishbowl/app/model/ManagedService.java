@@ -218,6 +218,12 @@ public class ManagedService {
                state == ServiceState.SOCKET_READY;
     }
 
+    /** True while the service has, or is about to have, a process that must not be frozen. */
+    public synchronized boolean needsForegroundService() {
+        return isRunning() || isStarting() || state == ServiceState.UNHEALTHY
+                || state == ServiceState.RECOVERING;
+    }
+
     public synchronized String getLastError() { return lastError; }
 
     public synchronized void setLastError(String lastError) { this.lastError = lastError; }

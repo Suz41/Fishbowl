@@ -297,11 +297,15 @@ public class JellyfinServerService extends Service implements JellyfinController
             JellyfinController.State jfState = controller != null ? controller.getState() : JellyfinController.State.STOPPED;
             boolean jfRunning = (jfState == JellyfinController.State.RUNNING);
             List<String> activeCompanions = new ArrayList<>();
+            List<String> pendingCompanions = new ArrayList<>(); // starting or waiting to restart
 
             if (serviceManager != null) {
                 for (ManagedService ms : serviceManager.getAllServices()) {
-                    if (!ms.getManifest().isCore() && ms.isRunning()) {
+                    if (ms.getManifest().isCore()) continue;
+                    if (ms.isRunning()) {
                         activeCompanions.add(ms.getDisplayName());
+                    } else if (ms.needsForegroundService()) {
+                        pendingCompanions.add(ms.getDisplayName());
                     }
                 }
             }
@@ -319,7 +323,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                 serviceStartTimeMs = 0;
             }
 
-            if (anyRunning || isStarting) {
+            if (anyRunning || isStarting || !pendingCompanions.isEmpty()) {
                 hasStarted = true;
                 acquireLocks();
 
@@ -341,6 +345,13 @@ public class JellyfinServerService extends Service implements JellyfinController
                     expandedText = shortText;
                     subText = displayPct + "%";
                     iconRes = R.drawable.ic_notification_jellyfin;
+                } else if (!isStarting && !anyRunning) {
+                    // Only companions that are still starting or recovering
+                    title = "Fishbowl Services";
+                    shortText = "Starting: " + android.text.TextUtils.join(", ", pendingCompanions);
+                    expandedText = shortText;
+                    subText = "Starting";
+                    iconRes = R.drawable.ic_fishbowl_logo;
                 } else if (isStarting && !anyRunning) {
                     title = "Jellyfin Server";
                     shortText = "Starting server...";
