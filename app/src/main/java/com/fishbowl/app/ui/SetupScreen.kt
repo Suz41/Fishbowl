@@ -16,8 +16,14 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.fishbowl.app.JellyfinBootstrapper
 import com.fishbowl.app.JellyfinController
+import com.fishbowl.app.MediaStorageManager
 import com.fishbowl.app.R
+import com.fishbowl.app.backup.BackupDiscovery
+import com.fishbowl.app.backup.BackupInspection
 import com.fishbowl.app.permissions.AppPermissionManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Modular Kotlin UI screen for the first-launch / runtime extraction Setup Overlay.
@@ -34,6 +40,10 @@ class SetupScreen(
     fun interface ChromeVisibilityCallback {
         fun onChanged(setupActive: Boolean)
     }
+
+    fun interface BackupRestoreSelectionCallback {
+        fun onRestore(inspection: BackupInspection)
+    }
     var rootView: View? = null
         private set
     private var containerLayout: LinearLayout? = null
@@ -49,6 +59,7 @@ class SetupScreen(
     private var setupPermBatteryBadge: TextView? = null
     private var setupPermNotifBadge: TextView? = null
     private var setupBtnGrantAll: Button? = null
+    private var recoveryCard: LinearLayout? = null
 
     var isManuallyOpened: Boolean = false
 
@@ -158,6 +169,23 @@ class SetupScreen(
             })
         }
         container.addView(progressCard)
+
+        // Optional Recovery Card (shown automatically on fresh install when backups exist or permission awaits)
+        recoveryCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(UiStyle.dp(activity, 16), UiStyle.dp(activity, 14), UiStyle.dp(activity, 16), UiStyle.dp(activity, 14))
+            background = UiStyle.borderedRoundedDrawable(
+                0xFF0E1D21.toInt(),
+                UiStyle.COLOR_TEAL,
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 12)
+            )
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = UiStyle.dp(activity, 12)
+            }
+        }
+        container.addView(recoveryCard)
 
         // Permissions Onboarding Card
         container.addView(buildPermissionsCard())
@@ -343,11 +371,11 @@ class SetupScreen(
                 if (showDismiss) btn.post { btn.requestFocus() }
             }
 
-            updateStageItem("setup_step_1", "1. Streaming & verifying runtime package archive", pct >= 35 || initialized, pct in 1..34)
-            updateStageItem("setup_step_2", "2. Extracting FishBowl & Jellyfin Core 12.4.0 ARM64 into staging", pct >= 65 || initialized, pct in 35..64)
-            updateStageItem("setup_step_3", "3. Unpacking Microsoft .NET 10 & FFmpeg 7.1.4 transcoder", pct >= 88 || initialized, pct in 65..87)
-            updateStageItem("setup_step_4", "4. Checking ELF shared libraries & POSIX permissions", pct >= 95 || initialized, pct in 88..94)
-            updateStageItem("setup_step_5", "5. Committing staged runtime & verifying readiness", initialized || pct == 100, pct in 95..99 && !initialized)
+            updateStageItem("setup_step_1", "1. Streaming & verifying runtime package archive", pct >= 20 || initialized, pct in 1..19)
+            updateStageItem("setup_step_2", "2. Extracting FishBowl & Jellyfin Core 12.4.0 ARM64 into staging", pct >= 55 || initialized, pct in 20..54)
+            updateStageItem("setup_step_3", "3. Unpacking Microsoft .NET 10 & FFmpeg 7.1.4 transcoder", pct >= 85 || initialized, pct in 55..84)
+            updateStageItem("setup_step_4", "4. Checking ELF shared libraries & POSIX permissions", pct >= 94 || initialized, pct in 85..93)
+            updateStageItem("setup_step_5", "5. Committing staged runtime & verifying readiness", initialized || pct >= 100, pct in 94..99 && !initialized)
         }
 
         updateLogSummary()
@@ -544,6 +572,109 @@ class SetupScreen(
             badge.setTypeface(badge.typeface, Typeface.BOLD)
             badge.setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 2), UiStyle.dp(activity, 6), UiStyle.dp(activity, 2))
             addView(badge, LinearLayout.LayoutParams(-2, -2))
+        }
+    }
+
+    fun showStorageRecoveryWaiting(
+        onGrantStorage: Runnable,
+        onPickSafArchive: Runnable,
+        onStartFresh: Runnable
+    ) {
+        val card = recoveryCard ?: return
+        card.removeAllViews()
+        card.visibility = View.VISIBLE
+
+        card.addView(TextView(activity).apply {
+            text = "CHECK FOR PREVIOUS BACKUPS BEFORE STARTING"
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_TEAL)
+        })
+        card.addView(TextView(activity).apply {
+            text = "Android deletes private app data on uninstall. Grant Storage Access so Fishbowl can check FishbowlMedia/Backups for saved accounts, libraries, playback history, and plugins — or pick a SAF backup file before initializing a new server."
+            textSize = 11.5f
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
+            setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 10))
+        })
+
+        card.addView(UiStyle.createActionButton(activity, "GRANT STORAGE ACCESS TO SCAN BACKUPS", UiStyle.COLOR_TEAL, Color.BLACK).apply {
+            setOnClickListener { onGrantStorage.run() }
+        }, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 38)).apply { bottomMargin = UiStyle.dp(activity, 8) })
+
+        card.addView(UiStyle.createActionButton(activity, "CHOOSE BACKUP FILE (SAF)...", 0xFF18181B.toInt(), UiStyle.COLOR_TEAL).apply {
+            setOnClickListener { onPickSafArchive.run() }
+        }, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)).apply { bottomMargin = UiStyle.dp(activity, 8) })
+
+        card.addView(UiStyle.createActionButton(activity, "START FRESH SERVER", 0xFF27272A.toInt(), UiStyle.COLOR_SECONDARY_TEXT).apply {
+            setOnClickListener {
+                hideRecoveryCard()
+                onStartFresh.run()
+            }
+        }, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)))
+    }
+
+    fun showBackupDiscovery(
+        discovery: BackupDiscovery.DiscoveryResult,
+        onRestoreNewest: BackupRestoreSelectionCallback,
+        onPickSafArchive: Runnable,
+        onStartFresh: Runnable
+    ) {
+        val card = recoveryCard ?: return
+        val newest = discovery.newestValidArchive
+        card.removeAllViews()
+        card.visibility = View.VISIBLE
+
+        card.addView(TextView(activity).apply {
+            text = if (newest != null) "PREVIOUS FISHBOWL BACKUP FOUND" else "BACKUP ARCHIVE ISSUE DETECTED"
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(if (newest != null) UiStyle.COLOR_TEAL else UiStyle.COLOR_WARNING)
+        })
+
+        val fmt = SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault())
+        if (newest != null) {
+            val parts = if (newest.includedParts.isNotEmpty()) newest.includedParts.joinToString(", ") else "Full Core"
+            card.addView(TextView(activity).apply {
+                text = "Found ${discovery.archives.size} backup(s). Newest verified backup:\n" +
+                    "${newest.name} • v${newest.appVersion} (fmt v${newest.formatVersion})\n" +
+                    "${fmt.format(Date(newest.createdAtMs))} • ${MediaStorageManager.formatBytes(newest.sizeBytes)}\n" +
+                    "Contents: $parts"
+                textSize = 11.5f
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
+                setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 10))
+            })
+
+            card.addView(UiStyle.createActionButton(activity, "RESTORE NEWEST BACKUP & START", UiStyle.COLOR_TEAL, Color.BLACK).apply {
+                setOnClickListener { onRestoreNewest.onRestore(newest) }
+            }, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 40)).apply { bottomMargin = UiStyle.dp(activity, 8) })
+        } else {
+            val firstBad = discovery.archives.firstOrNull()
+            card.addView(TextView(activity).apply {
+                text = "Found archive(s) but could not verify latest (${firstBad?.name ?: ""}: ${firstBad?.validationMessage ?: "corrupt"})."
+                textSize = 11.5f
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 10))
+            })
+        }
+
+        card.addView(UiStyle.createActionButton(activity, "CHOOSE DIFFERENT / SAF ARCHIVE...", 0xFF18181B.toInt(), UiStyle.COLOR_TEAL).apply {
+            setOnClickListener { onPickSafArchive.run() }
+        }, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)).apply { bottomMargin = UiStyle.dp(activity, 8) })
+
+        card.addView(UiStyle.createActionButton(activity, "START FRESH INSTEAD", 0xFF27272A.toInt(), UiStyle.COLOR_SECONDARY_TEXT).apply {
+            setOnClickListener {
+                hideRecoveryCard()
+                onStartFresh.run()
+            }
+        }, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)))
+    }
+
+    fun hideRecoveryCard() {
+        recoveryCard?.apply {
+            removeAllViews()
+            visibility = View.GONE
         }
     }
 

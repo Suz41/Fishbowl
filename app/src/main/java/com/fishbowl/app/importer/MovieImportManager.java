@@ -40,7 +40,7 @@ public final class MovieImportManager {
 
     private static final String TAG = "MovieImportManager";
     private static final int BUFFER_SIZE = 64 * 1024; // 64 KB streaming buffer
-    private static final String JELLYFIN_REFRESH_URL = "http://127.0.0.1:8096/Library/Refresh";
+    // Authenticated Jellyfin sync is routed through JellyfinLibrarySync
 
     public enum ConflictStrategy {
         KEEP_BOTH,
@@ -314,6 +314,9 @@ public final class MovieImportManager {
                     finalDestFile = new File(destFolder, baseFileName);
                 } else {
                     String movieFolderName = MovieFilenameParser.buildSanitizedName(record.movieTitle, record.movieYear, "");
+                    if (metadata != null && metadata.tmdbId > 0) {
+                        movieFolderName = movieFolderName + " [tmdbid-" + metadata.tmdbId + "]";
+                    }
                     destFolder = new File(rootPath, movieFolderName);
                     String baseFileName = MovieFilenameParser.buildSanitizedName(record.movieTitle, record.movieYear, ext);
                     finalDestFile = new File(destFolder, baseFileName);
@@ -479,8 +482,12 @@ public final class MovieImportManager {
                 String sig = sourceUri.toString() + ":" + record.fileSizeBytes;
                 journal.recordSignatureProcessed(sig);
 
-                // 9. Jellyfin Integration: Trigger Library Scan
-                boolean jellyfinRefreshed = triggerJellyfinScan();
+                // 8b. Write standard NFO provider sidecar for offline/renamed playback tracking
+                com.fishbowl.app.jellyfin.PlaybackProgressSync.writeImportNfoSidecar(
+                        destFolder, finalDestFile, metadata, record.movieTitle, record.movieYear, isTv);
+
+                // 9. Jellyfin Integration: Trigger Authenticated Targeted Media Update
+                boolean jellyfinRefreshed = triggerJellyfinScan(record.destinationPath);
 
                 mainHandler.post(() -> {
                     if (listener != null) listener.onSuccess(record, jellyfinRefreshed);
@@ -658,19 +665,7 @@ public final class MovieImportManager {
         return "";
     }
 
-    private boolean triggerJellyfinScan() {
-        try {
-            URL url = new URL(JELLYFIN_REFRESH_URL);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(3000);
-            conn.setReadTimeout(3000);
-            int code = conn.getResponseCode();
-            conn.disconnect();
-            return code >= 200 && code < 400;
-        } catch (Throwable t) {
-            Log.d(TAG, "Jellyfin library refresh HTTP call skipped (Server offline or port unreachable): " + t.getMessage());
-            return false;
-        }
+    private boolean triggerJellyfinScan(String importedPath) {
+        return com.fishbowl.app.jellyfin.JellyfinLibrarySync.notifyMediaCreatedSync(appContext, importedPath);
     }
 }

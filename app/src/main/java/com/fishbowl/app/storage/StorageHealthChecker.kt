@@ -61,7 +61,11 @@ object StorageHealthChecker {
     @JvmStatic
     fun hasAllFilesAccess(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
+            try {
+                Environment.isExternalStorageManager()
+            } catch (_: Throwable) {
+                false
+            }
         } else {
             androidx.core.content.ContextCompat.checkSelfPermission(
                 context,

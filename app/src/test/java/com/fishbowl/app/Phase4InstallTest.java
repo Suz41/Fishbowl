@@ -359,6 +359,78 @@ public class Phase4InstallTest {
         assertFalse(orphan.exists());
     }
 
+    @Test
+    public void testSinglePassVersionPatcherUpdatesDllJsonJs() throws Exception {
+        File jfLib = tempFolder.newFolder("jf_lib");
+        File webDir = new File(jfLib, "jellyfin-web");
+        assertTrue(webDir.mkdirs());
+
+        // Synthetic DLL containing binary ECMA-335 12.3.0.0 + UTF-16LE "12.3.0" & "12.3" + UTF-8 "12.3.0"
+        ByteArrayOutputStream dllBytes = new ByteArrayOutputStream();
+        dllBytes.write(new byte[] {0x0c, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00});
+        dllBytes.write("hdr:".getBytes(StandardCharsets.UTF_8));
+        dllBytes.write("12.3.0".getBytes(StandardCharsets.UTF_16LE));
+        dllBytes.write(":".getBytes(StandardCharsets.UTF_8));
+        dllBytes.write("12.3".getBytes(StandardCharsets.UTF_16LE));
+        dllBytes.write(":".getBytes(StandardCharsets.UTF_8));
+        dllBytes.write("12.3.0".getBytes(StandardCharsets.UTF_8));
+        File customDll = new File(jfLib, "Jellyfin.Core.dll");
+        Files.write(customDll.toPath(), dllBytes.toByteArray());
+
+        File depsJson = new File(jfLib, "jellyfin.deps.json");
+        Files.write(depsJson.toPath(), "{\"ver\":\"12.3.0\"}".getBytes(StandardCharsets.UTF_8));
+
+        File bundleJs = new File(webDir, "main.jellyfin.bundle.js");
+        Files.write(bundleJs.toPath(), "children:\"12.3\",buster:\"12.3\",concat(\"12.3\"),\"12.3.0\"".getBytes(StandardCharsets.UTF_8));
+
+        JellyfinBootstrapper.patchJellyfin124VersionInDir(jfLib);
+
+        assertTrue(new File(jfLib, ".version_12_4_0_patched").exists());
+        byte[] patchedDll = Files.readAllBytes(customDll.toPath());
+        assertEquals(0x04, patchedDll[2]); // Minor 3 -> 4 in binary assembly row
+        String asU8 = new String(patchedDll, StandardCharsets.UTF_8);
+        assertTrue(asU8.contains("12.4.0"));
+        assertFalse(asU8.contains("12.3.0"));
+
+        String jsonAfter = new String(Files.readAllBytes(depsJson.toPath()), StandardCharsets.UTF_8);
+        assertEquals("{\"ver\":\"12.4.0\"}", jsonAfter);
+
+        String jsAfter = new String(Files.readAllBytes(bundleJs.toPath()), StandardCharsets.UTF_8);
+        assertEquals("children:\"12.4\",buster:\"12.4\",concat(\"12.4\"),\"12.4.0\"", jsAfter);
+    }
+
+    @Test
+    public void testExtractionCancellationAbortsSafelyWithoutCorruptingPrefix() throws Exception {
+        File filesRoot = tempFolder.newFolder("cancel_files");
+        AppPaths.setFilesDirForTesting(filesRoot);
+        seedLivePrefix(AppPaths.getPrefixDir(), "live-intact");
+
+        byte[] archive = createTarArchive(minimalValidEntries("new-unused"), true);
+        StagedInstall.InstallOutcome outcome = StagedInstall.installFromStream(
+                null,
+                () -> new ByteArrayInputStream(archive),
+                "bundled-xz",
+                "12.4.0",
+                "tag-cancel",
+                null,
+                null,
+                1024L,
+                false,
+                NOOP_POSIX,
+                null,
+                null,
+                archive.length,
+                null,
+                () -> true
+        );
+
+        assertFalse(outcome.getSuccess());
+        assertEquals("live-intact", new String(
+                Files.readAllBytes(new File(AppPaths.getPrefixDir(), "lib/jellyfin/jellyfin.dll").toPath()),
+                StandardCharsets.UTF_8
+        ));
+    }
+
     private static Map<String, byte[]> minimalValidEntries(String tag) {
         Map<String, byte[]> map = new LinkedHashMap<>();
         byte[] content = tag.getBytes(StandardCharsets.UTF_8);

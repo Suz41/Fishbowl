@@ -7,6 +7,8 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
 /**
@@ -244,9 +246,23 @@ object ElfCheck {
         )
     }
 
+    @JvmStatic
+    fun verifyCoreFilesExist(prefixRoot: File): Boolean {
+        val requiredFiles = listOf(
+            "lib/jellyfin/jellyfin.dll",
+            "lib/dotnet/dotnet",
+            "opt/jellyfin/bin/ffmpeg",
+            "opt/jellyfin/bin/ffprobe"
+        )
+        return requiredFiles.all { rel ->
+            val f = File(prefixRoot, rel)
+            f.exists() && f.length() > 0L
+        }
+    }
+
     /**
      * Executes lightweight `--version` / `--info` binary checks inside [prefixRoot] on Android.
-     * Intended to run on staging before finalizing prefix swap.
+     * Runs both checks concurrently in staging before finalizing prefix swap.
      */
     @JvmStatic
     @JvmOverloads
@@ -258,11 +274,21 @@ object ElfCheck {
             File(prefixRoot, "opt/jellyfin/lib").absolutePath
         ).joinToString(":")
 
-        val ffmpegOk = runBinaryCheck(ffmpegBin, listOf("-version"), ldPath, timeoutSeconds)
-        val dotnetOk = runBinaryCheck(dotnetBin, listOf("--info"), ldPath, timeoutSeconds)
-        val success = ffmpegOk && dotnetOk
-        val msg = "ffmpegOk=$ffmpegOk, dotnetOk=$dotnetOk"
-        return SmokeResult(success, ffmpegOk, dotnetOk, msg)
+        val pool = Executors.newFixedThreadPool(2)
+        return try {
+            val f1: Future<Boolean> = pool.submit<Boolean> {
+                runBinaryCheck(ffmpegBin, listOf("-version"), ldPath, timeoutSeconds)
+            }
+            val f2: Future<Boolean> = pool.submit<Boolean> {
+                runBinaryCheck(dotnetBin, listOf("--info"), ldPath, timeoutSeconds)
+            }
+            val ffmpegOk = runCatching { f1.get(timeoutSeconds + 2L, TimeUnit.SECONDS) }.getOrDefault(false)
+            val dotnetOk = runCatching { f2.get(timeoutSeconds + 2L, TimeUnit.SECONDS) }.getOrDefault(false)
+            val success = ffmpegOk && dotnetOk
+            SmokeResult(success, ffmpegOk, dotnetOk, "ffmpegOk=$ffmpegOk, dotnetOk=$dotnetOk")
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     private fun runBinaryCheck(bin: File, args: List<String>, ldPath: String, timeoutSeconds: Long): Boolean {

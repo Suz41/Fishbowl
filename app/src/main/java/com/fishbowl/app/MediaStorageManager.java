@@ -100,6 +100,10 @@ public final class MediaStorageManager {
     };
 
     private static MediaStorageManager sInstance;
+
+    public static synchronized void resetForTesting() {
+        sInstance = null;
+    }
     private final Context appContext;
     private final SharedPreferences prefs;
 
@@ -432,7 +436,8 @@ public final class MediaStorageManager {
     public static final Set<String> MEDIA_VIDEO_EXTENSIONS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             ".mkv", ".mp4", ".avi", ".mov", ".wmv", ".flv", ".m4v", ".webm",
             ".ts", ".m2ts", ".vob", ".ogv", ".iso", ".3gp", ".rmvb", ".divx",
-            ".asf", ".mpg", ".mpeg", ".mpe", ".mpv", ".m4p", ".m2v", ".mts", ".f4v"
+            ".asf", ".mpg", ".mpeg", ".mpe", ".mpv", ".m4p", ".m2v", ".mts", ".f4v",
+            ".strm"
     )));
 
     public static final Set<String> MEDIA_AUDIO_EXTENSIONS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
@@ -486,11 +491,18 @@ public final class MediaStorageManager {
             return false;
         }
         try {
-            String state = Environment.getExternalStorageState();
-            if (state != null && !state.isEmpty() && !Environment.MEDIA_MOUNTED.equals(state)) {
-                String abs = mediaRoot.getAbsolutePath();
-                if (abs.startsWith("/storage") || abs.startsWith("/sdcard")) {
+            String abs = mediaRoot.getAbsolutePath();
+            String volumeState = Environment.getExternalStorageState(mediaRoot);
+            if (volumeState != null && !volumeState.isEmpty() && !Environment.MEDIA_UNKNOWN.equals(volumeState)) {
+                if (!Environment.MEDIA_MOUNTED.equals(volumeState) && (abs.startsWith("/storage") || abs.startsWith("/sdcard"))) {
                     return false;
+                }
+            } else {
+                String state = Environment.getExternalStorageState();
+                if (state != null && !state.isEmpty() && !Environment.MEDIA_MOUNTED.equals(state)) {
+                    if (abs.startsWith("/storage") || abs.startsWith("/sdcard")) {
+                        return false;
+                    }
                 }
             }
         } catch (Throwable ignored) {}
@@ -1192,7 +1204,7 @@ public final class MediaStorageManager {
     private static final Set<String> MEDIA_EXTENSIONS = new HashSet<>(Arrays.asList(
             ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".webm", ".flv", ".m4v",
             ".ts", ".m2ts", ".vob", ".iso", ".mp3", ".flac", ".m4a", ".aac",
-            ".ogg", ".wav", ".opus"
+            ".ogg", ".wav", ".opus", ".strm"
     ));
 
     private static final Set<String> IN_PROGRESS_OR_ARCHIVE_EXTENSIONS = new HashSet<>(Arrays.asList(
@@ -1205,10 +1217,12 @@ public final class MediaStorageManager {
     }
 
     public static boolean dirContainsMediaFiles(File dir) {
-        if (dir == null || !dir.exists() || !dir.isDirectory()) return false;
+        if (dir == null || com.fishbowl.app.ui.StorageScreen.isSymbolicLink(dir)
+                || !dir.exists() || !dir.isDirectory()) return false;
         File[] files = dir.listFiles();
         if (files == null) return false;
         for (File f : files) {
+            if (com.fishbowl.app.ui.StorageScreen.isSymbolicLink(f)) continue;
             if (f.isDirectory()) {
                 if (dirContainsMediaFiles(f)) return true;
             } else if (f.isFile()) {

@@ -704,6 +704,8 @@ public class JellyfinController {
         executor.execute(() -> {
             stopAndWait();
             waitForPortRelease();
+            final Context appContext = context.getApplicationContext();
+            BackupRestoreManager.createPreOperationBackupBlocking(appContext, logPrefix);
             synchronized (JellyfinController.this) {
                 stopRequested = false;
                 lastError = null;
@@ -711,7 +713,6 @@ public class JellyfinController {
                 setStateLocked(State.INITIALIZING);
                 appendLogLocked(startLog);
             }
-            final Context appContext = context.getApplicationContext();
             boolean ok = task.run(appContext, (msg, pct) -> {
                 synchronized (JellyfinController.this) {
                     bootstrapProgressMessage = msg;
@@ -757,10 +758,15 @@ public class JellyfinController {
 
     /** §1: Stop is idempotent. */
     public void stop() {
+        boolean cancelBootstrap = false;
         synchronized (this) {
             stopRequested = true;
             launchGeneration.incrementAndGet();
             cancelPendingRecoveryLocked();
+            cancelBootstrap = (currentState == State.INITIALIZING);
+        }
+        if (cancelBootstrap) {
+            JellyfinBootstrapper.cancelOngoingInstall();
         }
         executor.execute(() -> {
             synchronized (JellyfinController.this) {
@@ -885,6 +891,21 @@ public class JellyfinController {
                 Log.w(TAG, "Pre-flight database healing error: " + t.getMessage());
             }
 
+            // Ensure local FishBowl API key is provisioned before launching Jellyfin server
+            try {
+                com.fishbowl.app.jellyfin.JellyfinApiClient.ensureLocalApiKeyIfStopped(ctx != null ? ctx : appContext);
+            } catch (Throwable t) {
+                Log.w(TAG, "Local API key pre-provisioning skipped: " + t.getMessage());
+            }
+
+            // Preserve & restore native UserData playback progress while server is stopped
+            try {
+                com.fishbowl.app.jellyfin.PlaybackProgressSync.preserveAndRestorePlaybackInDbLocked(
+                        ctx != null ? ctx : appContext);
+            } catch (Throwable t) {
+                Log.w(TAG, "Native playback progress pre-launch sync skipped: " + t.getMessage());
+            }
+
             generation = launchGeneration.incrementAndGet();
             cancelPendingRecoveryLocked();
             startupStartTimeMs = System.currentTimeMillis();
@@ -925,7 +946,6 @@ public class JellyfinController {
             if (!dataDir.exists()) {
                 dataDir.mkdirs();
             }
-            BackupRestoreManager.autoRestoreJellyfinDatabaseIfNeeded(ctx != null ? ctx : appContext);
             InstallJournal.recoverIfNeeded(AppPaths.getFilesDir());
             JellyfinBootstrapper.ensureNativeLibrarySymlinks();
 
@@ -965,6 +985,11 @@ public class JellyfinController {
             Map<String, String> env = pb.environment();
             env.put("HOME", homeDir.getAbsolutePath());
             env.put("DOTNET_ROOT", new File(prefixDir, "lib/dotnet").getAbsolutePath());
+            File tmpDir = new File(prefixDir, "tmp");
+            if (!tmpDir.exists()) {
+                tmpDir.mkdirs();
+            }
+            env.put("TMPDIR", tmpDir.getAbsolutePath());
             String existingPath = env.getOrDefault("PATH", "");
             env.put("PATH", new File(prefixDir, "lib/dotnet").getAbsolutePath()
                     + ":" + new File(prefixDir, "opt/jellyfin/bin").getAbsolutePath()
@@ -998,8 +1023,8 @@ public class JellyfinController {
             env.put("DOTNET_GCHighMemPercent", "80");
             env.put("DOTNET_ThreadPool_MinThreads", "4");
             env.put("DOTNET_ThreadPool_MaxThreads", "48");
-            env.put("DOTNET_DefaultStackSize", "2097152");
-            env.put("COMPlus_DefaultStackSize", "2097152");
+            env.put("DOTNET_DefaultStackSize", "200000"); // 0x200000 = 2MB (CoreCLR parses DWORD as hex)
+            env.put("COMPlus_DefaultStackSize", "200000");
             env.put("DOTNET_EnableWriteXorExecute", "0");
             env.put("DOTNET_TieredPGO", "0");
 

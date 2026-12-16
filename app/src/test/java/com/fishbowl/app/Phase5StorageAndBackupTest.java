@@ -140,14 +140,16 @@ public class Phase5StorageAndBackupTest {
     @Test
     public void testBackupPartDefaults() {
         Set<BackupPart> core = BackupPart.coreDefaults();
-        assertEquals(3, core.size());
+        assertEquals(5, core.size());
         assertTrue(core.contains(BackupPart.PREFERENCES));
         assertTrue(core.contains(BackupPart.CONFIG));
+        assertTrue(core.contains(BackupPart.LIBRARIES));
         assertTrue(core.contains(BackupPart.DATABASE));
+        assertTrue(core.contains(BackupPart.PLUGINS));
         assertFalse(core.contains(BackupPart.PLUGINS_AND_METADATA));
 
         Set<BackupPart> all = BackupPart.all();
-        assertEquals(4, all.size());
+        assertEquals(6, all.size());
         assertTrue(all.contains(BackupPart.PLUGINS_AND_METADATA));
 
         BackupRequest defReq = new BackupRequest();
@@ -222,7 +224,7 @@ public class Phase5StorageAndBackupTest {
             // Expected
         }
 
-        for (int ver : new int[]{1, 2, 3}) {
+        for (int ver : new int[]{1, 2, 3, 4}) {
             writeText(meta, "{\"formatVersion\":" + ver + "}");
             BackupRestoreManager.checkBackupCompatibility(staging);
         }

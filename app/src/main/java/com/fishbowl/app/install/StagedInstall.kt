@@ -5,6 +5,7 @@ import android.os.StatFs
 import android.util.Log
 import com.fishbowl.app.core.AppPaths
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -70,7 +71,10 @@ object StagedInstall {
         runProcessSmokeCheck: Boolean = true,
         posixOps: Archives.PosixOps = Archives.DefaultPosixOps,
         postProcessor: StagePostProcessor? = null,
-        callback: ProgressCallback? = null
+        callback: ProgressCallback? = null,
+        compressedTotalBytes: Long = -1L,
+        preverifiedSha256: String? = null,
+        isCancelled: (() -> Boolean)? = null
     ): InstallOutcome {
         if (context != null) {
             AppPaths.init(context)
@@ -80,7 +84,7 @@ object StagedInstall {
             return InstallOutcome(false, "Cannot create app files directory: ${filesDir.absolutePath}")
         }
 
-        // Recover or prune leftovers from any interrupted previous swap
+        val tStart = System.nanoTime()
         InstallJournal.recoverIfNeeded(filesDir)
 
         val livePrefix = AppPaths.prefixDir
@@ -108,28 +112,53 @@ object StagedInstall {
 
         return try {
             callback?.onProgress("Streaming and extracting runtime archive...", 15)
+            val tExtract0 = System.nanoTime()
             val extraction: ExtractionResult = streamProvider().use { raw ->
                 Archives.extractTarStream(
                     rawInput = raw,
                     destDir = stageDir,
                     expectedSha256 = expectedSha256,
-                    listener = Archives.ProgressListener { count, _, _ ->
-                        val pct = minOf(84, 15 + (count / 60))
-                        callback?.onProgress("Extracting runtime files ($count)...", pct)
+                    listener = Archives.ProgressListener { count, bytesRead, msg ->
+                        val pct = if (compressedTotalBytes > 0L) {
+                            (15 + ((bytesRead * 65L) / compressedTotalBytes).toInt()).coerceIn(15, 80)
+                        } else {
+                            minOf(80, 15 + (count / 60))
+                        }
+                        callback?.onProgress(msg, pct)
                     },
-                    posixOps = posixOps
+                    posixOps = posixOps,
+                    preverifiedSha256 = preverifiedSha256,
+                    compressedTotalBytes = compressedTotalBytes,
+                    isCancelled = isCancelled
                 )
             }
-            Log.i(TAG, "Extracted ${extraction.entryCount} entries (${extraction.format.name}) into staging dir")
+            val extractMs = (System.nanoTime() - tExtract0) / 1_000_000L
+            Log.i(TAG, "Extracted ${extraction.entryCount} entries (${extraction.format.name}) into staging dir in ${extractMs}ms")
 
-            callback?.onProgress("Configuring permissions & verifying binaries...", 88)
+            if (isCancelled?.invoke() == true) {
+                throw java.io.InterruptedIOException("Runtime installation cancelled")
+            }
+
+            callback?.onProgress("Configuring permissions & applying patches...", 82)
+            val tPrep0 = System.nanoTime()
             prepareStageRuntime(context, stageDir, posixOps)
-            postProcessor?.process(stageDir)
+            val prepMs = (System.nanoTime() - tPrep0) / 1_000_000L
 
+            val tPatch0 = System.nanoTime()
+            postProcessor?.process(stageDir)
+            val patchMs = (System.nanoTime() - tPatch0) / 1_000_000L
+
+            if (isCancelled?.invoke() == true) {
+                throw java.io.InterruptedIOException("Runtime installation cancelled")
+            }
+
+            callback?.onProgress("Verifying ELF shared libraries...", 88)
+            val tElf0 = System.nanoTime()
             val nativeLibDir = runCatching {
                 context?.applicationInfo?.nativeLibraryDir?.let { File(it) }
             }.getOrNull()
             val binaryCheck = ElfCheck.verifyPrefixBinaries(stageDir, nativeLibDir)
+            val elfMs = (System.nanoTime() - tElf0) / 1_000_000L
             if (!binaryCheck.success) {
                 val err = "Staged runtime verification failed: ${binaryCheck.formatError()}"
                 Log.e(TAG, err)
@@ -139,9 +168,12 @@ object StagedInstall {
                 return InstallOutcome(false, err)
             }
 
+            var smokeMs = 0L
             if (runProcessSmokeCheck && isAndroidArm64Runtime()) {
                 callback?.onProgress("Running binary smoke verification...", 92)
+                val tSmoke0 = System.nanoTime()
                 val smoke = ElfCheck.runSmokeChecks(stageDir)
+                smokeMs = (System.nanoTime() - tSmoke0) / 1_000_000L
                 if (!smoke.success) {
                     val err = "Runtime smoke check failed (${smoke.message})"
                     Log.e(TAG, err)
@@ -153,6 +185,7 @@ object StagedInstall {
             }
 
             callback?.onProgress("Committing staged runtime...", 95)
+            val tSwap0 = System.nanoTime()
             InstallJournal.write(journalEntry.copy(phase = InstallJournal.Phase.SWAPPING), filesDir)
 
             val hadExistingPrefix = livePrefix.exists()
@@ -182,18 +215,18 @@ object StagedInstall {
                 return InstallOutcome(false, err)
             }
 
-            val postCheck = ElfCheck.verifyPrefixBinaries(livePrefix, nativeLibDir)
-            if (!postCheck.success) {
-                Log.e(TAG, "Post-swap verification failed (${postCheck.formatError()}); rolling back")
+            if (!ElfCheck.verifyCoreFilesExist(livePrefix)) {
+                Log.e(TAG, "Post-swap core binary verification failed; rolling back")
                 InstallJournal.deleteRecursively(livePrefix)
                 if (hadExistingPrefix && backupDir.exists()) {
                     backupDir.renameTo(livePrefix)
                 }
                 InstallJournal.write(journalEntry.copy(phase = InstallJournal.Phase.ROLLED_BACK), filesDir)
-                val err = "Runtime swap validation failed (${postCheck.formatError()}); rolled back safely."
+                val err = "Runtime swap validation failed; rolled back safely."
                 callback?.onProgress(err, 0)
                 return InstallOutcome(false, err)
             }
+            val swapMs = (System.nanoTime() - tSwap0) / 1_000_000L
 
             val manifest = RuntimeManifest(
                 version = runtimeVersion,
@@ -201,7 +234,7 @@ object StagedInstall {
                 archiveFormat = extraction.format.extension,
                 sourceType = sourceType,
                 archiveSha256 = extraction.sha256Hex,
-                archiveBytes = extraction.extractedBytes,
+                archiveBytes = if (compressedTotalBytes > 0L) compressedTotalBytes else extraction.extractedBytes,
                 installedAtEpochMs = System.currentTimeMillis(),
                 entryCount = extraction.entryCount,
                 downloadUrl = downloadUrl
@@ -210,17 +243,23 @@ object StagedInstall {
             runCatching { File(filesDir, INITIALIZED_MARKER_FILE).createNewFile() }
 
             InstallJournal.write(journalEntry.copy(phase = InstallJournal.Phase.COMMITTED), filesDir)
+            val tClean0 = System.nanoTime()
             if (backupDir.exists()) {
                 InstallJournal.deleteRecursively(backupDir)
             }
             InstallJournal.clear(filesDir)
+            val cleanupMs = (System.nanoTime() - tClean0) / 1_000_000L
+            val totalMs = (System.nanoTime() - tStart) / 1_000_000L
 
+            Log.i(
+                TAG,
+                "[INSTALL_BENCH] total=${totalMs}ms extract=${extractMs}ms prep=${prepMs}ms patch=${patchMs}ms elf=${elfMs}ms smoke=${smokeMs}ms swap=${swapMs}ms cleanOld=${cleanupMs}ms"
+            )
             callback?.onProgress("Runtime installation complete!", 100)
             InstallOutcome(true, null, manifest)
         } catch (t: Throwable) {
             Log.e(TAG, "Staged install aborted: ${t.message}", t)
             InstallJournal.deleteRecursively(stageDir)
-            // Restore existing runtime if swap had already moved it
             if (!livePrefix.exists() && backupDir.exists()) {
                 backupDir.renameTo(livePrefix)
             }
@@ -245,7 +284,9 @@ object StagedInstall {
         runProcessSmokeCheck: Boolean = true,
         posixOps: Archives.PosixOps = Archives.DefaultPosixOps,
         postProcessor: StagePostProcessor? = null,
-        callback: ProgressCallback? = null
+        callback: ProgressCallback? = null,
+        preverifiedSha256: String? = null,
+        isCancelled: (() -> Boolean)? = null
     ): InstallOutcome {
         return installFromStream(
             context = context,
@@ -259,7 +300,10 @@ object StagedInstall {
             runProcessSmokeCheck = runProcessSmokeCheck,
             posixOps = posixOps,
             postProcessor = postProcessor,
-            callback = callback
+            callback = callback,
+            compressedTotalBytes = archiveFile.length(),
+            preverifiedSha256 = preverifiedSha256,
+            isCancelled = isCancelled
         )
     }
 
@@ -286,7 +330,7 @@ object StagedInstall {
                 val nativeLib = File(context.applicationInfo.nativeLibraryDir, "libMonoPosixHelper.so")
                 if (nativeLib.isFile) {
                     nativeLib.inputStream().use { input ->
-                        FileOutputStream(monoDest).use { out -> input.copyTo(out) }
+                        BufferedOutputStream(FileOutputStream(monoDest), 65536).use { out -> input.copyTo(out, 65536) }
                     }
                     true
                 } else {
@@ -297,7 +341,7 @@ object StagedInstall {
             if (!copiedFromNative) {
                 runCatching {
                     context.assets.open("libMonoPosixHelper.so").use { input ->
-                        FileOutputStream(monoDest).use { out -> input.copyTo(out) }
+                        BufferedOutputStream(FileOutputStream(monoDest), 65536).use { out -> input.copyTo(out, 65536) }
                     }
                 }
             }

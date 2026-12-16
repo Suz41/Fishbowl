@@ -69,6 +69,9 @@ class RuntimeUpdater @JvmOverloads constructor(
         }
     }
 
+    @Volatile
+    private var cancelled = false
+
     @JvmOverloads
     fun downloadAndInstall(
         context: Context,
@@ -76,6 +79,7 @@ class RuntimeUpdater @JvmOverloads constructor(
         postProcessor: StagedInstall.StagePostProcessor? = null,
         callback: StagedInstall.ProgressCallback? = null
     ): StagedInstall.InstallOutcome {
+        cancelled = false
         AppPaths.init(context)
         val cacheRoot = File(context.cacheDir, "runtime-updates")
         if (!cacheRoot.exists() && !cacheRoot.mkdirs()) {
@@ -99,33 +103,39 @@ class RuntimeUpdater @JvmOverloads constructor(
                 }
             )
 
-            StagedInstall.installFromArchiveFile(
+            val outcome = StagedInstall.installFromArchiveFile(
                 context = context,
                 archiveFile = result.file,
                 sourceType = "remote-${pkg.format.extension}",
                 runtimeVersion = pkg.version,
                 runtimeTag = pkg.releaseTag.ifBlank { RuntimeManifest.CURRENT_RUNTIME_TAG },
-                expectedSha256 = expectedSha ?: result.sha256Hex,
+                expectedSha256 = null,
                 downloadUrl = pkg.downloadUrl,
                 postProcessor = postProcessor,
                 callback = { msg, pct ->
                     val scaled = 45 + ((pct * 55) / 100)
                     callback?.onProgress(msg, scaled.coerceIn(45, 100))
-                }
+                },
+                preverifiedSha256 = result.sha256Hex,
+                isCancelled = { cancelled }
             )
+            // Delete targetArchive after install completes or cleanly aborts (while preserving .part/.etag on transient download failures)
+            runCatching { targetArchive.delete() }
+            if (outcome.success) {
+                runCatching { File(cacheRoot, "${pkg.assetName}.part").delete() }
+                runCatching { File(cacheRoot, "${pkg.assetName}.etag").delete() }
+            }
+            outcome
         } catch (t: Throwable) {
             Log.e(TAG, "Remote runtime installation failed: ${t.message}", t)
             val err = "Runtime update failed: ${t.message ?: t.javaClass.simpleName}"
             callback?.onProgress(err, 0)
             StagedInstall.InstallOutcome(false, err)
-        } finally {
-            runCatching { targetArchive.delete() }
-            runCatching { File(cacheRoot, "${pkg.assetName}.part").delete() }
-            runCatching { File(cacheRoot, "${pkg.assetName}.etag").delete() }
         }
     }
 
     fun cancelDownload() {
+        cancelled = true
         downloader.cancel()
     }
 

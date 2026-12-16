@@ -10,7 +10,6 @@ import android.os.Build
 import android.util.Log
 import com.fishbowl.app.BackupRestoreManager
 import java.io.File
-import java.util.EnumSet
 import java.util.concurrent.TimeUnit
 
 /**
@@ -54,6 +53,19 @@ object BackupScheduler {
             ?: return false
         return scheduler.allPendingJobs.any { it.id == JOB_ID }
     }
+
+    /**
+     * Re-arms periodic scheduled backup job on launch/restore if user configured an interval
+     * and the non-persisted JobScheduler entry is no longer registered.
+     */
+    @JvmStatic
+    fun rearmIfNeeded(context: Context): Boolean {
+        val appContext = context.applicationContext
+        val hours = BackupPreferences.getScheduleIntervalHours(appContext)
+        if (hours <= 0) return false
+        if (isScheduled(appContext)) return true
+        return applySchedule(appContext, hours)
+    }
 }
 
 /**
@@ -65,7 +77,7 @@ class FishbowlBackupJobService : JobService() {
         val parts = if (BackupPreferences.isIncludePluginsAndMetadata(ctx)) {
             BackupPart.all()
         } else {
-            EnumSet.of(BackupPart.PREFERENCES, BackupPart.CONFIG, BackupPart.DATABASE)
+            BackupPart.coreDefaults()
         }
         val req = BackupRequest(
             parts = parts,

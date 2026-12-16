@@ -23,7 +23,8 @@ import android.widget.Toast
 import androidx.documentfile.provider.DocumentFile
 import com.fishbowl.app.BackupRestoreManager
 import com.fishbowl.app.MediaStorageManager
-import com.fishbowl.app.backup.BackupArchiveEntry
+import com.fishbowl.app.backup.BackupDiscovery
+import com.fishbowl.app.backup.BackupInspection
 import com.fishbowl.app.backup.BackupPart
 import com.fishbowl.app.backup.BackupPreferences
 import com.fishbowl.app.backup.BackupScheduler
@@ -32,15 +33,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.EnumSet
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * Modular Kotlin UI screen for Fishbowl selective backup export, SAF folder selection,
- * retention policy, native JobScheduler scheduling, and selective/full restore.
+ * integrity inspection, retention policy, native JobScheduler scheduling, and restore/recovery.
  */
-class BackupScreen(
+class BackupScreen @JvmOverloads constructor(
     private val activity: Activity,
     private val onPickSafFolder: Runnable,
-    private val onPickRestoreFile: Runnable
+    private val onPickRestoreFile: Runnable,
+    private val bgExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 ) {
     private var backupStatusTv: TextView? = null
     private var backupDestSummaryTv: TextView? = null
@@ -52,14 +56,20 @@ class BackupScreen(
         }
 
         content.addView(TextView(activity).apply {
-            text = "Create portable compressed backups of your FishBowl settings, server configs, and Jellyfin user database, or schedule automatic backups."
+            text = "Create verified backups of your FishBowl settings, server configs, library folders, plugins, and Jellyfin database. Configure a persistent external or SAF folder before uninstalling."
             textSize = 12f
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
             setLineSpacing(UiStyle.dp(activity, 3).toFloat(), 1.15f)
-            setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 10))
+            setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 6))
         })
 
-        // Status Snapshot Card
+        content.addView(TextView(activity).apply {
+            text = "Android deletes private app data when uninstalled; SAF/external backups allow 1-tap recovery upon reinstall."
+            textSize = 10.5f
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            setPadding(0, 0, 0, UiStyle.dp(activity, 10))
+        })
+
         val statusCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = UiStyle.borderedRoundedDrawable(
@@ -101,7 +111,6 @@ class BackupScreen(
         content.addView(statusCard)
         refreshStatusUI()
 
-        // Include Plugins & Metadata Toggle
         val pluginsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -110,13 +119,13 @@ class BackupScreen(
             val pluginsTextCol = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(activity).apply {
-                    text = "Include Plugins & Metadata"
+                    text = "Include Cached Artwork & Metadata"
                     textSize = 12.5f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
                 })
                 addView(TextView(activity).apply {
-                    text = "Bundles installed Jellyfin plugins & custom metadata"
+                    text = "Plugins, libraries, DB & configs are always saved; toggle ON to also include cached posters"
                     textSize = 10.5f
                     setTextColor(UiStyle.COLOR_MUTED_TEXT)
                 })
@@ -132,7 +141,6 @@ class BackupScreen(
         }
         content.addView(pluginsRow)
 
-        // Action Buttons Row
         val actionsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -191,7 +199,7 @@ class BackupScreen(
         return UiStyle.buildCollapsibleCard(
             activity,
             "Backup & Restore",
-            "Export / import configs, DB & auto-schedule",
+            "Export / import configs, DB, plugins & auto-schedule",
             content,
             false,
             Runnable { refreshStatusUI() }
@@ -209,41 +217,193 @@ class BackupScreen(
             val sizeSuffix = if (lastSize > 0) " (${MediaStorageManager.formatBytes(lastSize)})" else ""
             statusView.text = "Last Exported: ${fmt.format(Date(lastTime))}$sizeSuffix"
         } else {
-            val existing: List<BackupArchiveEntry> = BackupRestoreManager.listBackupEntries(activity)
-            if (existing.isNotEmpty()) {
-                val latest = existing[0]
-                statusView.text = "Latest Found: ${fmt.format(Date(latest.lastModifiedMs))} (${MediaStorageManager.formatBytes(latest.sizeBytes)})"
-            } else {
-                statusView.text = "No backups created yet"
+            statusView.text = "Scanning storage for existing backups..."
+            bgExecutor.execute {
+                val result = BackupDiscovery.discoverRecoverableBackups(activity)
+                activity.runOnUiThread {
+                    val tv = backupStatusTv ?: return@runOnUiThread
+                    val newest = result.newestValidArchive
+                    tv.text = if (newest != null) {
+                        "Latest Valid: ${fmt.format(Date(newest.createdAtMs))} (${MediaStorageManager.formatBytes(newest.sizeBytes)})"
+                    } else if (result.archives.isNotEmpty()) {
+                        "Found ${result.archives.size} archive(s) (verification issues)"
+                    } else {
+                        "No backups created yet"
+                    }
+                }
             }
         }
 
         backupDestSummaryTv?.let { tv ->
             val safUri = BackupPreferences.getDestinationTreeUri(activity)
             val safLabel = BackupPreferences.getDestinationDisplayLabel(activity)
-            tv.text = if (safUri != null) {
-                "Destination: SAF (${safLabel ?: "Custom Folder"})"
+            if (safUri != null) {
+                val hasGrant = hasWritableSafPermission(safUri)
+                tv.text = if (hasGrant) {
+                    "Destination: SAF (${safLabel ?: "Custom Folder"})"
+                } else {
+                    "Destination: SAF (${safLabel ?: "Custom Folder"}) — Re-grant needed"
+                }
             } else {
-                "Destination: FishbowlMedia/${BackupRestoreManager.BACKUP_DIR_NAME}"
+                tv.text = "Destination: FishbowlMedia/${BackupRestoreManager.BACKUP_DIR_NAME}"
             }
         }
 
         backupPolicySummaryTv?.let { tv ->
             val hours = BackupPreferences.getScheduleIntervalHours(activity)
             val retention = BackupPreferences.getRetentionCount(activity)
+            val isJobActive = BackupScheduler.isScheduled(activity)
             val schedText = when {
                 hours <= 0 -> "Manual"
-                hours >= 168 -> "Weekly (7d)"
-                else -> "Every ${hours}h"
+                hours >= 168 -> if (isJobActive) "Weekly (Active)" else "Weekly (Re-arms on launch)"
+                else -> if (isJobActive) "Every ${hours}h (Active)" else "Every ${hours}h (Re-arms on launch)"
             }
             tv.text = "Schedule: $schedText • Retention: Keep $retention"
         }
     }
 
+    private fun hasWritableSafPermission(treeUri: Uri): Boolean {
+        return try {
+            activity.contentResolver.persistedUriPermissions.any {
+                it.uri == treeUri && it.isReadPermission && it.isWritePermission
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun confirmAndRestoreFromUri(uri: Uri) {
-        val doc = DocumentFile.fromSingleUri(activity, uri)
-        val name = doc?.name ?: "Selected File Archive"
-        confirmAndRestoreArchive(name, null, uri)
+        val loadingMsg = arrayOfNulls<TextView>(1)
+        val loading = createProgressDialog("VERIFYING ARCHIVE", "Inspecting manifest and CRC integrity...", loadingMsg)
+        loading.show()
+        bgExecutor.execute {
+            val inspection = BackupDiscovery.inspectUri(activity, uri)
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                loading.dismiss()
+                confirmAndRestoreInspection(inspection, false, null)
+            }
+        }
+    }
+
+    fun showRecoveryPromptDialog(
+        discovery: BackupDiscovery.DiscoveryResult,
+        onRecovered: Runnable?,
+        onStartFresh: Runnable?
+    ) {
+        val d = Dialog(activity)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        d.setCancelable(false)
+
+        val scroll = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            background = UiStyle.borderedRoundedDrawable(Color.BLACK, UiStyle.COLOR_ACCENT, UiStyle.dp(activity, 1), UiStyle.dp(activity, 12))
+        }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiStyle.dp(activity, 18), UiStyle.dp(activity, 18), UiStyle.dp(activity, 18), UiStyle.dp(activity, 18))
+        }
+        scroll.addView(box)
+
+        box.addView(TextView(activity).apply {
+            text = "EXISTING BACKUP DETECTED"
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_TEAL)
+        })
+
+        box.addView(TextView(activity).apply {
+            text = "Local Jellyfin server data is missing or unconfigured. Choose a backup below to restore your users, libraries, playback history, plugins, and settings before starting."
+            textSize = 11.5f
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
+            setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 10))
+        })
+
+        val fmt = SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault())
+        val newest = discovery.newestValidArchive
+        if (newest != null) {
+            val partsSummary = if (newest.includedParts.isNotEmpty()) newest.includedParts.joinToString(", ") else "Full Core Backup"
+            val recommendedCard = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiStyle.borderedRoundedDrawable(0xFF0E2326.toInt(), UiStyle.COLOR_TEAL, UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
+                setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiStyle.dp(activity, 10) }
+            }
+            recommendedCard.addView(TextView(activity).apply {
+                text = "NEWEST VALID BACKUP"
+                textSize = 10f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_TEAL)
+            })
+            recommendedCard.addView(TextView(activity).apply {
+                text = "${newest.name}\nv${newest.appVersion} (fmt v${newest.formatVersion}) • ${fmt.format(Date(newest.createdAtMs))} • ${MediaStorageManager.formatBytes(newest.sizeBytes)}\nContents: $partsSummary"
+                textSize = 11f
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                setPadding(0, UiStyle.dp(activity, 4), 0, 0)
+            })
+            box.addView(recommendedCard)
+
+            box.addView(Button(activity).apply {
+                text = "RESTORE NEWEST BACKUP"
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(0xFF090A0F.toInt())
+                background = UiStyle.borderedRoundedDrawable(UiStyle.COLOR_TEAL, UiStyle.COLOR_TEAL, 0, UiStyle.dp(activity, 8))
+                setOnClickListener {
+                    d.dismiss()
+                    confirmAndRestoreInspection(newest, true, onRecovered)
+                }
+            }, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 40)).apply { bottomMargin = UiStyle.dp(activity, 8) })
+        }
+
+        if (discovery.archives.size > 1 || (newest == null && discovery.archives.isNotEmpty())) {
+            box.addView(TextView(activity).apply {
+                text = "AVAILABLE ARCHIVES"
+                textSize = 10f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 4))
+            })
+            for (ins in discovery.archives.take(5)) {
+                box.addView(buildArchiveCard(ins, fmt) {
+                    if (!ins.isCompatible) {
+                        Toast.makeText(activity, "Cannot restore invalid backup: ${ins.validationMessage}", Toast.LENGTH_LONG).show()
+                    } else {
+                        d.dismiss()
+                        confirmAndRestoreInspection(ins, true, onRecovered)
+                    }
+                })
+            }
+        }
+
+        box.addView(Button(activity).apply {
+            text = "CHOOSE SAF BACKUP ARCHIVE..."
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_TEAL)
+            background = UiStyle.borderedRoundedDrawable(0xFF18181B.toInt(), UiStyle.COLOR_TEAL, UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
+            setOnClickListener {
+                d.dismiss()
+                onPickRestoreFile.run()
+            }
+        }, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)).apply { bottomMargin = UiStyle.dp(activity, 8) })
+
+        box.addView(Button(activity).apply {
+            text = "START FRESH (SKIP RECOVERY)"
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            background = UiStyle.borderedRoundedDrawable(Color.TRANSPARENT, 0xFF27272A.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
+            setOnClickListener {
+                d.dismiss()
+                onStartFresh?.run()
+            }
+        }, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)))
+
+        d.setContentView(scroll)
+        configureModalWindow(d, 0.92)
+        d.show()
     }
 
     private fun showSettingsDialog() {
@@ -280,7 +440,9 @@ class BackupScreen(
         val initialSafLabel = BackupPreferences.getDestinationDisplayLabel(activity)
         val destCurrentTv = TextView(activity).apply {
             text = if (initialSaf != null) {
-                "Active: SAF (${initialSafLabel ?: "Custom Folder"})"
+                val permOk = hasWritableSafPermission(initialSaf)
+                if (permOk) "Active: SAF (${initialSafLabel ?: "Custom Folder"})"
+                else "Active: SAF (${initialSafLabel ?: "Custom Folder"}) — Re-pick to authorize"
             } else {
                 "Active: FishbowlMedia/${BackupRestoreManager.BACKUP_DIR_NAME}"
             }
@@ -325,7 +487,6 @@ class BackupScreen(
         })
         box.addView(destBtnRow)
 
-        // Retention selector
         box.addView(TextView(activity).apply {
             text = "RETENTION (KEEP LATEST ARCHIVES)"
             textSize = 10f
@@ -357,7 +518,6 @@ class BackupScreen(
         }
         box.addView(retRow)
 
-        // Auto schedule selector
         box.addView(TextView(activity).apply {
             text = "AUTOMATIC SCHEDULE"
             textSize = 10f
@@ -412,7 +572,7 @@ class BackupScreen(
 
     private fun triggerExportBackup() {
         val msgHolder = arrayOfNulls<TextView>(1)
-        val progressDialog = createProgressDialog("EXPORTING BACKUP", "Staging preferences and service configs...", msgHolder)
+        val progressDialog = createProgressDialog("EXPORTING BACKUP", "Staging preferences, configs, libraries, plugins & DB...", msgHolder)
         progressDialog.show()
 
         BackupRestoreManager.exportBackup(activity, object : BackupRestoreManager.BackupCallback {
@@ -460,8 +620,8 @@ class BackupScreen(
         }
 
         box.addView(TextView(activity).apply {
-            text = "FishBowl configuration archive created successfully:\n\n" +
-                "File: ${backupFile?.name ?: "Backup Archive"}\n" +
+            text = "FishBowl verified backup archive created:\n\n" +
+                "File: ${backupFile?.name ?: "SAF Backup Archive"}\n" +
                 "Size: ${MediaStorageManager.formatBytes(sizeBytes)}\n" +
                 "Items: $itemsCount files\n" +
                 "Location: $locationDisplay"
@@ -544,51 +704,19 @@ class BackupScreen(
         })
 
         box.addView(TextView(activity).apply {
-            text = "Select a backup to restore preferences and service configs:"
+            text = "Inspecting available backups on storage and SAF folders..."
             textSize = 11.5f
             setTextColor(UiStyle.COLOR_MUTED_TEXT)
             setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 12))
         })
 
-        val backups = BackupRestoreManager.listBackupEntries(activity)
-        if (backups.isEmpty()) {
-            box.addView(TextView(activity).apply {
-                text = "No backups found in FishbowlMedia/${BackupRestoreManager.BACKUP_DIR_NAME} or selected SAF folder"
-                textSize = 11f
-                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-                setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 12))
-            })
-        } else {
-            val fmt = SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault())
-            for (entry in backups) {
-                val item = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = UiStyle.borderedRoundedDrawable(0xFF14151A.toInt(), 0xFF27272A.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
-                    setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
-                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                        bottomMargin = UiStyle.dp(activity, 8)
-                    }
-                }
-                val isSafEntry = entry.contentUri != null && entry.file == null
-                item.addView(TextView(activity).apply {
-                    text = entry.name + if (isSafEntry) "  [SAF]" else ""
-                    textSize = 12f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-                })
-                item.addView(TextView(activity).apply {
-                    text = "${fmt.format(Date(entry.lastModifiedMs))} • ${MediaStorageManager.formatBytes(entry.sizeBytes)}"
-                    textSize = 10.5f
-                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
-                })
-                item.setOnClickListener {
-                    d.dismiss()
-                    confirmAndRestoreArchive(entry.name, entry.file, entry.contentUri)
-                }
-                box.addView(item)
-            }
-        }
+        val listContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val loadingBar = ProgressBar(activity).apply { isIndeterminate = true }
+        listContainer.addView(loadingBar, LinearLayout.LayoutParams(UiStyle.dp(activity, 28), UiStyle.dp(activity, 28)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = UiStyle.dp(activity, 12)
+        })
+        box.addView(listContainer)
 
         val btnPickFile = Button(activity).apply {
             text = "CHOOSE FROM FILES... (SAF)"
@@ -623,17 +751,114 @@ class BackupScreen(
             val wlp = WindowManager.LayoutParams().apply {
                 copyFrom(win.attributes)
                 width = (activity.resources.displayMetrics.widthPixels * 0.92).toInt()
-                height = (activity.resources.displayMetrics.heightPixels * 0.65).toInt()
+                height = (activity.resources.displayMetrics.heightPixels * 0.68).toInt()
             }
             win.attributes = wlp
         }
         d.show()
+
+        bgExecutor.execute {
+            val result = BackupDiscovery.discoverRecoverableBackups(activity)
+            val fmt = SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault())
+            activity.runOnUiThread {
+                if (!d.isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                listContainer.removeAllViews()
+                if (result.archives.isEmpty()) {
+                    listContainer.addView(TextView(activity).apply {
+                        text = "No backups found in FishbowlMedia/${BackupRestoreManager.BACKUP_DIR_NAME}, external drives, or selected SAF folder."
+                        textSize = 11f
+                        setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                        setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 12))
+                    })
+                } else {
+                    for (ins in result.archives) {
+                        listContainer.addView(buildArchiveCard(ins, fmt) {
+                            if (!ins.isCompatible) {
+                                Toast.makeText(activity, "Invalid backup: ${ins.validationMessage}", Toast.LENGTH_LONG).show()
+                            } else {
+                                d.dismiss()
+                                confirmAndRestoreInspection(ins, false, null)
+                            }
+                        })
+                    }
+                }
+            }
+        }
     }
 
-    private fun confirmAndRestoreArchive(sourceName: String, fileOrNull: File?, uriOrNull: Uri?) {
-        showConfirmRestoreDialog(sourceName) { selectedParts ->
+    private fun buildArchiveCard(ins: BackupInspection, fmt: SimpleDateFormat, onClick: View.OnClickListener): View {
+        val isOlder = ins.isCompatible && BackupRestoreManager.isOlderThanLiveDatabase(ins.createdAtMs)
+        val borderColor = when {
+            !ins.isCompatible -> UiStyle.COLOR_DANGER
+            isOlder -> UiStyle.COLOR_WARNING
+            else -> 0xFF27272A.toInt()
+        }
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiStyle.borderedRoundedDrawable(0xFF14151A.toInt(), borderColor, UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
+            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiStyle.dp(activity, 8) }
+            setOnClickListener(onClick)
+        }
+
+        val safTag = if (ins.isSafSource) " [SAF]" else ""
+        val badgeText = when {
+            !ins.isCompatible -> "INVALID"
+            isOlder -> "OLDER THAN CURRENT"
+            else -> "VERIFIED v${ins.formatVersion}"
+        }
+        val badgeColor = when {
+            !ins.isCompatible -> UiStyle.COLOR_DANGER
+            isOlder -> UiStyle.COLOR_WARNING
+            else -> UiStyle.COLOR_TEAL
+        }
+
+        val topRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(activity).apply {
+                text = ins.name + safTag
+                textSize = 11.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            }, LinearLayout.LayoutParams(0, -2, 1.0f))
+
+            addView(TextView(activity).apply {
+                text = badgeText
+                textSize = 9.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(badgeColor)
+            })
+        }
+        card.addView(topRow)
+
+        val partsLine = if (ins.includedParts.isNotEmpty()) {
+            ins.includedParts.joinToString(", ")
+        } else {
+            ins.validationMessage
+        }
+        card.addView(TextView(activity).apply {
+            text = "${fmt.format(Date(ins.createdAtMs))} • ${MediaStorageManager.formatBytes(ins.sizeBytes)} • App ${ins.appVersion}\n$partsLine"
+            textSize = 10.5f
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            setPadding(0, UiStyle.dp(activity, 3), 0, 0)
+        })
+
+        return card
+    }
+
+    private fun confirmAndRestoreInspection(
+        inspection: BackupInspection,
+        autoRestartServer: Boolean,
+        onSuccessExtra: Runnable?
+    ) {
+        if (!inspection.isCompatible) {
+            Toast.makeText(activity, "Backup rejected: ${inspection.validationMessage}", Toast.LENGTH_LONG).show()
+            return
+        }
+        showConfirmRestoreDialog(inspection) { selectedParts ->
             val msgHolder = arrayOfNulls<TextView>(1)
-            val progressDialog = createProgressDialog("RESTORING CONFIGURATION", "Extracting and applying selected backup parts...", msgHolder)
+            val progressDialog = createProgressDialog("RESTORING CONFIGURATION", "Extracting and verifying selected backup parts...", msgHolder)
             progressDialog.show()
 
             val callback = object : BackupRestoreManager.RestoreCallback {
@@ -644,6 +869,7 @@ class BackupScreen(
                 override fun onSuccess(restoredPrefsCount: Int, restoredConfigsCount: Int) {
                     progressDialog.dismiss()
                     refreshStatusUI()
+                    onSuccessExtra?.run()
                     showRestoreSuccessModal(restoredPrefsCount, restoredConfigsCount)
                 }
 
@@ -653,15 +879,11 @@ class BackupScreen(
                 }
             }
 
-            if (fileOrNull != null) {
-                BackupRestoreManager.restoreBackup(activity, fileOrNull, selectedParts, callback)
-            } else if (uriOrNull != null) {
-                BackupRestoreManager.restoreBackup(activity, uriOrNull, selectedParts, callback)
-            }
+            BackupRestoreManager.restoreInspection(activity, inspection, selectedParts, autoRestartServer, callback)
         }
     }
 
-    private fun showConfirmRestoreDialog(sourceName: String, onConfirmed: (Set<BackupPart>) -> Unit) {
+    private fun showConfirmRestoreDialog(inspection: BackupInspection, onConfirmed: (Set<BackupPart>) -> Unit) {
         val d = Dialog(activity)
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
@@ -671,28 +893,39 @@ class BackupScreen(
             setPadding(UiStyle.dp(activity, 18), UiStyle.dp(activity, 18), UiStyle.dp(activity, 18), UiStyle.dp(activity, 18))
         }
 
+        val isOlder = BackupRestoreManager.isOlderThanLiveDatabase(inspection.createdAtMs)
         box.addView(TextView(activity).apply {
-            text = "CONFIRM RESTORE"
+            text = if (isOlder) "WARNING: OLDER BACKUP SELECTED" else "CONFIRM RESTORE"
             textSize = 14f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(UiStyle.COLOR_WARNING)
         })
 
+        val warnText = if (isOlder) {
+            "\nWARNING: This backup is OLDER than your current local Jellyfin database! Continuing will replace newer library/watch state."
+        } else {
+            ""
+        }
+
         box.addView(TextView(activity).apply {
-            text = "Restoring from:\n$sourceName\n\nChoose components to overwrite (existing media folders are never deleted):"
+            text = "Restoring from:\n${inspection.name} (fmt v${inspection.formatVersion}, ${MediaStorageManager.formatBytes(inspection.sizeBytes)})$warnText\n\nSelect components to apply:"
             textSize = 11.5f
             setTextColor(0xFFD4D4D8.toInt())
             setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
-            setPadding(0, UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 8))
+            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 8))
         })
 
+        val archiveParts = inspection.includedParts.toSet()
         val parts = BackupPart.values()
         val checkBoxes = parts.map { part ->
+            val presentInArchive = archiveParts.isEmpty() || archiveParts.contains(part.name) ||
+                (part == BackupPart.PLUGINS && archiveParts.contains(BackupPart.PLUGINS_AND_METADATA.name))
             CheckBox(activity).apply {
                 text = part.label
                 textSize = 11.5f
-                setTextColor(0xFFE4E4E7.toInt())
-                isChecked = true
+                setTextColor(if (presentInArchive) 0xFFE4E4E7.toInt() else UiStyle.COLOR_MUTED_TEXT)
+                isChecked = presentInArchive
+                isEnabled = presentInArchive
                 setPadding(UiStyle.dp(activity, 4), UiStyle.dp(activity, 2), UiStyle.dp(activity, 4), UiStyle.dp(activity, 2))
             }.also { box.addView(it) }
         }
@@ -743,10 +976,10 @@ class BackupScreen(
 
     private fun showRestoreSuccessModal(prefsCount: Int, configsCount: Int) {
         val tv = TextView(activity).apply {
-            text = "Your backup archive has been applied:\n\n" +
+            text = "Your backup archive has been verified and applied:\n\n" +
                 "- Restored Preference Files: $prefsCount\n" +
-                "- Restored Service Configs: $configsCount\n\n" +
-                "Restart Fishbowl or Jellyfin server to apply all restored network and library settings."
+                "- Restored Configs, Libraries, Plugins & DB Files: $configsCount\n\n" +
+                "Restart Fishbowl or Jellyfin server if needed to reload updated UI preferences."
             textSize = 11.5f
             setTextColor(0xFFD4D4D8.toInt())
             setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)

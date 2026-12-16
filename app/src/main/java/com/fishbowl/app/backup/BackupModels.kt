@@ -12,12 +12,15 @@ import java.util.EnumSet
 enum class BackupPart(val zipFolder: String, val label: String) {
     PREFERENCES("shared_prefs", "Fishbowl App Preferences"),
     CONFIG("config", "Jellyfin Server Configuration (.config/jellyfin)"),
-    DATABASE("jellyfin_data", "User Accounts, Libraries & Watch History (jellyfin.db)"),
-    PLUGINS_AND_METADATA("jellyfin_plugins_meta", "Jellyfin Plugins & Custom Metadata");
+    LIBRARIES("jellyfin_root", "Jellyfin Library Folders & Options (root/)"),
+    DATABASE("jellyfin_data", "Users, Playback History & Plugin Data (data/)"),
+    PLUGINS("jellyfin_plugins", "Installed Jellyfin Plugins & Plugin Configs"),
+    PLUGINS_AND_METADATA("jellyfin_plugins_meta", "Cached Artwork & Metadata (metadata/)");
 
     companion object {
         @JvmStatic
-        fun coreDefaults(): EnumSet<BackupPart> = EnumSet.of(PREFERENCES, CONFIG, DATABASE)
+        fun coreDefaults(): EnumSet<BackupPart> =
+            EnumSet.of(PREFERENCES, CONFIG, LIBRARIES, DATABASE, PLUGINS)
 
         @JvmStatic
         fun all(): EnumSet<BackupPart> = EnumSet.allOf(BackupPart::class.java)
@@ -29,7 +32,8 @@ data class BackupRequest(
     val stopServerForConsistency: Boolean = true,
     val destinationTreeUri: Uri? = null,
     val destinationDirOverride: File? = null,
-    val retentionCount: Int = DEFAULT_RETENTION_COUNT
+    val retentionCount: Int = DEFAULT_RETENTION_COUNT,
+    val labelPrefix: String = "FishBowl_Backup"
 ) {
     companion object {
         const val DEFAULT_RETENTION_COUNT = 5
@@ -43,6 +47,27 @@ data class BackupArchiveEntry(
     val file: File?,
     val contentUri: Uri?
 )
+
+/**
+ * Validated metadata summary for a discovered backup archive or persisted database snapshot.
+ */
+data class BackupInspection(
+    val name: String,
+    val sizeBytes: Long,
+    val createdAtMs: Long,
+    val formatVersion: Int,
+    val appVersion: String,
+    val includedParts: List<String>,
+    val itemsCount: Int,
+    val isValid: Boolean,
+    val validationMessage: String,
+    val file: File? = null,
+    val contentUri: Uri? = null,
+    val isSafSource: Boolean = false
+) {
+    val isCompatible: Boolean
+        get() = formatVersion in 1..4 && isValid
+}
 
 /**
  * User configuration & persistence for backup destination, retention, and schedule.

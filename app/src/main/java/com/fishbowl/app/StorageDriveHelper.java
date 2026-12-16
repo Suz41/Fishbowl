@@ -708,12 +708,10 @@ public final class StorageDriveHelper {
                                 if (docUuid.equalsIgnoreCase(uuid)) {
                                     DocumentFile treeDoc = DocumentFile.fromTreeUri(context, uri);
                                     if (treeDoc != null && treeDoc.exists()) {
-                                        DocumentFile target = null;
-                                        if (relPath.isEmpty() || relPath.equalsIgnoreCase(docRel)) {
-                                            target = treeDoc;
-                                        } else if (docRel.isEmpty()) {
-                                            target = findDocumentFileByPath(treeDoc, relPath);
-                                        }
+                                        String nestedRel = computeNestedSafRelativePath(docRel, relPath);
+                                        DocumentFile target = nestedRel == null
+                                                ? null
+                                                : (nestedRel.isEmpty() ? treeDoc : findDocumentFileByPath(treeDoc, nestedRel));
 
                                         if (target != null && target.exists()) {
                                             boolean isDir = target.isDirectory();
@@ -760,6 +758,35 @@ public final class StorageDriveHelper {
         return current;
     }
 
+    /**
+     * Resolves a target path relative to a granted SAF DocumentTree root subpath.
+     *
+     * @return "" if targeting the tree root itself, relative subpath if inside the tree, or null if outside.
+     */
+    public static String computeNestedSafRelativePath(String docRel, String targetRelPath) {
+        String cleanDocRel = trimEdgeSlashes(docRel);
+        String cleanTarget = trimEdgeSlashes(targetRelPath);
+        if (cleanTarget.isEmpty() || cleanTarget.equalsIgnoreCase(cleanDocRel)) {
+            return "";
+        }
+        if (cleanDocRel.isEmpty()) {
+            return cleanTarget;
+        }
+        String lowerDoc = cleanDocRel.toLowerCase(Locale.ROOT) + "/";
+        if (cleanTarget.toLowerCase(Locale.ROOT).startsWith(lowerDoc)) {
+            return cleanTarget.substring(lowerDoc.length());
+        }
+        return null;
+    }
+
+    private static String trimEdgeSlashes(String value) {
+        if (value == null) return "";
+        String s = value.trim();
+        while (s.startsWith("/")) s = s.substring(1);
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s;
+    }
+
     private static int countDocumentMediaFiles(DocumentFile[] files, int depth) {
         if (files == null || depth > 2) return 0;
         int count = 0;
@@ -801,7 +828,8 @@ public final class StorageDriveHelper {
                 n.endsWith(".mov") || n.endsWith(".wmv") || n.endsWith(".webm") ||
                 n.endsWith(".flv") || n.endsWith(".m4v") || n.endsWith(".ts") ||
                 n.endsWith(".mpg") || n.endsWith(".mpeg") || n.endsWith(".m2ts") ||
-                n.endsWith(".vob") || n.endsWith(".3gp") || n.endsWith(".iso");
+                n.endsWith(".vob") || n.endsWith(".3gp") || n.endsWith(".iso") ||
+                n.endsWith(".strm");
     }
 
     public static boolean isMediaFile(String name) {
@@ -812,6 +840,7 @@ public final class StorageDriveHelper {
                 n.endsWith(".flv") || n.endsWith(".m4v") || n.endsWith(".ts") ||
                 n.endsWith(".mpg") || n.endsWith(".mpeg") || n.endsWith(".m2ts") ||
                 n.endsWith(".vob") || n.endsWith(".3gp") || n.endsWith(".iso") ||
+                n.endsWith(".strm") ||
                 n.endsWith(".mp3") || n.endsWith(".flac") || n.endsWith(".m4a") ||
                 n.endsWith(".aac") || n.endsWith(".ogg") || n.endsWith(".opus") ||
                 n.endsWith(".wav") || n.endsWith(".wma") || n.endsWith(".alac") ||

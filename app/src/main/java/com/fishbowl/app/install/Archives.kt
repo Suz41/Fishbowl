@@ -16,6 +16,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.PushbackInputStream
 import java.io.SequenceInputStream
 import java.nio.file.Files
@@ -181,13 +182,26 @@ object Archives {
         destDir: File,
         expectedSha256: String? = null,
         listener: ProgressListener? = null,
-        posixOps: PosixOps = DefaultPosixOps
+        posixOps: PosixOps = DefaultPosixOps,
+        preverifiedSha256: String? = null,
+        compressedTotalBytes: Long = archiveFile.length(),
+        isCancelled: (() -> Boolean)? = null
     ): ExtractionResult {
-        if (!expectedSha256.isNullOrBlank() && !verifySha256(archiveFile, expectedSha256)) {
+        if (!expectedSha256.isNullOrBlank() && preverifiedSha256 == null && !verifySha256(archiveFile, expectedSha256)) {
             throw SecurityException("SHA-256 verification failed for ${archiveFile.name}")
         }
+        val effectivePreverified = preverifiedSha256 ?: expectedSha256
         BufferedInputStream(FileInputStream(archiveFile), IO_BUFFER_SIZE).use { bis ->
-            return extractTarStream(bis, destDir, expectedSha256 = null, listener = listener, posixOps = posixOps)
+            return extractTarStream(
+                rawInput = bis,
+                destDir = destDir,
+                expectedSha256 = null,
+                listener = listener,
+                posixOps = posixOps,
+                preverifiedSha256 = effectivePreverified,
+                compressedTotalBytes = compressedTotalBytes,
+                isCancelled = isCancelled
+            )
         }
     }
 
@@ -199,8 +213,12 @@ object Archives {
         destDir: File,
         expectedSha256: String? = null,
         listener: ProgressListener? = null,
-        posixOps: PosixOps = DefaultPosixOps
+        posixOps: PosixOps = DefaultPosixOps,
+        preverifiedSha256: String? = null,
+        compressedTotalBytes: Long = -1L,
+        isCancelled: (() -> Boolean)? = null
     ): ExtractionResult {
+        val destStartedEmpty = !destDir.exists() || (destDir.list()?.isEmpty() == true)
         if (!destDir.exists() && !destDir.mkdirs()) {
             throw IOException("Failed to create destination directory: ${destDir.absolutePath}")
         }
@@ -209,8 +227,9 @@ object Archives {
             destDir.setExecutable(true, false)
         }
 
-        val md = MessageDigest.getInstance("SHA-256")
-        val counting = CountingInputStream(DigestInputStream(rawInput, md))
+        val md = if (preverifiedSha256 == null) MessageDigest.getInstance("SHA-256") else null
+        val digestOrRaw: InputStream = if (md != null) DigestInputStream(rawInput, md) else rawInput
+        val counting = CountingInputStream(digestOrRaw)
         val pb = PushbackInputStream(BufferedInputStream(counting, IO_BUFFER_SIZE), 8)
 
         val magic = ByteArray(6)
@@ -232,13 +251,19 @@ object Archives {
         }
 
         val canonicalDest = destDir.canonicalPath
+        val createdDirs = HashSet<String>(256)
+        val writtenRelPaths = HashSet<String>(4096)
         var entryCount = 0
         var totalPayloadBytes = 0L
         val buffer = ByteArray(IO_BUFFER_SIZE)
         val livePrefixWithSlash = AppPaths.prefixDir.absolutePath.trimEnd('/') + "/"
+        var lastReportedBytes = 0L
 
         TarArchiveInputStream(BufferedInputStream(decompressed, IO_BUFFER_SIZE)).use { tarIn ->
             while (true) {
+                if (isCancelled?.invoke() == true) {
+                    throw InterruptedIOException("Runtime installation cancelled")
+                }
                 val entry: TarArchiveEntry = tarIn.nextEntry ?: break
                 var name = entry.name
                 while (name.startsWith("./") || name.startsWith("/")) {
@@ -250,25 +275,37 @@ object Archives {
                 }
 
                 val targetFile = File(destDir, name)
-                val canonicalTarget = targetFile.canonicalPath
-                if (canonicalTarget != canonicalDest && !canonicalTarget.startsWith(canonicalDest + File.separator)) {
-                    throw SecurityException("Zip slip canonical escape detected: $name")
+                val parentFile = targetFile.parentFile
+                val parentPath = parentFile?.path ?: canonicalDest
+                val parentNeedsCheck = parentFile != null && !createdDirs.contains(parentPath)
+                if (parentNeedsCheck || entry.isDirectory || entry.isSymbolicLink) {
+                    val canonicalTarget = targetFile.canonicalPath
+                    if (canonicalTarget != canonicalDest && !canonicalTarget.startsWith(canonicalDest + File.separator)) {
+                        throw SecurityException("Zip slip canonical escape detected: $name")
+                    }
                 }
 
+                val alreadySeen = !writtenRelPaths.add(name)
                 if (entry.isDirectory) {
-                    if (isSymbolicLinkCompat(targetFile)) {
+                    if ((!destStartedEmpty || alreadySeen) && isSymbolicLinkCompat(targetFile)) {
                         targetFile.delete()
                     }
-                    targetFile.mkdirs()
-                    runCatching {
-                        targetFile.setWritable(true, true)
-                        targetFile.setReadable(true, true)
-                        targetFile.setExecutable(true, false)
+                    if (!targetFile.exists()) {
+                        targetFile.mkdirs()
+                    }
+                    if (createdDirs.add(targetFile.path)) {
+                        runCatching {
+                            targetFile.setWritable(true, true)
+                            targetFile.setReadable(true, true)
+                            targetFile.setExecutable(true, false)
+                        }
                     }
                 } else if (entry.isSymbolicLink) {
-                    ensureParentWritable(targetFile)
-                    if (targetFile.exists() || isSymbolicLinkCompat(targetFile)) {
-                        deleteEntry(targetFile)
+                    ensureParentWritable(targetFile, createdDirs)
+                    if (!destStartedEmpty || alreadySeen || targetFile.exists()) {
+                        if (targetFile.exists() || isSymbolicLinkCompat(targetFile)) {
+                            deleteEntry(targetFile)
+                        }
                     }
                     var linkTarget = entry.linkName
                     if (linkTarget.startsWith(LEGACY_TERMUX_PREFIX)) {
@@ -287,17 +324,22 @@ object Archives {
                         Log.w(TAG, "Failed to create symlink $name -> $linkTarget: ${err.message}")
                     }
                 } else {
-                    ensureParentWritable(targetFile)
-                    if (targetFile.exists() || isSymbolicLinkCompat(targetFile)) {
-                        if (!targetFile.delete()) {
-                            runCatching {
-                                targetFile.setWritable(true, true)
-                                targetFile.delete()
+                    ensureParentWritable(targetFile, createdDirs)
+                    if (!destStartedEmpty || alreadySeen) {
+                        if (targetFile.exists() || isSymbolicLinkCompat(targetFile)) {
+                            if (!targetFile.delete()) {
+                                runCatching {
+                                    targetFile.setWritable(true, true)
+                                    targetFile.delete()
+                                }
                             }
                         }
                     }
                     BufferedOutputStream(FileOutputStream(targetFile), IO_BUFFER_SIZE).use { out ->
                         while (true) {
+                            if (isCancelled?.invoke() == true) {
+                                throw InterruptedIOException("Runtime installation cancelled")
+                            }
                             val count = tarIn.read(buffer, 0, buffer.size)
                             if (count < 0) break
                             out.write(buffer, 0, count)
@@ -311,17 +353,30 @@ object Archives {
                 }
 
                 entryCount++
-                if (listener != null && entryCount % 100 == 0) {
-                    listener.onProgress(entryCount, counting.bytesRead, "Extracting runtime files ($entryCount)...")
+                val bytesNow = counting.bytesRead
+                val byteDelta = bytesNow - lastReportedBytes
+                if (listener != null && (entryCount % 100 == 0 || byteDelta >= 1_572_864L)) {
+                    lastReportedBytes = bytesNow
+                    val statusMsg = if (compressedTotalBytes > 0L) {
+                        val mbDone = bytesNow / (1024 * 1024)
+                        val mbTotal = compressedTotalBytes / (1024 * 1024)
+                        "Extracting runtime ($entryCount files • $mbDone/$mbTotal MB)..."
+                    } else {
+                        "Extracting runtime files ($entryCount)..."
+                    }
+                    listener.onProgress(entryCount, bytesNow, statusMsg)
                 }
             }
-            // Drain any trailing compressed padding bytes so SHA-256 covers the full stream
-            while (counting.read(buffer) != -1) {
-                // drain
+            if (md != null) {
+                while (counting.read(buffer) != -1) {
+                    if (isCancelled?.invoke() == true) {
+                        throw InterruptedIOException("Runtime installation cancelled")
+                    }
+                }
             }
         }
 
-        val actualSha = bytesToHex(md.digest())
+        val actualSha = if (md != null) bytesToHex(md.digest()) else preverifiedSha256!!
         if (!expectedSha256.isNullOrBlank()) {
             val normalizedExpected = normalizeHexDigest(expectedSha256)
             if (!actualSha.equals(normalizedExpected, ignoreCase = true)) {
@@ -341,12 +396,16 @@ object Archives {
         return path.split('/', '\\').any { it == ".." }
     }
 
-    private fun ensureParentWritable(file: File) {
+    private fun ensureParentWritable(file: File, createdDirs: MutableSet<String>) {
         val parent = file.parentFile ?: return
+        val key = parent.path
+        if (createdDirs.contains(key)) return
         if (!parent.exists()) parent.mkdirs()
-        runCatching {
-            parent.setWritable(true, true)
-            parent.setExecutable(true, false)
+        if (createdDirs.add(key)) {
+            runCatching {
+                parent.setWritable(true, true)
+                parent.setExecutable(true, false)
+            }
         }
     }
 

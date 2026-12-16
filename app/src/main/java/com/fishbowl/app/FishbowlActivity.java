@@ -40,7 +40,11 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.documentfile.provider.DocumentFile;
 
+import com.fishbowl.app.backup.BackupDiscovery;
+import com.fishbowl.app.backup.BackupInspection;
+import com.fishbowl.app.backup.BackupPart;
 import com.fishbowl.app.backup.BackupPreferences;
+import com.fishbowl.app.backup.BackupScheduler;
 import com.fishbowl.app.core.AppPaths;
 import com.fishbowl.app.permissions.AppPermissionManager;
 import com.fishbowl.app.ui.AboutScreen;
@@ -103,6 +107,8 @@ public final class FishbowlActivity extends AppCompatActivity
     private boolean hasStartedInitialStorageInit = false;
     private boolean skipFirstResumeOrphanSweep = true;
     private boolean hasReconciledOnStart = false;
+    private volatile boolean userDeclinedStartupRecovery = false;
+    private volatile boolean startupRecoveryPromptOpen = false;
     private final ExecutorService bgExecutor = Executors.newFixedThreadPool(3, new ThreadFactory() {
         private final AtomicInteger count = new AtomicInteger(1);
 
@@ -176,10 +182,6 @@ public final class FishbowlActivity extends AppCompatActivity
         if (!sm.hasStoragePermission()) {
             sm.requestStoragePermission(this);
         }
-        if (!hasStartedInitialStorageInit) {
-            hasStartedInitialStorageInit = true;
-            bgExecutor.execute(() -> MediaStorageManager.getInstance(getApplicationContext()).initializeOnLaunch(getApplicationContext()));
-        }
 
         PasswordResetManager.getInstance(getApplicationContext()).startMonitoring();
         passwordResetListener = info -> runOnUiThread(() -> {
@@ -199,11 +201,22 @@ public final class FishbowlActivity extends AppCompatActivity
         }
 
         if (!JellyfinBootstrapper.isInitialized(this)) {
-            Log.i(TAG, "Fishbowl runtime uninitialized on app launch. Starting initial setup & extraction.");
+            Log.i(TAG, "Fishbowl runtime uninitialized on app launch. Preparing setup overlay.");
             showSetupOverlay(false);
-            ensureBootstrapStartedIfNeeded();
+        }
+
+        if (!hasStartedInitialStorageInit) {
+            hasStartedInitialStorageInit = true;
+            bgExecutor.execute(() -> {
+                Context appCtx = getApplicationContext();
+                BackupRestoreManager.recoverInterruptedRestoreIfNeeded(appCtx);
+                BackupRestoreManager.cleanStaleStagingDirs(appCtx);
+                BackupScheduler.rearmIfNeeded(appCtx);
+                MediaStorageManager.getInstance(appCtx).initializeOnLaunch(appCtx);
+                runOnUiThread(this::coordinateStartupRecoveryAndLaunch);
+            });
         } else {
-            triggerAutoStartOnAppLaunchIfEnabled();
+            coordinateStartupRecoveryAndLaunch();
         }
         handleControlIntent(getIntent());
     }
@@ -225,20 +238,20 @@ public final class FishbowlActivity extends AppCompatActivity
                 result -> {
                     if (result.getResultCode() == RESULT_OK && result.getData() != null && result.getData().getData() != null) {
                         Uri treeUri = result.getData().getData();
-                        try {
-                            boolean hasRead = (result.getData().getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0;
-                            boolean hasWrite = (result.getData().getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
-                            if (hasRead && !hasWrite) {
-                                getContentResolver().takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                            } else {
-                                getContentResolver().takePersistableUriPermission(
-                                        treeUri,
-                                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                                );
-                            }
-                        } catch (Throwable ignored) {}
+                        int flags = result.getData().getFlags();
+                        boolean hasWrite = (flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
                         DocumentFile doc = DocumentFile.fromTreeUri(this, treeUri);
-                        String label = doc != null && doc.getName() != null ? doc.getName() : treeUri.getLastPathSegment();
+                        if (!hasWrite || doc == null || !doc.canWrite()) {
+                            Toast.makeText(this, "Selected folder does not grant write access. Please pick a writable folder.", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        try {
+                            getContentResolver().takePersistableUriPermission(
+                                    treeUri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            );
+                        } catch (Throwable ignored) {}
+                        String label = doc.getName() != null ? doc.getName() : treeUri.getLastPathSegment();
                         BackupPreferences.setDestinationTreeUri(this, treeUri, label);
                         if (backupScreen != null) backupScreen.refreshStatusUI();
                         Toast.makeText(this, "Backup folder set: " + label, Toast.LENGTH_SHORT).show();
@@ -249,14 +262,13 @@ public final class FishbowlActivity extends AppCompatActivity
 
     private void initModularScreens() {
         storageScreen = new StorageScreen(this);
-        backupScreen = new BackupScreen(this, this::launchSafBackupFolderPicker, this::launchFilePickerForRestore);
+        backupScreen = new BackupScreen(this, this::launchSafBackupFolderPicker, this::launchFilePickerForRestore, bgExecutor);
         aboutScreen = new AboutScreen(this, controller, bgExecutor, () -> showSetupOverlay(true));
         logsScreen = new LogsScreen(this, controller);
         setupScreen = new SetupScreen(
                 this,
                 controller,
                 () -> {
-                    triggerServerAction(JellyfinServerService.ACTION_START);
                     if (controller != null) controller.reinstallRuntime(this);
                 },
                 () -> {
@@ -376,10 +388,8 @@ public final class FishbowlActivity extends AppCompatActivity
 
         if (!JellyfinBootstrapper.isInitialized(this)) {
             showSetupOverlay(false);
-            ensureBootstrapStartedIfNeeded();
-        } else {
-            triggerAutoStartOnAppLaunchIfEnabled();
         }
+        coordinateStartupRecoveryAndLaunch();
     }
 
     @Override
@@ -701,6 +711,118 @@ public final class FishbowlActivity extends AppCompatActivity
             Log.i(TAG, "ensureBootstrapStartedIfNeeded: starting Jellyfin runtime extraction");
             triggerServerAction(JellyfinServerService.ACTION_START);
             controller.start(getApplicationContext());
+        }
+    }
+
+    private void coordinateStartupRecoveryAndLaunch() {
+        if (isFinishing() || isDestroyed()) return;
+        if (startupRecoveryPromptOpen) return;
+
+        bgExecutor.execute(() -> {
+            Context appCtx = getApplicationContext();
+            boolean hasLocalData = BackupRestoreManager.hasConfiguredLocalDatabase();
+            if (hasLocalData || userDeclinedStartupRecovery) {
+                runOnUiThread(this::proceedWithNormalStartupOrBootstrap);
+                return;
+            }
+
+            boolean hasStoragePerm = MediaStorageManager.getInstance(appCtx).hasStoragePermission();
+            BackupDiscovery.DiscoveryResult discovery = BackupDiscovery.discoverRecoverableBackups(appCtx);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || startupRecoveryPromptOpen) return;
+                if (discovery.getNewestValidArchive() != null) {
+                    startupRecoveryPromptOpen = true;
+                    if (setupScreen != null && setupScreen.isVisible()) {
+                        setupScreen.showBackupDiscovery(
+                                discovery,
+                                this::restoreFromStartupRecovery,
+                                this::launchFilePickerForRestore,
+                                this::declineStartupRecoveryAndContinue
+                        );
+                    } else if (backupScreen != null) {
+                        backupScreen.showRecoveryPromptDialog(
+                                discovery,
+                                this::finishStartupRecoveryAndStart,
+                                this::declineStartupRecoveryAndContinue
+                        );
+                    } else {
+                        proceedWithNormalStartupOrBootstrap();
+                    }
+                    return;
+                }
+
+                if (!hasStoragePerm && !JellyfinBootstrapper.isInitialized(FishbowlActivity.this)) {
+                    if (setupScreen != null) {
+                        setupScreen.showStorageRecoveryWaiting(
+                                () -> AppPermissionManager.requestStorage(FishbowlActivity.this),
+                                this::launchFilePickerForRestore,
+                                this::declineStartupRecoveryAndContinue
+                        );
+                    }
+                    return;
+                }
+
+                userDeclinedStartupRecovery = true;
+                if (setupScreen != null) setupScreen.hideRecoveryCard();
+                proceedWithNormalStartupOrBootstrap();
+            });
+        });
+    }
+
+    private void restoreFromStartupRecovery(BackupInspection inspection) {
+        if (setupScreen != null) setupScreen.hideRecoveryCard();
+        Toast.makeText(this, "Restoring backup: " + inspection.getName(), Toast.LENGTH_SHORT).show();
+        BackupRestoreManager.restoreInspection(
+                this,
+                inspection,
+                BackupPart.all(),
+                false,
+                new BackupRestoreManager.RestoreCallback() {
+                    @Override
+                    public void onProgress(String message) {
+                        if (setupScreen != null && setupScreen.isVisible()) {
+                            setupScreen.updateProgress(message, 5, () -> {});
+                        }
+                    }
+
+                    @Override
+                    public void onSuccess(int restoredPrefsCount, int restoredConfigsCount) {
+                        Toast.makeText(FishbowlActivity.this, "Backup restored cleanly (" + restoredConfigsCount + " files).", Toast.LENGTH_LONG).show();
+                        finishStartupRecoveryAndStart();
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                        startupRecoveryPromptOpen = false;
+                        Toast.makeText(FishbowlActivity.this, error, Toast.LENGTH_LONG).show();
+                        coordinateStartupRecoveryAndLaunch();
+                    }
+                }
+        );
+    }
+
+    private void finishStartupRecoveryAndStart() {
+        startupRecoveryPromptOpen = false;
+        userDeclinedStartupRecovery = true;
+        if (homeScreen != null) homeScreen.refreshAccountsAsync();
+        if (backupScreen != null) backupScreen.refreshStatusUI();
+        proceedWithNormalStartupOrBootstrap();
+    }
+
+    private void declineStartupRecoveryAndContinue() {
+        startupRecoveryPromptOpen = false;
+        userDeclinedStartupRecovery = true;
+        if (setupScreen != null) setupScreen.hideRecoveryCard();
+        proceedWithNormalStartupOrBootstrap();
+    }
+
+    private void proceedWithNormalStartupOrBootstrap() {
+        if (isFinishing() || isDestroyed()) return;
+        if (!JellyfinBootstrapper.isInitialized(this)) {
+            showSetupOverlay(false);
+            ensureBootstrapStartedIfNeeded();
+        } else {
+            triggerAutoStartOnAppLaunchIfEnabled();
         }
     }
 

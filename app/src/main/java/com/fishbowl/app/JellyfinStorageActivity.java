@@ -17,6 +17,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -24,6 +25,7 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -39,6 +41,8 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
+import com.fishbowl.app.jellyfin.JellyfinApiClient;
+import com.fishbowl.app.jellyfin.JellyfinLibrarySync;
 import com.fishbowl.app.storage.StorageHealthChecker;
 
 import java.io.File;
@@ -64,7 +68,14 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
     private static final int COLOR_DANGER = Color.parseColor("#FF1744");
 
     private SharedPreferences prefs;
-    private String activeSelectedPath = "/storage/emulated/0/FishbowlMedia/Movies";
+    private String activeSelectedPath = MediaStorageManager.DEFAULT_MEDIA_ROOT + "/Movies";
+    private TextView syncStatusBadge;
+    private TextView syncStatusText;
+    private TextView syncDetailsText;
+    private ProgressBar syncProgressBar;
+    private TextView btnQuickScan;
+    private TextView btnFullScan;
+    private TextView btnCancelScan;
     private LinearLayout drivesContainer;
     private LinearLayout savedListContainer;
     private TextView activePathText;
@@ -97,7 +108,7 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
                                         .setMessage("Storage Access Framework (SAF) permission granted for:\n\n" + resolved +
                                                 "\n\nImportant: On standard Android 11+ devices, Android's security sandbox (SELinux/Scoped Storage) allows Java apps to view external USB drives via SAF, but blocks native Linux processes like Jellyfin and FFmpeg from accessing USB paths directly via POSIX.\n\nRecommended: For seamless playback, store media in Internal Storage (/storage/emulated/0/FishbowlMedia/Movies).")
                                         .setPositiveButton("SWITCH TO INTERNAL", (d, w) -> {
-                                            String internalPath = "/storage/emulated/0/FishbowlMedia/Movies";
+                                            String internalPath = getInternalMoviesPath();
                                             setActivePath(internalPath, true);
                                             refreshUI();
                                         })
@@ -131,7 +142,7 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
                 prefs.edit().putString("last_selected_path", activeSelectedPath).apply();
             }
         } else {
-            activeSelectedPath = "/storage/emulated/0/FishbowlMedia/Movies";
+            activeSelectedPath = getInternalMoviesPath();
         }
 
         setContentView(buildView());
@@ -187,6 +198,9 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
 
         // Active Selected Path Card (Prominent at the top)
         root.addView(buildActivePathCard());
+
+        // Jellyfin Library Sync & Health Card
+        root.addView(buildLibrarySyncCard());
 
         // Connected Storage Drives Header & Container
         TextView drivesHeader = new TextView(this);
@@ -819,9 +833,9 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
             new AlertDialog.Builder(this)
                     .setTitle("External USB Storage - POSIX Blocked")
                     .setMessage("This folder is verified via Android Storage Access Framework (SAF), but Android Scoped Storage blocks native Linux processes like Jellyfin from reading files directly at:\n\n" + normalizedPath +
-                            "\n\nIf you paste this path into Jellyfin, Jellyfin will report:\n'Could not find a part of the path'.\n\nRecommended: Use Internal Storage (/storage/emulated/0/FishbowlMedia/Movies) for full native POSIX compatibility.")
+                            "\n\nIf you paste this path into Jellyfin, Jellyfin will report:\n'Could not find a part of the path'.\n\nRecommended: Use Internal Storage (" + getInternalMoviesPath() + ") for full native POSIX compatibility.")
                     .setNeutralButton("SWITCH TO INTERNAL", (d, w) -> {
-                        String internalPath = "/storage/emulated/0/FishbowlMedia/Movies";
+                        String internalPath = getInternalMoviesPath();
                         setActivePath(internalPath, true);
                         doCopy(internalPath);
                         refreshUI();
@@ -835,9 +849,9 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
         if (ver.hasPermissionError || !ver.canRead || !ver.posixAccessible) {
             new AlertDialog.Builder(this)
                     .setTitle("SELinux Permission Warning")
-                    .setMessage("Android security (SELinux / Scoped Storage) blocks native processes like Jellyfin from reading files at this path:\n\n" + normalizedPath + "\n\nIf you add this path to Jellyfin, your library will be EMPTY.\n\nRecommended: Use Internal Storage (/storage/emulated/0/FishbowlMedia/Movies).")
+                    .setMessage("Android security (SELinux / Scoped Storage) blocks native processes like Jellyfin from reading files at this path:\n\n" + normalizedPath + "\n\nIf you add this path to Jellyfin, your library will be EMPTY.\n\nRecommended: Use Internal Storage (" + getInternalMoviesPath() + ").")
                     .setNeutralButton("SWITCH TO INTERNAL", (d, w) -> {
-                        String internalPath = "/storage/emulated/0/FishbowlMedia/Movies";
+                        String internalPath = getInternalMoviesPath();
                         setActivePath(internalPath, true);
                         doCopy(internalPath);
                         refreshUI();
@@ -968,6 +982,258 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
 
         builder.setNegativeButton("CANCEL", null);
         builder.show();
+    }
+
+    private String getInternalMoviesPath() {
+        try {
+            File moviesDir = MediaStorageManager.getInstance(this).getMoviesDir();
+            if (moviesDir != null) {
+                return moviesDir.getAbsolutePath();
+            }
+        } catch (Throwable ignored) {}
+        return MediaStorageManager.DEFAULT_MEDIA_ROOT + "/" + MediaStorageManager.SUB_MOVIES;
+    }
+
+    private View buildLibrarySyncCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        card.setBackground(createCardDrawable(COLOR_SURFACE, dp(14)));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.topMargin = dp(12);
+        card.setLayoutParams(p);
+
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("JELLYFIN LIBRARY SYNC");
+        title.setTextSize(11);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        title.setTextColor(COLOR_TEXT_MUTED);
+        title.setLetterSpacing(0.08f);
+        headerRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1.0f));
+
+        syncStatusBadge = createBadge("READY", COLOR_ELEVATED, COLOR_TEXT_MUTED);
+        headerRow.addView(syncStatusBadge);
+        card.addView(headerRow);
+
+        syncStatusText = new TextView(this);
+        syncStatusText.setText("Run Quick Scan for new/edited files or Full Scan with storage health checks.");
+        syncStatusText.setTextSize(12.5f);
+        syncStatusText.setTextColor(COLOR_TEXT_PRIMARY);
+        syncStatusText.setPadding(0, dp(8), 0, dp(4));
+        card.addView(syncStatusText);
+
+        syncDetailsText = new TextView(this);
+        syncDetailsText.setTextSize(11f);
+        syncDetailsText.setTypeface(Typeface.MONOSPACE);
+        syncDetailsText.setTextColor(COLOR_TEXT_MUTED);
+        syncDetailsText.setVisibility(View.GONE);
+        syncDetailsText.setPadding(0, dp(2), 0, dp(6));
+        card.addView(syncDetailsText);
+
+        syncProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        syncProgressBar.setMax(100);
+        syncProgressBar.setProgress(0);
+        syncProgressBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams progParams = new LinearLayout.LayoutParams(-1, dp(8));
+        progParams.topMargin = dp(4);
+        progParams.bottomMargin = dp(8);
+        card.addView(syncProgressBar, progParams);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+        rowParams.topMargin = dp(6);
+        btnRow.setLayoutParams(rowParams);
+
+        btnQuickScan = createActionPill("QUICK SCAN", COLOR_ACCENT);
+        btnQuickScan.setOnClickListener(v -> startLibraryScan(false, false));
+        btnRow.addView(btnQuickScan, new LinearLayout.LayoutParams(0, dp(40), 1.0f));
+
+        View gap1 = new View(this);
+        btnRow.addView(gap1, new LinearLayout.LayoutParams(dp(8), 1));
+
+        btnFullScan = createActionPill("FULL SCAN", COLOR_SUCCESS);
+        btnFullScan.setOnClickListener(v -> startLibraryScan(true, false));
+        btnRow.addView(btnFullScan, new LinearLayout.LayoutParams(0, dp(40), 1.0f));
+
+        btnCancelScan = createActionPill("CANCEL", COLOR_WARNING);
+        btnCancelScan.setVisibility(View.GONE);
+        btnCancelScan.setOnClickListener(v -> {
+            JellyfinLibrarySync.cancelCurrentScan();
+            syncStatusText.setText("Cancelling scan...");
+        });
+        LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(dp(86), dp(40));
+        cancelParams.leftMargin = dp(8);
+        btnRow.addView(btnCancelScan, cancelParams);
+
+        card.addView(btnRow);
+        return card;
+    }
+
+    private TextView createActionPill(String label, int textColor) {
+        TextView btn = new TextView(this);
+        btn.setText(label);
+        btn.setTextSize(11);
+        btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        btn.setLetterSpacing(0.06f);
+        btn.setTextColor(textColor);
+        btn.setGravity(Gravity.CENTER);
+        btn.setBackground(createButtonRippleDrawable(COLOR_ELEVATED, dp(10), textColor));
+        return btn;
+    }
+
+    private void startLibraryScan(boolean fullScan, boolean allowOfflineStorage) {
+        if (JellyfinLibrarySync.isScanInProgress()) {
+            Toast.makeText(this, "A library scan is already in progress.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        setScanUiRunning(true, fullScan ? "FULL" : "QUICK");
+        new Thread(() -> {
+            JellyfinLibrarySync.ProgressListener listener = progress -> runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                syncProgressBar.setVisibility(View.VISIBLE);
+                syncProgressBar.setProgress(progress.getProgressPercent());
+                syncStatusText.setText(progress.getStageMessage());
+                syncStatusBadge.setText(progress.getProgressPercent() + "%");
+                syncStatusBadge.setTextColor(COLOR_ACCENT);
+                if (progress.getMediaFileCount() > 0 || progress.getFolderCount() > 0) {
+                    syncDetailsText.setVisibility(View.VISIBLE);
+                    syncDetailsText.setText("Folders: " + progress.getFolderCount()
+                            + " | Media: " + progress.getMediaFileCount()
+                            + " | New: " + progress.getNewItems()
+                            + " | Updated: " + progress.getUpdatedItems());
+                }
+            });
+
+            JellyfinLibrarySync.ScanReport report = fullScan
+                    ? JellyfinLibrarySync.runFullScan(getApplicationContext(), listener, allowOfflineStorage)
+                    : JellyfinLibrarySync.runQuickScan(getApplicationContext(), listener, null);
+
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                setScanUiRunning(false, report.getState().name());
+                applyScanReportToUi(report, fullScan);
+            });
+        }, "fishbowl-ui-scan").start();
+    }
+
+    private void setScanUiRunning(boolean running, String modeLabel) {
+        if (btnQuickScan != null) btnQuickScan.setEnabled(!running);
+        if (btnFullScan != null) btnFullScan.setEnabled(!running);
+        if (btnCancelScan != null) btnCancelScan.setVisibility(running ? View.VISIBLE : View.GONE);
+        if (syncProgressBar != null) {
+            syncProgressBar.setVisibility(running ? View.VISIBLE : View.GONE);
+            if (running) syncProgressBar.setProgress(5);
+        }
+        if (syncStatusBadge != null && running) {
+            syncStatusBadge.setText(modeLabel + "...");
+            syncStatusBadge.setTextColor(COLOR_ACCENT);
+        }
+    }
+
+    private void applyScanReportToUi(JellyfinLibrarySync.ScanReport report, boolean wasFullScan) {
+        StringBuilder details = new StringBuilder();
+        details.append("Folders: ").append(report.getFolderCount())
+                .append(" | Files: ").append(report.getMediaFileCount())
+                .append(" | +").append(report.getNewItems())
+                .append(" / ~").append(report.getUpdatedItems())
+                .append(" / -").append(report.getRemovedPaths())
+                .append(" | ").append(report.getDurationMs()).append(" ms");
+        if (report.getMissingFilesInDb() > 0) {
+            details.append("\nStale DB rows (missing on disk): ").append(report.getMissingFilesInDb());
+        }
+        if (!report.getOfflineDrives().isEmpty()) {
+            details.append("\nOffline drives: ").append(android.text.TextUtils.join(", ", report.getOfflineDrives()));
+        }
+        syncDetailsText.setVisibility(View.VISIBLE);
+        syncDetailsText.setText(details.toString());
+
+        JellyfinLibrarySync.ScanState state = report.getState();
+        if (state == JellyfinLibrarySync.ScanState.COMPLETED) {
+            syncStatusBadge.setText("SYNCED");
+            syncStatusBadge.setTextColor(COLOR_SUCCESS);
+            syncStatusText.setText((wasFullScan ? "Full scan" : "Quick scan") + " completed cleanly.");
+        } else if (state == JellyfinLibrarySync.ScanState.BLOCKED_OFFLINE_STORAGE) {
+            syncStatusBadge.setText("PAUSED");
+            syncStatusBadge.setTextColor(COLOR_WARNING);
+            String msg = report.getErrors().isEmpty()
+                    ? "Offline or restricted library folder detected."
+                    : report.getErrors().get(0);
+            syncStatusText.setText(msg);
+            promptOfflineStorageOverrideDialog(msg);
+        } else if (state == JellyfinLibrarySync.ScanState.AUTH_REQUIRED) {
+            syncStatusBadge.setText("SIGN IN");
+            syncStatusBadge.setTextColor(COLOR_WARNING);
+            syncStatusText.setText("Jellyfin authentication required to run authenticated scans.");
+            promptJellyfinCredentialsDialog(wasFullScan);
+        } else if (state == JellyfinLibrarySync.ScanState.SERVER_OFFLINE) {
+            syncStatusBadge.setText("OFFLINE");
+            syncStatusBadge.setTextColor(COLOR_WARNING);
+            syncStatusText.setText("Jellyfin server is offline. Start Jellyfin first.");
+        } else if (state == JellyfinLibrarySync.ScanState.CANCELLED) {
+            syncStatusBadge.setText("CANCELLED");
+            syncStatusBadge.setTextColor(COLOR_TEXT_MUTED);
+            syncStatusText.setText("Library scan cancelled.");
+        } else {
+            syncStatusBadge.setText("ERROR");
+            syncStatusBadge.setTextColor(COLOR_WARNING);
+            String err = report.getErrors().isEmpty() ? "Library scan failed." : report.getErrors().get(0);
+            syncStatusText.setText(err);
+        }
+    }
+
+    private void promptOfflineStorageOverrideDialog(String warningMessage) {
+        new AlertDialog.Builder(this)
+                .setTitle("Library Storage Warning")
+                .setMessage(warningMessage + "\n\nScanning while a drive is disconnected can cause Jellyfin to drop library entries or metadata.")
+                .setNegativeButton("KEEP SAFE (CANCEL)", null)
+                .setPositiveButton("SCAN ANYWAY", (d, w) -> startLibraryScan(true, true))
+                .show();
+    }
+
+    private void promptJellyfinCredentialsDialog(boolean retryFullScan) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        final EditText userInput = new EditText(this);
+        userInput.setHint("Jellyfin username");
+        form.addView(userInput);
+
+        final EditText passInput = new EditText(this);
+        passInput.setHint("Password (leave blank if empty)");
+        passInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        form.addView(passInput);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Authenticate Jellyfin Scan")
+                .setMessage("Enter a local Jellyfin account to mint a local FishBowl API key for library scans.")
+                .setView(form)
+                .setNegativeButton("CANCEL", null)
+                .setPositiveButton("SIGN IN & SCAN", (d, w) -> {
+                    String username = userInput.getText() != null ? userInput.getText().toString().trim() : "";
+                    String password = passInput.getText() != null ? passInput.getText().toString() : "";
+                    setScanUiRunning(true, "AUTH");
+                    new Thread(() -> {
+                        JellyfinApiClient.AuthResolution res =
+                                JellyfinApiClient.authenticateWithCredentials(getApplicationContext(), username, password);
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            setScanUiRunning(false, "AUTH");
+                            if (res.getStatus() == JellyfinApiClient.AuthStatus.READY) {
+                                Toast.makeText(this, "Authenticated as " + username, Toast.LENGTH_SHORT).show();
+                                startLibraryScan(retryFullScan, false);
+                            } else {
+                                Toast.makeText(this, res.getMessage(), Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }, "fishbowl-jf-auth").start();
+                })
+                .show();
     }
 
     private void openFolderPicker() {

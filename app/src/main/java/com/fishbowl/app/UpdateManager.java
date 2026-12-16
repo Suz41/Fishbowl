@@ -690,6 +690,7 @@ public final class UpdateManager {
             } catch (PackageManager.NameNotFoundException ignored) {}
 
             Log.i(TAG, "Package archive structural, identity, and signature verification succeeded for " + archiveInfo.packageName);
+            BackupRestoreManager.createPreOperationBackupBlocking(context.getApplicationContext(), "ApkOta");
             notifyStateChanged(State.VERIFICATION_SUCCESSFUL);
 
         } catch (Throwable t) {

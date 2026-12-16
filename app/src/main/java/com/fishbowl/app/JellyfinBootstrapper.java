@@ -1,6 +1,7 @@
 package com.fishbowl.app;
 
 import android.content.Context;
+import android.content.res.AssetFileDescriptor;
 import android.system.Os;
 import android.util.Log;
 
@@ -14,11 +15,18 @@ import com.fishbowl.app.install.RuntimePackageStore;
 import com.fishbowl.app.install.RuntimeUpdater;
 import com.fishbowl.app.install.StagedInstall;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import android.os.PowerManager;
 import kotlin.Pair;
@@ -49,15 +57,32 @@ public class JellyfinBootstrapper {
 
     private static final Object EXTRACT_LOCK = new Object();
     private static volatile Boolean isInitializedCached = null;
+    private static volatile boolean installInProgress = false;
+    private static final AtomicBoolean installCancelled = new AtomicBoolean(false);
+    private static volatile RuntimeUpdater activeUpdater = null;
 
     static void resetCachedStateForTesting() {
         isInitializedCached = null;
+        installInProgress = false;
+        installCancelled.set(false);
+        activeUpdater = null;
         lastError = null;
+    }
+
+    public static void cancelOngoingInstall() {
+        installCancelled.set(true);
+        RuntimeUpdater updater = activeUpdater;
+        if (updater != null) {
+            updater.cancelDownload();
+        }
     }
 
     public static boolean isInitialized(Context context) {
         if (context != null) {
             AppPaths.init(context);
+        }
+        if (installInProgress) {
+            return false;
         }
         if (isInitializedCached != null && isInitializedCached) {
             return true;
@@ -106,7 +131,11 @@ public class JellyfinBootstrapper {
 
     public static void ensureNetworkConfig(Context context) {
         try {
-            File etcDir = new File(AppPaths.getPrefixDir(), "etc");
+            File prefixDir = AppPaths.getPrefixDir();
+            File tmpDir = new File(prefixDir, "tmp");
+            if (!tmpDir.exists()) tmpDir.mkdirs();
+
+            File etcDir = new File(prefixDir, "etc");
             if (!etcDir.exists()) etcDir.mkdirs();
 
             File hostsFile = new File(etcDir, "hosts");
@@ -273,6 +302,8 @@ public class JellyfinBootstrapper {
     private static boolean performStagedInstallFromBundledAssets(Context context, ProgressCallback callback, boolean forceReplace) {
         PowerManager pm = context != null ? (PowerManager) context.getSystemService(Context.POWER_SERVICE) : null;
         PowerManager.WakeLock wakeLock = null;
+        installCancelled.set(false);
+        installInProgress = true;
         if (pm != null) {
             try {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Fishbowl:BootstrapWakeLock");
@@ -297,9 +328,9 @@ public class JellyfinBootstrapper {
             final ArchiveFormat format = bundled.getFirst();
             final List<String> partFiles = bundled.getSecond();
             final String expectedSha = (format == ArchiveFormat.XZ) ? readBundledAssetSha256(context) : null;
-            Log.i(TAG, "Streaming bundled " + format.name() + " runtime parts: " + partFiles);
+            final long compressedBytes = computeBundledPartsLength(context, partFiles);
+            Log.i(TAG, "Streaming bundled " + format.name() + " runtime parts: " + partFiles + " (" + compressedBytes + " B)");
 
-            // Clean any stale cache tar.gz leftover from older versions
             File legacyCacheTar = new File(context.getCacheDir(), "jellyfin-bootstrap.tar.gz");
             if (legacyCacheTar.exists()) {
                 legacyCacheTar.delete();
@@ -327,7 +358,10 @@ public class JellyfinBootstrapper {
                     true,
                     Archives.DefaultPosixOps.INSTANCE,
                     stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
-                    callback != null ? callback::onProgress : null
+                    callback != null ? callback::onProgress : null,
+                    compressedBytes,
+                    null,
+                    () -> installCancelled.get()
             );
 
             if (!outcome.getSuccess()) {
@@ -338,8 +372,8 @@ public class JellyfinBootstrapper {
 
             cleanupLegacyMarkers();
             isInitializedCached = true;
+            installInProgress = false;
             ensureNetworkConfig(context);
-            BackupRestoreManager.autoRestoreJellyfinDatabaseIfNeeded(context);
             Log.i(TAG, "Jellyfin staged environment committed successfully (" + format.name() + ", "
                     + (outcome.getManifest() != null ? outcome.getManifest().getEntryCount() : 0) + " entries)!");
             return true;
@@ -353,6 +387,7 @@ public class JellyfinBootstrapper {
             }
             return false;
         } finally {
+            installInProgress = false;
             if (wakeLock != null && wakeLock.isHeld()) {
                 try {
                     wakeLock.release();
@@ -361,28 +396,52 @@ public class JellyfinBootstrapper {
         }
     }
 
+    private static long computeBundledPartsLength(Context context, List<String> partFiles) {
+        long sum = 0L;
+        for (String name : partFiles) {
+            try (AssetFileDescriptor afd = context.getAssets().openFd(name)) {
+                if (afd.getLength() > 0L) {
+                    sum += afd.getLength();
+                    continue;
+                }
+            } catch (Throwable ignored) {}
+            return -1L;
+        }
+        return sum > 0L ? sum : -1L;
+    }
+
     public static RuntimeUpdater.UpdateCheckResult checkForRuntimeUpdate(Context context) {
         return new RuntimeUpdater().checkForRuntimeUpdate(context);
     }
 
     public static boolean updateRuntimeFromRemote(Context context, RemoteRuntimePackage pkg, ProgressCallback callback) {
         synchronized (EXTRACT_LOCK) {
+            installCancelled.set(false);
+            installInProgress = true;
             isInitializedCached = false;
             lastError = null;
-            StagedInstall.InstallOutcome outcome = new RuntimeUpdater().downloadAndInstall(
-                    context,
-                    pkg,
-                    stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
-                    callback != null ? callback::onProgress : null
-            );
-            if (!outcome.getSuccess()) {
-                setLastError(outcome.getErrorMessage() != null ? outcome.getErrorMessage() : "Remote runtime update failed");
-                return false;
+            RuntimeUpdater updater = new RuntimeUpdater();
+            activeUpdater = updater;
+            try {
+                StagedInstall.InstallOutcome outcome = updater.downloadAndInstall(
+                        context,
+                        pkg,
+                        stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
+                        callback != null ? callback::onProgress : null
+                );
+                if (!outcome.getSuccess()) {
+                    setLastError(outcome.getErrorMessage() != null ? outcome.getErrorMessage() : "Remote runtime update failed");
+                    return false;
+                }
+                cleanupLegacyMarkers();
+                isInitializedCached = true;
+                installInProgress = false;
+                ensureNetworkConfig(context);
+                return true;
+            } finally {
+                installInProgress = false;
+                activeUpdater = null;
             }
-            cleanupLegacyMarkers();
-            isInitializedCached = true;
-            ensureNetworkConfig(context);
-            return true;
         }
     }
 
@@ -421,106 +480,179 @@ public class JellyfinBootstrapper {
             File patchMarker = new File(jfLibDir, ".version_12_4_0_patched");
             if (patchMarker.exists()) return;
 
-            Log.i(TAG, "Applying Jellyfin 12.4.0 in-place version patcher...");
+            Log.i(TAG, "Applying single-pass Jellyfin 12.4.0 version patcher...");
 
-            // ECMA-335 CLI Assembly & AssemblyRef table binary row pattern:
-            // Major=12 (0x000c), Minor=3 (0x0003), Build=0 (0x0000), Revision=0 (0x0000)
-            byte[] oldAsmBytes = new byte[] { 0x0c, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 };
-            byte[] newAsmBytes = new byte[] { 0x0c, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 };
+            final byte[][] dllTargets = new byte[][] {
+                    new byte[] { 0x0c, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 },
+                    "12.3.0".getBytes(StandardCharsets.UTF_16LE),
+                    "12.3".getBytes(StandardCharsets.UTF_16LE),
+                    "12.3.0".getBytes(StandardCharsets.UTF_8)
+            };
+            final byte[][] dllReplacements = new byte[][] {
+                    new byte[] { 0x0c, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 },
+                    "12.4.0".getBytes(StandardCharsets.UTF_16LE),
+                    "12.4".getBytes(StandardCharsets.UTF_16LE),
+                    "12.4.0".getBytes(StandardCharsets.UTF_8)
+            };
+            final byte[][] jsonTargets = new byte[][] { dllTargets[3] };
+            final byte[][] jsonReplacements = new byte[][] { dllReplacements[3] };
 
-            byte[] u16OldFull = "12.3.0".getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
-            byte[] u16NewFull = "12.4.0".getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
-            byte[] u16OldShort = "12.3".getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
-            byte[] u16NewShort = "12.4".getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
-
-            byte[] u8OldFull = "12.3.0".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            byte[] u8NewFull = "12.4.0".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-
-            patchDirectory(jfLibDir, oldAsmBytes, newAsmBytes, u16OldFull, u16NewFull, u16OldShort, u16NewShort, u8OldFull, u8NewFull);
-
-            File webDir = new File(jfLibDir, "jellyfin-web");
-            if (webDir.exists() && webDir.isDirectory()) {
-                patchWebDirectory(webDir);
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<?> dllTask = pool.submit(() ->
+                        patchDirectorySinglePass(jfLibDir, dllTargets, dllReplacements, jsonTargets, jsonReplacements));
+                File webDir = new File(jfLibDir, "jellyfin-web");
+                Future<?> webTask = pool.submit(() -> {
+                    if (webDir.exists() && webDir.isDirectory()) {
+                        patchWebDirectorySinglePass(webDir);
+                    }
+                });
+                dllTask.get();
+                webTask.get();
+            } finally {
+                pool.shutdownNow();
             }
 
             patchMarker.createNewFile();
-            Log.i(TAG, "Jellyfin 12.4.0 in-place version patcher completed successfully!");
+            Log.i(TAG, "Jellyfin 12.4.0 single-pass version patcher completed!");
         } catch (Throwable t) {
             Log.w(TAG, "Notice during Jellyfin 12.4.0 version patching: " + t.getMessage());
         }
     }
 
-    private static void patchDirectory(File dir, byte[] oldAsm, byte[] newAsm,
-                                       byte[] u16OldFull, byte[] u16NewFull,
-                                       byte[] u16OldShort, byte[] u16NewShort,
-                                       byte[] u8OldFull, byte[] u8NewFull) {
+    private static void patchDirectorySinglePass(
+            File dir,
+            byte[][] dllTargets,
+            byte[][] dllReplacements,
+            byte[][] jsonTargets,
+            byte[][] jsonReplacements
+    ) {
         File[] files = dir.listFiles();
         if (files == null) return;
         for (File f : files) {
+            if (installCancelled.get()) return;
             if (f.isDirectory()) {
                 if (!"jellyfin-web".equals(f.getName())) {
-                    patchDirectory(f, oldAsm, newAsm, u16OldFull, u16NewFull, u16OldShort, u16NewShort, u8OldFull, u8NewFull);
+                    patchDirectorySinglePass(f, dllTargets, dllReplacements, jsonTargets, jsonReplacements);
                 }
             } else if (f.isFile()) {
                 String name = f.getName();
                 if (name.endsWith(".dll")) {
-                    replaceInFile(f, oldAsm, newAsm);
-                    replaceInFile(f, u16OldFull, u16NewFull);
-                    replaceInFile(f, u16OldShort, u16NewShort);
-                    replaceInFile(f, u8OldFull, u8NewFull);
+                    // System.*, Microsoft.*, SkiaSharp.*, etc. contain zero Jellyfin 12.3 tokens
+                    if (name.startsWith("System.") || name.startsWith("Microsoft.")) {
+                        continue;
+                    }
+                    replaceAllInFileSinglePass(f, dllTargets, dllReplacements);
                 } else if (name.endsWith(".json")) {
-                    replaceInFile(f, u8OldFull, u8NewFull);
+                    replaceAllInFileSinglePass(f, jsonTargets, jsonReplacements);
                 }
             }
         }
     }
 
-    private static void patchWebDirectory(File webDir) {
+    private static void patchWebDirectorySinglePass(File webDir) {
         File[] files = webDir.listFiles();
         if (files == null) return;
-        byte[] oldChild = "children:\"12.3\"".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] newChild = "children:\"12.4\"".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] oldBuster = "buster:\"12.3\"".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] newBuster = "buster:\"12.4\"".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] oldConcat = "concat(\"12.3\")".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] newConcat = "concat(\"12.4\")".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] oldQuote = "\"12.3.0\"".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] newQuote = "\"12.4.0\"".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[][] webTargets = new byte[][] {
+                "children:\"12.3\"".getBytes(StandardCharsets.UTF_8),
+                "buster:\"12.3\"".getBytes(StandardCharsets.UTF_8),
+                "concat(\"12.3\")".getBytes(StandardCharsets.UTF_8),
+                "\"12.3.0\"".getBytes(StandardCharsets.UTF_8)
+        };
+        byte[][] webReplacements = new byte[][] {
+                "children:\"12.4\"".getBytes(StandardCharsets.UTF_8),
+                "buster:\"12.4\"".getBytes(StandardCharsets.UTF_8),
+                "concat(\"12.4\")".getBytes(StandardCharsets.UTF_8),
+                "\"12.4.0\"".getBytes(StandardCharsets.UTF_8)
+        };
 
         for (File f : files) {
+            if (installCancelled.get()) return;
             if (f.isFile() && f.getName().endsWith(".js")) {
-                replaceInFile(f, oldChild, newChild);
-                replaceInFile(f, oldBuster, newBuster);
-                replaceInFile(f, oldConcat, newConcat);
-                replaceInFile(f, oldQuote, newQuote);
+                replaceAllInFileSinglePass(f, webTargets, webReplacements);
             }
         }
     }
 
-    private static void replaceInFile(File file, byte[] target, byte[] replacement) {
-        if (target.length != replacement.length || !file.exists() || !file.canRead() || !file.canWrite()) return;
+    private static byte[] readAllBytesCompat(File file) throws IOException {
+        long lenLong = file.length();
+        if (lenLong > 0 && lenLong <= 64L * 1024L * 1024L) {
+            int len = (int) lenLong;
+            byte[] buf = new byte[len];
+            int offset = 0;
+            try (FileInputStream fis = new FileInputStream(file)) {
+                while (offset < len) {
+                    int r = fis.read(buf, offset, len - offset);
+                    if (r < 0) break;
+                    offset += r;
+                }
+            }
+            if (offset == len) {
+                return buf;
+            }
+            byte[] exact = new byte[offset];
+            System.arraycopy(buf, 0, exact, 0, offset);
+            return exact;
+        }
+        try (FileInputStream fis = new FileInputStream(file);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] chunk = new byte[16384];
+            int r;
+            while ((r = fis.read(chunk)) != -1) {
+                out.write(chunk, 0, r);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private static void replaceAllInFileSinglePass(File file, byte[][] targets, byte[][] replacements) {
+        if (!file.exists() || !file.canRead() || !file.canWrite()) return;
         try {
-            byte[] data = java.nio.file.Files.readAllBytes(file.toPath());
+            byte[] data = readAllBytesCompat(file);
             int n = data.length;
-            int m = target.length;
             boolean modified = false;
-            for (int i = 0; i <= n - m; i++) {
-                boolean match = true;
-                for (int j = 0; j < m; j++) {
-                    if (data[i + j] != target[j]) {
-                        match = false;
+
+            boolean[] firstByteTable = new boolean[256];
+            int minLen = Integer.MAX_VALUE;
+            for (byte[] t : targets) {
+                firstByteTable[t[0] & 0xFF] = true;
+                if (t.length < minLen) minLen = t.length;
+            }
+
+            int i = 0;
+            int limit = n - minLen;
+            while (i <= limit) {
+                if (!firstByteTable[data[i] & 0xFF]) {
+                    i++;
+                    continue;
+                }
+                boolean matchedHere = false;
+                for (int k = 0; k < targets.length; k++) {
+                    byte[] target = targets[k];
+                    int m = target.length;
+                    if (i + m <= n && matchesAt(data, i, target)) {
+                        System.arraycopy(replacements[k], 0, data, i, m);
+                        modified = true;
+                        i += m;
+                        matchedHere = true;
                         break;
                     }
                 }
-                if (match) {
-                    System.arraycopy(replacement, 0, data, i, m);
-                    modified = true;
-                    i += m - 1;
+                if (!matchedHere) i++;
+            }
+
+            if (modified) {
+                try (FileOutputStream fos = new FileOutputStream(file)) {
+                    fos.write(data);
                 }
             }
-            if (modified) {
-                java.nio.file.Files.write(file.toPath(), data);
-            }
         } catch (Throwable ignored) {}
+    }
+
+    private static boolean matchesAt(byte[] data, int offset, byte[] pattern) {
+        for (int j = 1; j < pattern.length; j++) {
+            if (data[offset + j] != pattern[j]) return false;
+        }
+        return true;
     }
 }
