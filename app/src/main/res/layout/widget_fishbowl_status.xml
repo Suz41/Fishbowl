@@ -91,7 +91,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="All services stopped"
+            android:text="Jellyfin Server offline"
             android:textColor="#71717A"
             android:textSize="10.5sp"
             android:textStyle="bold" />
@@ -104,53 +104,9 @@
             android:ellipsize="end"
             android:lineSpacingExtra="2dp"
             android:maxLines="3"
-            android:text="Tap START to boot Jellyfin &amp; companion daemons"
+            android:text="Tap START to launch Jellyfin server"
             android:textColor="#52525B"
             android:textSize="9.5sp"
-            android:typeface="monospace" />
-    </LinearLayout>
-
-    <!-- Active Download Status (Visible ONLY when downloading) -->
-    <LinearLayout
-        android:id="@+id/widget_download_container"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="5dp"
-        android:background="@drawable/widget_service_tile_bg"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:padding="5dp"
-        android:visibility="gone">
-
-        <ImageView
-            android:layout_width="12dp"
-            android:layout_height="12dp"
-            android:layout_marginStart="2dp"
-            android:layout_marginEnd="6dp"
-            android:src="@drawable/ic_downloads" />
-
-        <TextView
-            android:id="@+id/widget_download_text"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Downloading..."
-            android:textColor="#34D399"
-            android:textSize="9.5sp"
-            android:textStyle="bold"
-            android:typeface="monospace" />
-
-        <TextView
-            android:id="@+id/widget_download_speed"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="3dp"
-            android:text="0 KB/s"
-            android:textColor="#38BDF8"
-            android:textSize="9sp"
-            android:textStyle="bold"
             android:typeface="monospace" />
     </LinearLayout>
 

@@ -15,7 +15,7 @@ import android.util.Log;
 
 import androidx.core.content.FileProvider;
 
-import com.termux.shared.termux.TermuxConstants;
+import com.fishbowl.app.core.AppPaths;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -788,22 +788,6 @@ public final class UpdateManager {
         java.util.List<ServiceVersionInfo> list = new java.util.ArrayList<>();
         list.add(new ServiceVersionInfo("jellyfin", "Jellyfin Server", "12.4.0", "12.4.0", false,
                 "Official release v12.4.0 active (.NET 10.0.14 ARM64 maintenance update & security patches). Minimum requirements: Android API 24+, ARM64 (aarch64), .NET 10 LTS, FFmpeg 7.x, 1GB free storage. Verified 100% compatible with Fishbowl runtime."));
-        list.add(new ServiceVersionInfo("radarr", "Radarr", "6.4.4", "6.4.4", false,
-                "Current release up to date (.NET 10 ARM64 Bionic runtime ready)."));
-        list.add(new ServiceVersionInfo("sonarr", "Sonarr", "4.0.13", "4.0.13", false,
-                "Current release up to date (.NET 10 ARM64)."));
-        list.add(new ServiceVersionInfo("prowlarr", "Prowlarr", "1.31.2", "1.31.2", false,
-                "Current release up to date (.NET 10 ARM64)."));
-        list.add(new ServiceVersionInfo("jackett", "Jackett Indexer Proxy", "0.24.2932", "0.24.2932", false,
-                "Current release up to date (.NET 10 ARM64 Torznab multi-tracker provider)."));
-        list.add(new ServiceVersionInfo("transmission", "Transmission", "4.1.4", "4.1.4", false,
-                "Active native BitTorrent client v4.1.4 up to date."));
-        list.add(new ServiceVersionInfo("seerr", "Seerr Discovery", "2.2.0", "2.2.0", false,
-                "Node.js 22 LTS runtime request engine active."));
-        list.add(new ServiceVersionInfo("bazarr", "Bazarr", "1.4.3", "1.4.3", false,
-                "Python 3.12 Bionic runtime supervisor active."));
-        list.add(new ServiceVersionInfo("lidarr", "Lidarr", "2.8.2", "2.8.2", false,
-                "Current release up to date (.NET 10 ARM64)."));
         return list;
     }
 
@@ -854,10 +838,10 @@ public final class UpdateManager {
         long freeBytes = filesDir.getUsableSpace();
         boolean storageOk = freeBytes >= 1000L * 1024L * 1024L;
 
-        File dotnetBin = new File(TermuxConstants.TERMUX_PREFIX_DIR, "lib/dotnet/dotnet");
+        File dotnetBin = new File(AppPaths.getPrefixDir(), "lib/dotnet/dotnet");
         boolean dotnetOk = dotnetBin.exists();
 
-        File ffmpegBin = new File(TermuxConstants.TERMUX_PREFIX_DIR, "opt/jellyfin/bin/ffmpeg");
+        File ffmpegBin = new File(AppPaths.getPrefixDir(), "opt/jellyfin/bin/ffmpeg");
         boolean ffmpegOk = ffmpegBin.exists();
 
         boolean allOk = isArm64 && apiOk && storageOk && dotnetOk && ffmpegOk;

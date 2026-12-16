@@ -3,7 +3,7 @@ package com.fishbowl.app.security
 import android.content.Context
 import com.fishbowl.app.JellyfinAccountManager
 import com.fishbowl.app.JellyfinController
-import com.fishbowl.app.services.MediaServiceManager
+import com.fishbowl.app.process.ProcessPortHelper
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 
@@ -50,70 +50,6 @@ object FishbowlSecurityManager {
             defaultPath = "/web/",
             authMode = "Direct Database Auth (Salted Hash)",
             roleDescription = "Core media streaming engine and library catalog"
-        ),
-        ServiceSecurityProfile(
-            serviceId = "radarr",
-            displayName = "Radarr Movie Automator",
-            defaultPort = 7878,
-            defaultPath = "/",
-            authMode = "API Key & Web Forms Auth",
-            roleDescription = "Automated movie searching, downloading, and sorting"
-        ),
-        ServiceSecurityProfile(
-            serviceId = "sonarr",
-            displayName = "Sonarr TV Series Automator",
-            defaultPort = 8989,
-            defaultPath = "/",
-            authMode = "API Key & Web Forms Auth",
-            roleDescription = "Automated TV show tracking, season management, and renaming"
-        ),
-        ServiceSecurityProfile(
-            serviceId = "prowlarr",
-            displayName = "Prowlarr Indexer Proxy",
-            defaultPort = 9696,
-            defaultPath = "/",
-            authMode = "API Key & HTTP Basic Auth",
-            roleDescription = "Centralized torrent & Usenet indexer synchronization"
-        ),
-        ServiceSecurityProfile(
-            serviceId = "transmission",
-            displayName = "Transmission BitTorrent Engine",
-            defaultPort = 9091,
-            defaultPath = "/transmission/web/",
-            authMode = "RPC Authentication (fishbowl / fishbowl)",
-            roleDescription = "High-performance BitTorrent download client with RPC control"
-        ),
-        ServiceSecurityProfile(
-            serviceId = "seerr",
-            displayName = "Jellyseerr Media Discovery",
-            defaultPort = 5055,
-            defaultPath = "/",
-            authMode = "Jellyfin SSO / Local Admin",
-            roleDescription = "Interactive media request, discovery, and recommendation portal"
-        ),
-        ServiceSecurityProfile(
-            serviceId = "bazarr",
-            displayName = "Bazarr Subtitle Companion",
-            defaultPort = 6767,
-            defaultPath = "/",
-            authMode = "API Key & Web Forms Auth",
-            roleDescription = "Automated subtitle synchronization for Radarr and Sonarr"
-        ),
-        ServiceSecurityProfile(
-            serviceId = "jackett",
-            displayName = "Jackett Torrent Scraper",
-            defaultPort = 9117,
-            defaultPath = "/",
-            authMode = "Admin API Key",
-            roleDescription = "Legacy torrent tracker scraper and indexer bridge"
-        ),
-        ServiceSecurityProfile(
-            serviceId = "lidarr",
-            displayName = "Lidarr Music Automator",
-            defaultPort = 8686,
-            defaultPath = "/",
-            authMode = "API Key & Web Forms Auth",
-            roleDescription = "Music album tracking, downloading, and library organization"
         )
     )
 
@@ -179,21 +115,14 @@ object FishbowlSecurityManager {
     fun getServiceProfiles(): List<ServiceSecurityProfile> = SERVICE_PROFILES
 
     /**
-     * Probes all 9 service ports to identify whether any port is occupied by a zombie process.
+     * Probes Jellyfin service port 8096 to identify whether it is occupied by an unmanaged process.
      */
     @JvmStatic
     fun auditPorts(context: Context): List<ZombiePortStatus> {
-        val sm = MediaServiceManager.getInstance(context)
         val jc = JellyfinController.getInstance()
 
         return SERVICE_PROFILES.map { profile ->
-            val isManagedOnline = when (profile.serviceId) {
-                "jellyfin" -> jc != null && jc.isRunning
-                else -> {
-                    val ms = sm?.getService(profile.serviceId)
-                    ms != null && ms.isRunning
-                }
-            }
+            val isManagedOnline = jc != null && jc.isRunning
 
             var canBind = false
             try {
@@ -210,9 +139,8 @@ object FishbowlSecurityManager {
             var isZombieConflict = isOccupied && !isManagedOnline
 
             if (isZombieConflict) {
-                // Auto-kill orphan zombie processes locking service ports
                 try {
-                    val killed = sm?.reclaimPort(profile.defaultPort, profile.serviceId) ?: false
+                    val killed = ProcessPortHelper.reclaimPort(profile.defaultPort)
                     if (killed) {
                         isOccupied = false
                         isZombieConflict = false
@@ -232,11 +160,17 @@ object FishbowlSecurityManager {
     }
 
     /**
-     * Terminates any zombie background processes locking ports.
+     * Terminates any unmanaged background process locking Jellyfin port 8096.
      */
     @JvmStatic
     fun reclaimAllZombiePorts(context: Context): Int {
-        val sm = MediaServiceManager.getInstance(context)
-        return sm?.reclaimAllZombiePorts() ?: 0
+        val jc = JellyfinController.getInstance()
+        if (jc != null && jc.isRunning) return 0
+        if (ProcessPortHelper.isPortOccupied(ProcessPortHelper.JELLYFIN_PORT) &&
+            ProcessPortHelper.reclaimJellyfinPort()
+        ) {
+            return 1
+        }
+        return 0
     }
 }

@@ -19,7 +19,7 @@ import android.util.Log;
 import androidx.core.app.NotificationCompat;
 
 import com.fishbowl.app.StorageDriveHelper;
-import com.termux.R;
+import com.fishbowl.app.R;
 
 import java.io.File;
 import java.util.concurrent.ExecutorService;

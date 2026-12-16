@@ -44,7 +44,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.fishbowl.app.MediaStorageManager;
-import com.termux.R;
+import com.fishbowl.app.R;
 import com.fishbowl.app.StorageDriveHelper;
 
 import java.io.File;

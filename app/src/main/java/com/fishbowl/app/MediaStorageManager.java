@@ -19,18 +19,12 @@ import android.system.StructStat;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
-import com.termux.shared.termux.TermuxConstants;
-
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -49,15 +43,18 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import com.fishbowl.app.core.AppPaths;
+import com.fishbowl.app.storage.StorageHealthChecker;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Fishbowl Media Storage Manager (v1.4.8-beta.1)
+ * Fishbowl Media Storage Manager
  *
  * Centralizes management of shared Internal Storage at /storage/emulated/0/FishbowlMedia/,
- * automatic directory scaffolding, read/write probing, legacy internal media migration,
- * and service path alignment across Transmission, Radarr, Sonarr, and Jellyfin.
+ * directory scaffolding, legacy media migration, quarantine cleanup,
+ * external drive health checks, and crash-safe atomic writes.
  */
 public final class MediaStorageManager {
 
@@ -94,11 +91,6 @@ public final class MediaStorageManager {
 
     public static final String[] REQUIRED_SUBDIRECTORIES = new String[]{
             SUB_DOWNLOADS,
-            SUB_DOWNLOADS + "/radarr",
-            SUB_DOWNLOADS + "/sonarr",
-            SUB_DOWNLOADS + "/torrents",
-            SUB_DOWNLOADS + "/torrents/radarr",
-            SUB_DOWNLOADS + "/torrents/sonarr",
             SUB_MOVIES,
             SUB_TV,
             SUB_MUSIC,
@@ -138,18 +130,6 @@ public final class MediaStorageManager {
         return new File(getMediaRoot(), SUB_DOWNLOADS);
     }
 
-    public File getTransmissionDownloadsDir() {
-        return getDownloadsDir();
-    }
-
-    public File getRadarrDownloadsDir() {
-        return new File(getMediaRoot(), SUB_DOWNLOADS_RADARR);
-    }
-
-    public File getSonarrDownloadsDir() {
-        return new File(getMediaRoot(), SUB_DOWNLOADS_SONARR);
-    }
-
     public File getMoviesDir() {
         return new File(getMediaRoot(), SUB_MOVIES);
     }
@@ -185,9 +165,6 @@ public final class MediaStorageManager {
     // Canonical Media Storage API (Spec Section 28)
     public File getRoot() { return getMediaRoot(); }
     public File getDownloads() { return getDownloadsDir(); }
-    public File getRadarrDownloads() { return getRadarrDownloadsDir(); }
-    public File getSonarrDownloads() { return getSonarrDownloadsDir(); }
-    public File getTorrents() { return new File(getDownloadsDir(), "torrents"); }
     public File getMovies() { return getMoviesDir(); }
     public File getTv() { return getTvDir(); }
     public File getMusic() { return getMusicDir(); }
@@ -301,9 +278,6 @@ public final class MediaStorageManager {
             Log.i(TAG, "Legacy media detected in private app storage. Triggering automatic migration...");
             performLegacyMigration();
         }
-
-        // Automatic startup cleanup for orphan media folders (e.g. folders where media was deleted in Jellyfin leaving only .nfo)
-        cleanupOrphanMediaFolders(root);
 
         return runDiagnostics();
     }
@@ -1118,9 +1092,6 @@ public final class MediaStorageManager {
             if (!path.equals(LEGACY_MEDIA_ROOT) &&
                     !path.equals(getMediaRoot().getAbsolutePath()) &&
                     !path.equals(getDownloadsDir().getAbsolutePath()) &&
-                    !path.equals(getRadarrDownloadsDir().getAbsolutePath()) &&
-                    !path.equals(getSonarrDownloadsDir().getAbsolutePath()) &&
-                    !path.equals(getTorrents().getAbsolutePath()) &&
                     !path.equals(getMoviesDir().getAbsolutePath()) &&
                     !path.equals(getTvDir().getAbsolutePath()) &&
                     !path.equals(getMusicDir().getAbsolutePath())) {
@@ -1147,804 +1118,8 @@ public final class MediaStorageManager {
     }
 
     // =========================================================================
-    // HARDLINK CAPABILITY PROBING & IDENTIFICATION (Spec Sections 3, 4, 5)
+    // STAGING PATH & CONTENT INTEGRITY HELPERS
     // =========================================================================
-
-    public static class HardlinkProbeResult {
-        public final boolean supported;
-        public final boolean sameFilesystem;
-        public final String reason;
-        public final long probeTimeMillis;
-
-        public HardlinkProbeResult(boolean supported, boolean sameFilesystem, String reason) {
-            this.supported = supported;
-            this.sameFilesystem = sameFilesystem;
-            this.reason = reason;
-            this.probeTimeMillis = System.currentTimeMillis();
-        }
-    }
-
-    private HardlinkProbeResult cachedHardlinkProbeResult;
-
-    public synchronized HardlinkProbeResult probeHardlinkSupport() {
-        File root = getMediaRoot();
-        File dlRadarr = getRadarrDownloadsDir();
-        File movies = getMoviesDir();
-
-        if (!dlRadarr.exists()) dlRadarr.mkdirs();
-        if (!movies.exists()) movies.mkdirs();
-
-        boolean sameFs = false;
-        try {
-            StructStat dlStat = Os.stat(dlRadarr.getAbsolutePath());
-            StructStat movStat = Os.stat(movies.getAbsolutePath());
-            sameFs = (dlStat.st_dev == movStat.st_dev);
-        } catch (Throwable t) {
-            Log.w(TAG, "stat failed for filesystem probe: " + t.getMessage());
-        }
-
-        File probeSrc = new File(dlRadarr, ".probe_hl_src_" + System.currentTimeMillis() + ".tmp");
-        File probeDst = new File(movies, ".probe_hl_dst_" + System.currentTimeMillis() + ".tmp");
-
-        try {
-            try (FileOutputStream fos = new FileOutputStream(probeSrc)) {
-                fos.write(42);
-            }
-
-            // Attempt native hardlink via Bionic Os.link
-            Os.link(probeSrc.getAbsolutePath(), probeDst.getAbsolutePath());
-
-            StructStat srcStat = Os.stat(probeSrc.getAbsolutePath());
-            StructStat dstStat = Os.stat(probeDst.getAbsolutePath());
-
-            boolean ok = (srcStat.st_ino == dstStat.st_ino && srcStat.st_dev == dstStat.st_dev && srcStat.st_nlink >= 2);
-
-            probeDst.delete();
-            probeSrc.delete();
-
-            if (ok) {
-                cachedHardlinkProbeResult = new HardlinkProbeResult(true, sameFs,
-                        "Supported (Verified hardlink on same filesystem, dev=" + srcStat.st_dev + ")");
-            } else {
-                cachedHardlinkProbeResult = new HardlinkProbeResult(false, sameFs,
-                        "Inodes did not match after link creation");
-            }
-        } catch (ErrnoException e) {
-            String msg = "Unsupported (" + e.getMessage() + ")";
-            if (e.errno == OsConstants.EPERM) {
-                msg = "Unsupported (Android FUSE layer restricts link() cross-directory access: EPERM)";
-            } else if (e.errno == OsConstants.EXDEV) {
-                msg = "Unsupported (Cross-device link not permitted: EXDEV)";
-            } else if (e.errno == OsConstants.EACCES) {
-                msg = "Unsupported (Permission denied: EACCES)";
-            }
-            cachedHardlinkProbeResult = new HardlinkProbeResult(false, sameFs, msg);
-        } catch (Throwable t) {
-            cachedHardlinkProbeResult = new HardlinkProbeResult(false, sameFs, "Unsupported (" + t.getMessage() + ")");
-        } finally {
-            if (probeDst.exists()) probeDst.delete();
-            if (probeSrc.exists()) probeSrc.delete();
-        }
-
-        return cachedHardlinkProbeResult;
-    }
-
-    public boolean isHardlinkSupported() {
-        if (cachedHardlinkProbeResult == null) {
-            probeHardlinkSupport();
-        }
-        return cachedHardlinkProbeResult != null && cachedHardlinkProbeResult.supported;
-    }
-
-    public String getHardlinkSupportReason() {
-        if (cachedHardlinkProbeResult == null) {
-            probeHardlinkSupport();
-        }
-        return cachedHardlinkProbeResult != null ? cachedHardlinkProbeResult.reason : "Not probed";
-    }
-
-    public static class FileIdentity {
-        public final long dev;
-        public final long ino;
-        public final long nlink;
-        public final long size;
-
-        public FileIdentity(long dev, long ino, long nlink, long size) {
-            this.dev = dev;
-            this.ino = ino;
-            this.nlink = nlink;
-            this.size = size;
-        }
-    }
-
-    public FileIdentity getFileIdentity(File file) {
-        if (file == null || !file.exists() || !file.isFile()) return null;
-        try {
-            StructStat stat = Os.stat(file.getAbsolutePath());
-            return new FileIdentity(stat.st_dev, stat.st_ino, stat.st_nlink, stat.st_size);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    public boolean areFilesHardlinked(File f1, File f2) {
-        if (f1 == null || f2 == null || !f1.exists() || !f2.exists()) return false;
-        if (!f1.isFile() || !f2.isFile()) return false;
-        if (f1.length() != f2.length()) return false;
-        try {
-            StructStat s1 = Os.stat(f1.getAbsolutePath());
-            StructStat s2 = Os.stat(f2.getAbsolutePath());
-            return (s1.st_dev == s2.st_dev && s1.st_ino == s2.st_ino && s1.st_nlink >= 2);
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    // =========================================================================
-    // TRANSMISSION RPC TORRENT QUERY (Spec Sections 6, 7, 8, 16)
-    // =========================================================================
-
-    public static final int TR_STATUS_STOPPED = 0;
-    public static final int TR_STATUS_CHECK_WAIT = 1;
-    public static final int TR_STATUS_CHECK = 2;
-    public static final int TR_STATUS_DOWNLOAD_WAIT = 3;
-    public static final int TR_STATUS_DOWNLOAD = 4;
-    public static final int TR_STATUS_SEED_WAIT = 5;
-    public static final int TR_STATUS_SEED = 6;
-
-    public enum DownloadLifecycleState {
-        QUEUED,
-        CHECKING,
-        DOWNLOADING,
-        STALLED,
-        WAITING_FINAL_PIECES,
-        VERIFYING,
-        SEEDING,
-        COMPLETE,
-        PAUSED,
-        ERROR
-    }
-
-    public static class TorrentInfo {
-        public final int id;
-        public final String name;
-        public final int status;
-        public final double percentDone;
-        public final String downloadDir;
-        public final List<String> fileNames;
-        public final boolean isFinished;
-        public final long doneDate;
-        public final long rateDownload;
-        public final long rateUpload;
-        public final long eta;
-        public final long leftUntilDone;
-        public final long sizeWhenDone;
-        public final String errorString;
-
-        public TorrentInfo(int id, String name, int status, double percentDone,
-                           String downloadDir, List<String> fileNames, boolean isFinished, long doneDate,
-                           long rateDownload, long rateUpload, long eta, long leftUntilDone, long sizeWhenDone, String errorString) {
-            this.id = id;
-            this.name = name;
-            this.status = status;
-            this.percentDone = percentDone;
-            this.downloadDir = downloadDir;
-            this.fileNames = fileNames;
-            this.isFinished = isFinished;
-            this.doneDate = doneDate;
-            this.rateDownload = rateDownload;
-            this.rateUpload = rateUpload;
-            this.eta = eta;
-            this.leftUntilDone = leftUntilDone;
-            this.sizeWhenDone = sizeWhenDone;
-            this.errorString = errorString;
-        }
-
-        public TorrentInfo(int id, String name, int status, double percentDone,
-                           String downloadDir, List<String> fileNames, boolean isFinished, long doneDate) {
-            this(id, name, status, percentDone, downloadDir, fileNames, isFinished, doneDate, 0, 0, -1, 0, 0, null);
-        }
-
-        public boolean isSeeding() {
-            return status == TR_STATUS_SEED_WAIT || status == TR_STATUS_SEED;
-        }
-
-        public boolean isActive() {
-            return status >= 1 && status <= 6;
-        }
-
-        public DownloadLifecycleState getLifecycleState() {
-            if (errorString != null && !errorString.trim().isEmpty()) {
-                return DownloadLifecycleState.ERROR;
-            }
-            if (status == TR_STATUS_STOPPED) {
-                if (isFinished || (percentDone >= 1.0 && leftUntilDone == 0)) {
-                    return DownloadLifecycleState.COMPLETE;
-                }
-                return DownloadLifecycleState.PAUSED;
-            }
-            if (status == TR_STATUS_CHECK_WAIT) {
-                return DownloadLifecycleState.QUEUED;
-            }
-            if (status == TR_STATUS_CHECK) {
-                return percentDone >= 0.99 ? DownloadLifecycleState.VERIFYING : DownloadLifecycleState.CHECKING;
-            }
-            if (status == TR_STATUS_DOWNLOAD_WAIT || status == TR_STATUS_SEED_WAIT) {
-                return DownloadLifecycleState.QUEUED;
-            }
-            if (status == TR_STATUS_SEED) {
-                return DownloadLifecycleState.SEEDING;
-            }
-            if (status == TR_STATUS_DOWNLOAD) {
-                if (percentDone >= 0.999 && (!isFinished || leftUntilDone > 0)) {
-                    return DownloadLifecycleState.WAITING_FINAL_PIECES;
-                }
-                if (rateDownload == 0) {
-                    return DownloadLifecycleState.STALLED;
-                }
-                return DownloadLifecycleState.DOWNLOADING;
-            }
-            if (isFinished && percentDone >= 1.0 && leftUntilDone == 0) {
-                return DownloadLifecycleState.COMPLETE;
-            }
-            return DownloadLifecycleState.DOWNLOADING;
-        }
-
-        public String getStatusString() {
-            switch (getLifecycleState()) {
-                case QUEUED: return "Queued";
-                case CHECKING: return "Checking Files";
-                case DOWNLOADING: return "Downloading (" + Math.round(percentDone * 100) + "%)";
-                case STALLED: return "Stalled (" + Math.round(percentDone * 100) + "%)";
-                case WAITING_FINAL_PIECES: return "Waiting for final pieces (" + String.format(Locale.US, "%.2f", percentDone * 100) + "%)";
-                case VERIFYING: return "Verifying Integrity";
-                case SEEDING: return "Seeding (100%)";
-                case COMPLETE: return "Complete";
-                case PAUSED: return "Paused";
-                case ERROR: return "Error: " + (errorString != null ? errorString : "Unknown");
-                default: return "Active";
-            }
-        }
-    }
-
-    private String cachedTransmissionSessionId = null;
-
-    public List<TorrentInfo> queryTransmissionTorrents() {
-        List<TorrentInfo> result = new ArrayList<>();
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL("http://127.0.0.1:9091/transmission/rpc");
-            JSONObject rpcReq = new JSONObject();
-            rpcReq.put("method", "torrent-get");
-            JSONObject args = new JSONObject();
-            JSONArray fields = new JSONArray();
-            fields.put("id");
-            fields.put("name");
-            fields.put("status");
-            fields.put("percentDone");
-            fields.put("downloadDir");
-            fields.put("files");
-            fields.put("isFinished");
-            fields.put("doneDate");
-            fields.put("rateDownload");
-            fields.put("rateUpload");
-            fields.put("eta");
-            fields.put("leftUntilDone");
-            fields.put("sizeWhenDone");
-            fields.put("errorString");
-            args.put("fields", fields);
-            rpcReq.put("arguments", args);
-
-            String payload = rpcReq.toString();
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(2500);
-            conn.setRequestProperty("Content-Type", "application/json");
-            if (cachedTransmissionSessionId != null) {
-                conn.setRequestProperty("X-Transmission-Session-Id", cachedTransmissionSessionId);
-            }
-            conn.setDoOutput(true);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload.getBytes(StandardCharsets.UTF_8));
-            }
-
-            int code = conn.getResponseCode();
-            if (code == 409) {
-                // CSRF Protection: Retrieve X-Transmission-Session-Id and retry
-                String newSessionId = conn.getHeaderField("X-Transmission-Session-Id");
-                conn.disconnect();
-                if (newSessionId != null && !newSessionId.isEmpty()) {
-                    cachedTransmissionSessionId = newSessionId;
-                    conn = (HttpURLConnection) url.openConnection();
-                    conn.setRequestMethod("POST");
-                    conn.setConnectTimeout(2500);
-                    conn.setReadTimeout(2500);
-                    conn.setRequestProperty("Content-Type", "application/json");
-                    conn.setRequestProperty("X-Transmission-Session-Id", cachedTransmissionSessionId);
-                    conn.setDoOutput(true);
-                    try (OutputStream os = conn.getOutputStream()) {
-                        os.write(payload.getBytes(StandardCharsets.UTF_8));
-                    }
-                    code = conn.getResponseCode();
-                }
-            }
-
-            if (code == 200) {
-                StringBuilder sb = new StringBuilder();
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = br.readLine()) != null) sb.append(line);
-                }
-                JSONObject resObj = new JSONObject(sb.toString());
-                JSONObject argsObj = resObj.optJSONObject("arguments");
-                if (argsObj != null) {
-                    JSONArray torrents = argsObj.optJSONArray("torrents");
-                    if (torrents != null) {
-                        for (int i = 0; i < torrents.length(); i++) {
-                            JSONObject t = torrents.getJSONObject(i);
-                            int id = t.optInt("id");
-                            String name = t.optString("name");
-                            int status = t.optInt("status");
-                            double pct = t.optDouble("percentDone");
-                            String dlDir = t.optString("downloadDir");
-                            boolean finished = t.optBoolean("isFinished");
-                            long doneDate = t.optLong("doneDate");
-                            long rateDl = t.optLong("rateDownload");
-                            long rateUl = t.optLong("rateUpload");
-                            long eta = t.optLong("eta");
-                            long leftUntilDone = t.optLong("leftUntilDone");
-                            long sizeWhenDone = t.optLong("sizeWhenDone");
-                            String errStr = t.optString("errorString", "");
-
-                            List<String> files = new ArrayList<>();
-                            JSONArray filesArr = t.optJSONArray("files");
-                            if (filesArr != null) {
-                                for (int j = 0; j < filesArr.length(); j++) {
-                                    JSONObject f = filesArr.getJSONObject(j);
-                                    files.add(f.optString("name"));
-                                }
-                            }
-                            result.add(new TorrentInfo(id, name, status, pct, dlDir, files, finished, doneDate,
-                                    rateDl, rateUl, eta, leftUntilDone, sizeWhenDone, errStr));
-                        }
-                    }
-                }
-            }
-        } catch (Throwable t) {
-            Log.d(TAG, "queryTransmissionTorrents skipped or unavailable: " + t.getMessage());
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-        return result;
-    }
-
-    public boolean removeTransmissionTorrent(int torrentId, boolean deleteData) {
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL("http://127.0.0.1:9091/transmission/rpc");
-            JSONObject rpcReq = new JSONObject();
-            rpcReq.put("method", "torrent-remove");
-            JSONObject args = new JSONObject();
-            JSONArray ids = new JSONArray();
-            ids.put(torrentId);
-            args.put("ids", ids);
-            args.put("delete-local-data", deleteData);
-            rpcReq.put("arguments", args);
-
-            String payload = rpcReq.toString();
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(2500);
-            conn.setRequestProperty("Content-Type", "application/json");
-            if (cachedTransmissionSessionId != null) {
-                conn.setRequestProperty("X-Transmission-Session-Id", cachedTransmissionSessionId);
-            }
-            conn.setDoOutput(true);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload.getBytes(StandardCharsets.UTF_8));
-            }
-
-            int code = conn.getResponseCode();
-            if (code == 409) {
-                String newSessionId = conn.getHeaderField("X-Transmission-Session-Id");
-                conn.disconnect();
-                if (newSessionId != null && !newSessionId.isEmpty()) {
-                    cachedTransmissionSessionId = newSessionId;
-                    conn = (HttpURLConnection) url.openConnection();
-                    conn.setRequestMethod("POST");
-                    conn.setConnectTimeout(2500);
-                    conn.setReadTimeout(2500);
-                    conn.setRequestProperty("Content-Type", "application/json");
-                    conn.setRequestProperty("X-Transmission-Session-Id", cachedTransmissionSessionId);
-                    conn.setDoOutput(true);
-                    try (OutputStream os = conn.getOutputStream()) {
-                        os.write(payload.getBytes(StandardCharsets.UTF_8));
-                    }
-                    code = conn.getResponseCode();
-                }
-            }
-            return code == 200;
-        } catch (Throwable t) {
-            Log.d(TAG, "removeTransmissionTorrent failed: " + t.getMessage());
-            return false;
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    public int clearCompletedTransmissionTorrents(boolean deleteData) {
-        List<TorrentInfo> torrents = queryTransmissionTorrents();
-        int count = 0;
-        for (TorrentInfo t : torrents) {
-            DownloadLifecycleState state = t.getLifecycleState();
-            if (state == DownloadLifecycleState.COMPLETE
-                    || state == DownloadLifecycleState.ERROR
-                    || state == DownloadLifecycleState.PAUSED
-                    || t.isFinished
-                    || t.percentDone >= 1.0) {
-                if (removeTransmissionTorrent(t.id, deleteData)) {
-                    count++;
-                }
-            }
-        }
-        return count;
-    }
-
-    public int clearAllTransmissionTorrents(boolean deleteData) {
-        List<TorrentInfo> torrents = queryTransmissionTorrents();
-        int count = 0;
-        for (TorrentInfo t : torrents) {
-            if (removeTransmissionTorrent(t.id, deleteData)) {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    public boolean setTransmissionSessionLimits(boolean ratioLimited, double ratioLimit) {
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL("http://127.0.0.1:9091/transmission/rpc");
-            JSONObject rpcReq = new JSONObject();
-            rpcReq.put("method", "session-set");
-            JSONObject args = new JSONObject();
-            args.put("seedRatioLimited", ratioLimited);
-            args.put("seedRatioLimit", ratioLimit);
-            args.put("idle-seeding-limit-enabled", true);
-            args.put("idle-seeding-limit", 0);
-            rpcReq.put("arguments", args);
-
-            String payload = rpcReq.toString();
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(2500);
-            conn.setRequestProperty("Content-Type", "application/json");
-            if (cachedTransmissionSessionId != null) {
-                conn.setRequestProperty("X-Transmission-Session-Id", cachedTransmissionSessionId);
-            }
-            conn.setDoOutput(true);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload.getBytes(StandardCharsets.UTF_8));
-            }
-
-            int code = conn.getResponseCode();
-            if (code == 409) {
-                String newSessionId = conn.getHeaderField("X-Transmission-Session-Id");
-                conn.disconnect();
-                if (newSessionId != null && !newSessionId.isEmpty()) {
-                    cachedTransmissionSessionId = newSessionId;
-                    conn = (HttpURLConnection) url.openConnection();
-                    conn.setRequestMethod("POST");
-                    conn.setConnectTimeout(2500);
-                    conn.setReadTimeout(2500);
-                    conn.setRequestProperty("Content-Type", "application/json");
-                    conn.setRequestProperty("X-Transmission-Session-Id", cachedTransmissionSessionId);
-                    conn.setDoOutput(true);
-                    try (OutputStream os = conn.getOutputStream()) {
-                        os.write(payload.getBytes(StandardCharsets.UTF_8));
-                    }
-                    code = conn.getResponseCode();
-                }
-            }
-            return code == 200;
-        } catch (Throwable t) {
-            Log.d(TAG, "setTransmissionSessionLimits failed: " + t.getMessage());
-            return false;
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    // =========================================================================
-    // STAGING & DUPLICATE ANALYSIS ENGINE (Spec Sections 15, 16, 17)
-    // =========================================================================
-
-    public enum StagingItemType {
-        HARDLINK,
-        PHYSICAL_DUPLICATE,
-        ORPHAN,
-        ACTIVE_DOWNLOAD
-    }
-
-    public static class StagingMediaItem {
-        public final File stagingFile;
-        public final File libraryFile;
-        public final String category; // "radarr" or "sonarr"
-        public final StagingItemType type;
-        public final long sizeBytes;
-        public final boolean isHardlink;
-        public final boolean isPhysicalDuplicate;
-        public final boolean isOrphan;
-        public final boolean isSeeding;
-        public final boolean isTorrentActive;
-        public final String torrentName;
-        public final String torrentStatusString;
-        public final TorrentInfo matchingTorrent;
-        public final boolean isSafeToClean;
-        public final String statusSummary;
-
-        public StagingMediaItem(File stagingFile, File libraryFile, String category,
-                                StagingItemType type, long sizeBytes,
-                                boolean isHardlink, boolean isPhysicalDuplicate, boolean isOrphan,
-                                boolean isSeeding, boolean isTorrentActive, String torrentName,
-                                String torrentStatusString, boolean isSafeToClean, String statusSummary) {
-            this(stagingFile, libraryFile, category, type, sizeBytes, isHardlink, isPhysicalDuplicate, isOrphan,
-                 isSeeding, isTorrentActive, torrentName, torrentStatusString, null, isSafeToClean, statusSummary);
-        }
-
-        public StagingMediaItem(File stagingFile, File libraryFile, String category,
-                                StagingItemType type, long sizeBytes,
-                                boolean isHardlink, boolean isPhysicalDuplicate, boolean isOrphan,
-                                boolean isSeeding, boolean isTorrentActive, String torrentName,
-                                String torrentStatusString, TorrentInfo matchingTorrent,
-                                boolean isSafeToClean, String statusSummary) {
-            this.stagingFile = stagingFile;
-            this.libraryFile = libraryFile;
-            this.category = category;
-            this.type = type;
-            this.sizeBytes = sizeBytes;
-            this.isHardlink = isHardlink;
-            this.isPhysicalDuplicate = isPhysicalDuplicate;
-            this.isOrphan = isOrphan;
-            this.isSeeding = isSeeding;
-            this.isTorrentActive = isTorrentActive;
-            this.torrentName = torrentName;
-            this.torrentStatusString = torrentStatusString;
-            this.matchingTorrent = matchingTorrent;
-            this.isSafeToClean = isSafeToClean;
-            this.statusSummary = statusSummary;
-        }
-    }
-
-    public static class StagingAnalysisReport {
-        public final List<StagingMediaItem> items;
-        public final long totalStagingLogicalBytes;
-        public final long totalStagingPhysicalBytes;
-        public final long totalPotentialSavingsBytes;
-        public final int hardlinkCount;
-        public final int duplicateCount;
-        public final int orphanCount;
-        public final int activeSeedingCount;
-        public final int safeToCleanCount;
-        public final long safeToCleanBytes;
-        public final boolean hardlinkSupported;
-        public final String hardlinkSupportReason;
-        public final String retentionPolicy;
-        public final long timestamp;
-
-        public StagingAnalysisReport(List<StagingMediaItem> items, long totalStagingLogicalBytes,
-                                     long totalStagingPhysicalBytes, long totalPotentialSavingsBytes,
-                                     int hardlinkCount, int duplicateCount, int orphanCount,
-                                     int activeSeedingCount, int safeToCleanCount, long safeToCleanBytes,
-                                     boolean hardlinkSupported, String hardlinkSupportReason,
-                                     String retentionPolicy) {
-            this.items = items;
-            this.totalStagingLogicalBytes = totalStagingLogicalBytes;
-            this.totalStagingPhysicalBytes = totalStagingPhysicalBytes;
-            this.totalPotentialSavingsBytes = totalPotentialSavingsBytes;
-            this.hardlinkCount = hardlinkCount;
-            this.duplicateCount = duplicateCount;
-            this.orphanCount = orphanCount;
-            this.activeSeedingCount = activeSeedingCount;
-            this.safeToCleanCount = safeToCleanCount;
-            this.safeToCleanBytes = safeToCleanBytes;
-            this.hardlinkSupported = hardlinkSupported;
-            this.hardlinkSupportReason = hardlinkSupportReason;
-            this.retentionPolicy = retentionPolicy;
-            this.timestamp = System.currentTimeMillis();
-        }
-    }
-
-    public StagingAnalysisReport scanStagingAndDuplicates() {
-        boolean hlSupported = isHardlinkSupported();
-        String hlReason = getHardlinkSupportReason();
-        String retentionPolicy = getRetentionPolicy();
-
-        List<TorrentInfo> torrents = queryTransmissionTorrents();
-
-        // Index library files: Movies and TV
-        File moviesDir = getMoviesDir();
-        File tvDir = getTvDir();
-
-        List<File> allMovieFiles = new ArrayList<>();
-        collectFilesRecursive(moviesDir, allMovieFiles);
-        Map<String, File> movieFilesByName = new LinkedHashMap<>();
-        Map<Long, List<File>> movieFilesBySize = new LinkedHashMap<>();
-        for (File f : allMovieFiles) {
-            movieFilesByName.put(f.getName().toLowerCase(Locale.US), f);
-            long sz = f.length();
-            if (!movieFilesBySize.containsKey(sz)) movieFilesBySize.put(sz, new ArrayList<>());
-            movieFilesBySize.get(sz).add(f);
-        }
-
-        List<File> allTvFiles = new ArrayList<>();
-        collectFilesRecursive(tvDir, allTvFiles);
-        Map<String, File> tvFilesByName = new LinkedHashMap<>();
-        Map<Long, List<File>> tvFilesBySize = new LinkedHashMap<>();
-        for (File f : allTvFiles) {
-            tvFilesByName.put(f.getName().toLowerCase(Locale.US), f);
-            long sz = f.length();
-            if (!tvFilesBySize.containsKey(sz)) tvFilesBySize.put(sz, new ArrayList<>());
-            tvFilesBySize.get(sz).add(f);
-        }
-
-        List<StagingMediaItem> items = new ArrayList<>();
-        long totalLogical = 0;
-        long totalPhysical = 0;
-        long potentialSavings = 0;
-        int hlCount = 0;
-        int dupCount = 0;
-        int orphanCount = 0;
-        int activeSeedingCount = 0;
-        int safeCleanCount = 0;
-        long safeCleanBytes = 0;
-
-        // 1. Scan Downloads/radarr
-        File radarrStaging = getRadarrDownloadsDir();
-        List<File> radarrFiles = new ArrayList<>();
-        collectFilesRecursive(radarrStaging, radarrFiles);
-
-        // 2. Scan Downloads/sonarr
-        File sonarrStaging = getSonarrDownloadsDir();
-        List<File> sonarrFiles = new ArrayList<>();
-        collectFilesRecursive(sonarrStaging, sonarrFiles);
-
-        List<File> combinedStaging = new ArrayList<>();
-        for (File f : radarrFiles) {
-            if (f.isFile() && !f.getName().startsWith(".")) combinedStaging.add(f);
-        }
-        for (File f : sonarrFiles) {
-            if (f.isFile() && !f.getName().startsWith(".")) combinedStaging.add(f);
-        }
-
-        for (File stagingFile : combinedStaging) {
-            long fileSize = stagingFile.length();
-            totalLogical += fileSize;
-
-            boolean isRadarr = stagingFile.getAbsolutePath().startsWith(radarrStaging.getAbsolutePath());
-            String category = isRadarr ? "radarr" : "sonarr";
-            Map<String, File> libByName = isRadarr ? movieFilesByName : tvFilesByName;
-
-            // Find library match strictly by name (do not match unrelated files solely by size!)
-            File libraryFile = libByName.get(stagingFile.getName().toLowerCase(Locale.US));
-
-            // Check hardlink
-            boolean isHardlink = (libraryFile != null) && areFilesHardlinked(stagingFile, libraryFile);
-            boolean isPhysicalDuplicate = (libraryFile != null) && !isHardlink && (libraryFile.length() == fileSize)
-                    && (fileSize > 0) && verifyFileContentMatch(stagingFile, libraryFile);
-
-            // Match with Transmission torrents
-            TorrentInfo matchingTorrent = null;
-            for (TorrentInfo t : torrents) {
-                for (String tf : t.fileNames) {
-                    if (stagingFile.getName().equalsIgnoreCase(new File(tf).getName()) ||
-                            stagingFile.getAbsolutePath().contains(tf)) {
-                        matchingTorrent = t;
-                        break;
-                    }
-                }
-                if (matchingTorrent != null) break;
-            }
-
-            boolean isSeeding = matchingTorrent != null && matchingTorrent.isSeeding();
-            boolean isTorrentActive = matchingTorrent != null && matchingTorrent.isActive();
-            String torrentName = matchingTorrent != null ? matchingTorrent.name : null;
-            String torrentStatusStr = matchingTorrent != null ? matchingTorrent.getStatusString() : "Not in torrent client";
-
-            if (isSeeding) activeSeedingCount++;
-
-            StagingItemType type;
-            boolean isOrphan = false;
-
-            if (isHardlink) {
-                type = StagingItemType.HARDLINK;
-                hlCount++;
-                // Inodes shared, physical storage is 0 extra
-            } else if (isPhysicalDuplicate) {
-                type = StagingItemType.PHYSICAL_DUPLICATE;
-                dupCount++;
-                totalPhysical += fileSize;
-                potentialSavings += fileSize;
-            } else if (isTorrentActive) {
-                type = StagingItemType.ACTIVE_DOWNLOAD;
-                totalPhysical += fileSize;
-            } else {
-                type = StagingItemType.ORPHAN;
-                isOrphan = true;
-                orphanCount++;
-                totalPhysical += fileSize;
-                potentialSavings += fileSize;
-            }
-
-            // Evaluate Safe to Clean based on Seeding Protection and Retention Policy
-            boolean isSafeToClean = false;
-            long fileAgeMillis = System.currentTimeMillis() - stagingFile.lastModified();
-
-            if (isPhysicalDuplicate) {
-                switch (retentionPolicy) {
-                    case RETENTION_MANUAL:
-                        isSafeToClean = false;
-                        break;
-                    case RETENTION_24_HOURS:
-                        isSafeToClean = (!isSeeding && !isTorrentActive) || fileAgeMillis >= 24 * 3600 * 1000L;
-                        break;
-                    case RETENTION_3_DAYS:
-                        isSafeToClean = (!isSeeding && !isTorrentActive) || fileAgeMillis >= 3 * 24 * 3600 * 1000L;
-                        break;
-                    case RETENTION_7_DAYS:
-                        isSafeToClean = (!isSeeding && !isTorrentActive) || fileAgeMillis >= 7 * 24 * 3600 * 1000L;
-                        break;
-                    case RETENTION_UNTIL_TORRENT_REMOVED:
-                        isSafeToClean = !isSeeding && !isTorrentActive;
-                        break;
-                    case RETENTION_IMMEDIATE_ON_IMPORT:
-                    default:
-                        // Immediate Zero Duplicates: library copy is 100% verified to exist and match in size
-                        isSafeToClean = true;
-                        break;
-                }
-            } else if (isHardlink) {
-                // Hardlink consumes no duplicate space; only safe to clean if torrent is inactive
-                isSafeToClean = !isSeeding && !isTorrentActive;
-            } else if (isOrphan) {
-                // Orphan has no library match and no active torrent
-                isSafeToClean = !isTorrentActive;
-            }
-
-            if (isSafeToClean) {
-                safeCleanCount++;
-                safeCleanBytes += fileSize;
-            }
-
-            String summary;
-            if (isHardlink) {
-                summary = "[OK] Hardlink (0 MB extra physical space)";
-            } else if (isPhysicalDuplicate) {
-                summary = "[WARN] Physical duplicate (" + (isSafeToClean ? "Safe to clean" : "Protected / retained") + ")";
-            } else if (isOrphan) {
-                summary = "[INFO] Orphan download (No matching library file)";
-            } else {
-                summary = "[ACTIVE] Active download in progress";
-            }
-
-            items.add(new StagingMediaItem(
-                    stagingFile, libraryFile, category, type, fileSize,
-                    isHardlink, isPhysicalDuplicate, isOrphan,
-                    isSeeding, isTorrentActive, torrentName, torrentStatusStr,
-                    matchingTorrent, isSafeToClean, summary
-            ));
-        }
-
-        return new StagingAnalysisReport(
-                items, totalLogical, totalPhysical, potentialSavings,
-                hlCount, dupCount, orphanCount, activeSeedingCount,
-                safeCleanCount, safeCleanBytes, hlSupported, hlReason,
-                retentionPolicy
-        );
-    }
 
     public boolean isFileInStagingDirectory(File file) {
         return isPathInStagingRoots(file, getMediaRoot());
@@ -2014,97 +1189,6 @@ public final class MediaStorageManager {
         }
     }
 
-    public synchronized boolean cleanupStagingFile(StagingMediaItem item, boolean force) {
-        if (item == null || item.stagingFile == null || !item.stagingFile.exists()) return false;
-
-        // Invariant 1: Restrict cleanup to approved Fishbowl-managed staging directories
-        if (!isFileInStagingDirectory(item.stagingFile)) {
-            Log.e(TAG, "Refusing cleanup: file " + item.stagingFile.getAbsolutePath() + " is outside approved staging roots!");
-            return false;
-        }
-
-        // Invariant 2: If physical duplicate, ensure library file is verified!
-        if (item.isPhysicalDuplicate) {
-            if (item.libraryFile == null || !item.libraryFile.exists() || !item.libraryFile.isFile()) {
-                Log.e(TAG, "Refusing to delete staging duplicate: library destination does not exist!");
-                return false;
-            }
-            if (item.libraryFile.length() <= 0 || item.libraryFile.length() != item.stagingFile.length()) {
-                Log.e(TAG, "Refusing to delete staging duplicate: destination size mismatch or 0-byte!");
-                return false;
-            }
-            try {
-                if (item.stagingFile.getCanonicalFile().equals(item.libraryFile.getCanonicalFile())) {
-                    Log.e(TAG, "Refusing to delete staging duplicate: staging and library resolve to identical canonical file!");
-                    return false;
-                }
-            } catch (IOException e) {
-                Log.e(TAG, "Refusing to delete staging duplicate: failed to verify canonical paths!");
-                return false;
-            }
-            if (!verifyFileContentMatch(item.stagingFile, item.libraryFile)) {
-                Log.e(TAG, "Refusing to delete staging duplicate: checksum / content verification failed!");
-                return false;
-            }
-        }
-
-        // If a matching torrent is in Transmission, stop and remove it
-        if (item.matchingTorrent != null) {
-            removeTransmissionTorrent(item.matchingTorrent.id, false);
-        } else if (item.isSeeding && !force) {
-            Log.w(TAG, "Refusing to delete staging file: active Transmission seeding torrent requires it!");
-            return false;
-        }
-
-        // Preserve companion subtitles before deleting staging folder
-        preserveCompanionSubtitles(item.stagingFile, item.libraryFile);
-
-        boolean deleted = item.stagingFile.delete();
-        if (deleted) {
-            Log.i(TAG, "Successfully removed staging file: " + item.stagingFile.getAbsolutePath());
-            cleanEmptyStagingParents(item.stagingFile.getParentFile(), item.category);
-        }
-        return deleted;
-    }
-
-    public synchronized boolean repairDuplicateWithHardlink(StagingMediaItem item) {
-        if (item == null || !item.isPhysicalDuplicate || item.libraryFile == null) return false;
-        if (!item.stagingFile.exists() || !item.libraryFile.exists()) return false;
-        if (item.stagingFile.length() <= 0 || item.stagingFile.length() != item.libraryFile.length()) return false;
-
-        if (!isHardlinkSupported()) {
-            Log.w(TAG, "Cannot repair duplicate with hardlink: hardlink unsupported on filesystem (" + getHardlinkSupportReason() + ")");
-            return false;
-        }
-
-        File staging = item.stagingFile;
-        File library = item.libraryFile;
-        File backup = new File(staging.getParentFile(), staging.getName() + ".hardlink_tmp_" + System.currentTimeMillis());
-
-        if (!staging.renameTo(backup)) {
-            Log.e(TAG, "repairDuplicateWithHardlink: failed to create temporary backup for staging file");
-            return false;
-        }
-
-        try {
-            Os.link(library.getAbsolutePath(), staging.getAbsolutePath());
-            if (areFilesHardlinked(staging, library)) {
-                backup.delete();
-                return true;
-            } else {
-                staging.delete();
-                backup.renameTo(staging);
-                return false;
-            }
-        } catch (Throwable t) {
-            if (!staging.exists() && backup.exists()) {
-                backup.renameTo(staging);
-            }
-            Log.e(TAG, "repairDuplicateWithHardlink failed, staging restored: " + t.getMessage(), t);
-            return false;
-        }
-    }
-
     private static final Set<String> MEDIA_EXTENSIONS = new HashSet<>(Arrays.asList(
             ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".webm", ".flv", ".m4v",
             ".ts", ".m2ts", ".vob", ".iso", ".mp3", ".flac", ".m4a", ".aac",
@@ -2140,259 +1224,8 @@ public final class MediaStorageManager {
         return false;
     }
 
-    public boolean deleteDirectoryContents(File dir) {
-        if (dir == null || !dir.exists() || !dir.isDirectory()) return false;
-        if (!isFileInStagingDirectory(dir)) {
-            Log.e(TAG, "Refusing directory contents deletion: " + dir.getAbsolutePath() + " is outside staging roots!");
-            return false;
-        }
-        File[] files = dir.listFiles();
-        if (files == null) return true;
-        boolean allDeleted = true;
-        for (File f : files) {
-            if (f.isDirectory()) {
-                deleteDirectoryContents(f);
-                if (!f.delete()) allDeleted = false;
-            } else {
-                if (!f.delete()) allDeleted = false;
-            }
-        }
-        return allDeleted;
-    }
-
-    private final java.util.concurrent.atomic.AtomicBoolean isCleanupActive = new java.util.concurrent.atomic.AtomicBoolean(false);
-
-    public int cleanupAllSafeDuplicates(boolean force) {
-        if (!isCleanupActive.compareAndSet(false, true)) {
-            Log.w(TAG, "cleanupAllSafeDuplicates already in progress. Skipping duplicate run.");
-            return 0;
-        }
-        try {
-            StagingAnalysisReport report = scanStagingAndDuplicates();
-            int cleaned = 0;
-            for (StagingMediaItem item : report.items) {
-                if (item.isSafeToClean || (force && item.isPhysicalDuplicate && !item.isSeeding)) {
-                    if (cleanupStagingFile(item, force)) {
-                        cleaned++;
-                    }
-                }
-            }
-            cleanupStagingJunkAndEmptyDirs(getRadarrDownloadsDir());
-            cleanupStagingJunkAndEmptyDirs(getSonarrDownloadsDir());
-            cleanupStagingJunkAndEmptyDirs(getTorrents());
-            cleanEmptyDirsRecursive(getDownloadsDir());
-            return cleaned;
-        } finally {
-            isCleanupActive.set(false);
-        }
-    }
-
-    public int autoPurgeVerifiedDuplicates() {
-        if (!isCleanupActive.compareAndSet(false, true)) {
-            Log.w(TAG, "autoPurgeVerifiedDuplicates already in progress. Skipping duplicate run.");
-            return 0;
-        }
-        try {
-            StagingAnalysisReport report = scanStagingAndDuplicates();
-            int cleaned = 0;
-            for (StagingMediaItem item : report.items) {
-                if (item.isPhysicalDuplicate && item.libraryFile != null && item.libraryFile.exists() && item.libraryFile.length() == item.sizeBytes) {
-                    if (cleanupStagingFile(item, true)) {
-                        cleaned++;
-                        Log.i(TAG, "[AutoPurge] Cleaned physical duplicate: " + item.stagingFile.getName() + " (" + formatBytes(item.sizeBytes) + ")");
-                    }
-                }
-            }
-            cleanupStagingJunkAndEmptyDirs(getRadarrDownloadsDir());
-            cleanupStagingJunkAndEmptyDirs(getSonarrDownloadsDir());
-            cleanupStagingJunkAndEmptyDirs(getTorrents());
-            cleanEmptyDirsRecursive(getDownloadsDir());
-            return cleaned;
-        } finally {
-            isCleanupActive.set(false);
-        }
-    }
-
-    public void cleanupStagingJunkAndEmptyDirs(File stagingRoot) {
-        if (stagingRoot == null || !stagingRoot.exists() || !stagingRoot.isDirectory()) return;
-        File[] children = stagingRoot.listFiles();
-        if (children == null) return;
-
-        List<TorrentInfo> torrents = queryTransmissionTorrents();
-        Set<String> activeTorrentPaths = new HashSet<>();
-        for (TorrentInfo t : torrents) {
-            if (t.isActive()) {
-                if (t.downloadDir != null) activeTorrentPaths.add(t.downloadDir.toLowerCase(Locale.US));
-                if (t.name != null) activeTorrentPaths.add(t.name.toLowerCase(Locale.US));
-            }
-        }
-
-        for (File child : children) {
-            if (child.isDirectory()) {
-                cleanupStagingFolderIfNoMedia(child, activeTorrentPaths);
-            }
-        }
-    }
-
-    private void cleanupStagingFolderIfNoMedia(File dir, Set<String> activeTorrentPaths) {
-        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
-
-        File radarrRoot = getRadarrDownloadsDir();
-        File sonarrRoot = getSonarrDownloadsDir();
-        File downloadsRoot = getDownloadsDir();
-        File torrentsRoot = getTorrents();
-        File mediaRoot = getMediaRoot();
-        String path = dir.getAbsolutePath();
-        if (path.equals(radarrRoot.getAbsolutePath()) ||
-                path.equals(sonarrRoot.getAbsolutePath()) ||
-                path.equals(downloadsRoot.getAbsolutePath()) ||
-                path.equals(torrentsRoot.getAbsolutePath()) ||
-                path.equals(mediaRoot.getAbsolutePath())) {
-            return;
-        }
-
-        File[] files = dir.listFiles();
-        if (files != null) {
-            for (File f : files) {
-                if (f.isDirectory()) {
-                    cleanupStagingFolderIfNoMedia(f, activeTorrentPaths);
-                }
-            }
-        }
-
-        String dirNameLower = dir.getName().toLowerCase(Locale.US);
-        String dirPathLower = dir.getAbsolutePath().toLowerCase(Locale.US);
-        for (String active : activeTorrentPaths) {
-            if (dirPathLower.contains(active) || active.contains(dirNameLower)) {
-                Log.d(TAG, "Skipping staging folder cleanup, active torrent in progress: " + dir.getName());
-                return;
-            }
-        }
-
-        if (!containsMediaFiles(dir)) {
-            preserveSubtitlesFromOrphanFolder(dir);
-            deleteDirectoryContents(dir);
-            boolean deleted = dir.delete();
-            Log.i(TAG, "Cleaned leftover staging junk folder: " + dir.getAbsolutePath() + " (success=" + deleted + ")");
-        }
-    }
-
-    private void preserveCompanionSubtitles(File stagingFile, File libraryFile) {
-        if (stagingFile == null || libraryFile == null) return;
-        File stagingParent = stagingFile.getParentFile();
-        File libraryParent = libraryFile.getParentFile();
-        if (stagingParent == null || libraryParent == null || !stagingParent.exists() || !libraryParent.exists()) return;
-        File radarrRoot = getRadarrDownloadsDir();
-        File sonarrRoot = getSonarrDownloadsDir();
-        if (stagingParent.equals(radarrRoot) || stagingParent.equals(sonarrRoot)) return;
-
-        File[] files = stagingParent.listFiles();
-        if (files == null) return;
-        for (File f : files) {
-            String nameLower = f.getName().toLowerCase(Locale.US);
-            if (nameLower.endsWith(".srt") || nameLower.endsWith(".sub") || nameLower.endsWith(".vtt")) {
-                File targetSub = new File(libraryParent, f.getName());
-                if (!targetSub.exists()) {
-                    copyFileWithChannel(f, targetSub);
-                    Log.i(TAG, "Preserved companion subtitle to library: " + targetSub.getAbsolutePath());
-                }
-            }
-        }
-    }
-
-    private void preserveSubtitlesFromOrphanFolder(File stagingDir) {
-        if (stagingDir == null || !stagingDir.exists() || !stagingDir.isDirectory()) return;
-        List<File> allFiles = new ArrayList<>();
-        collectFilesRecursive(stagingDir, allFiles);
-        List<File> subFiles = new ArrayList<>();
-        for (File f : allFiles) {
-            String name = f.getName().toLowerCase(Locale.US);
-            if (name.endsWith(".srt") || name.endsWith(".sub") || name.endsWith(".vtt")) {
-                subFiles.add(f);
-            }
-        }
-        if (subFiles.isEmpty()) return;
-
-        File matchedLibDir = findMatchingLibraryDir(stagingDir.getName());
-        if (matchedLibDir != null && matchedLibDir.exists() && matchedLibDir.isDirectory()) {
-            for (File sub : subFiles) {
-                File target = new File(matchedLibDir, sub.getName());
-                if (!target.exists()) {
-                    copyFileWithChannel(sub, target);
-                    Log.i(TAG, "Preserved companion subtitle to library: " + target.getAbsolutePath());
-                }
-            }
-        }
-    }
-
-    private File findMatchingLibraryDir(String stagingName) {
-        if (stagingName == null || stagingName.trim().isEmpty()) return null;
-        String cleanName = stagingName.replaceAll("[\\[\\]\\(\\)\\._\\-]", " ").toLowerCase(Locale.US).trim();
-
-        // Check Movies
-        File moviesDir = getMoviesDir();
-        File[] movieDirs = moviesDir.listFiles();
-        if (movieDirs != null) {
-            for (File md : movieDirs) {
-                if (md.isDirectory()) {
-                    if (md.getName().equalsIgnoreCase(stagingName)) return md;
-                    String cleanMd = md.getName().replaceAll("[\\[\\]\\(\\)\\._\\-]", " ").toLowerCase(Locale.US).trim();
-                    if (cleanName.contains(cleanMd) || cleanMd.contains(cleanName)) return md;
-                }
-            }
-        }
-
-        // Check TV
-        File tvDir = getTvDir();
-        File[] tvDirs = tvDir.listFiles();
-        if (tvDirs != null) {
-            for (File td : tvDirs) {
-                if (td.isDirectory()) {
-                    if (td.getName().equalsIgnoreCase(stagingName)) return td;
-                    String cleanTd = td.getName().replaceAll("[\\[\\]\\(\\)\\._\\-]", " ").toLowerCase(Locale.US).trim();
-                    if (cleanName.contains(cleanTd) || cleanTd.contains(cleanName)) return td;
-                }
-            }
-        }
-        return null;
-    }
-
-    private void cleanEmptyStagingParents(File dir, String category) {
-        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
-        File radarrRoot = getRadarrDownloadsDir();
-        File sonarrRoot = getSonarrDownloadsDir();
-        File downloadsRoot = getDownloadsDir();
-        File mediaRoot = getMediaRoot();
-
-        // Do not delete radarr or sonarr root itself
-        String path = dir.getAbsolutePath();
-        if (path.equals(radarrRoot.getAbsolutePath()) ||
-                path.equals(sonarrRoot.getAbsolutePath()) ||
-                path.equals(downloadsRoot.getAbsolutePath()) ||
-                path.equals(mediaRoot.getAbsolutePath())) {
-            return;
-        }
-
-        // If no media files remain in this staging subdirectory, clean all junk and remove it!
-        if (!containsMediaFiles(dir)) {
-            preserveSubtitlesFromOrphanFolder(dir);
-            deleteDirectoryContents(dir);
-            boolean deleted = dir.delete();
-            Log.i(TAG, "Cleaned staging parent with leftover companion files: " + path + " (success=" + deleted + ")");
-            cleanEmptyStagingParents(dir.getParentFile(), category);
-            return;
-        }
-
-        File[] list = dir.listFiles();
-        if (list != null && list.length == 0) {
-            File parent = dir.getParentFile();
-            dir.delete();
-            cleanEmptyStagingParents(parent, category);
-        }
-    }
-
     // =========================================================================
-    // STORAGE BREAKDOWN & USAGE CALCULATION (Spec Sections 18, 19)
+    // STORAGE BREAKDOWN & USAGE CALCULATION
     // =========================================================================
 
     public static class StorageSizeBreakdown {
@@ -2539,45 +1372,27 @@ public final class MediaStorageManager {
     }
 
     /**
-     * Executes comprehensive storage diagnostics:
-     * - Media Root exists, readable, writable
-     * - All canonical subdirectories
-     * - Hardlink support probe on filesystem
-     * - Service access validation
-     * - Storage breakdown (Logical vs Physical)
+     * Executes non-mutating Jellyfin storage diagnostics without creating startup probe files.
      */
     public StorageDiagnosticResult runDiagnostics() {
         File root = getMediaRoot();
         boolean rExists = root.exists() && root.isDirectory();
         boolean rReadable = rExists && root.canRead();
-        boolean rWritable = testProbeWritable(root);
+        boolean rWritable = rExists && root.canWrite();
 
         Map<String, Boolean> dirStatus = new LinkedHashMap<>();
         for (String sub : REQUIRED_SUBDIRECTORIES) {
             File d = new File(root, sub);
-            boolean ok = d.exists() && d.isDirectory() && testProbeWritable(d);
+            boolean ok = d.exists() && d.isDirectory() && d.canRead() && d.canWrite();
             dirStatus.put(sub, ok);
         }
 
-        // Test service access paths
-        File torrentsDir = new File(root, SUB_DOWNLOADS_TORRENTS);
-        File radarrDlDir = new File(root, SUB_DOWNLOADS_RADARR);
-        File sonarrDlDir = new File(root, SUB_DOWNLOADS_SONARR);
         File moviesDir = new File(root, SUB_MOVIES);
         File tvDir = new File(root, SUB_TV);
         File musicDir = new File(root, SUB_MUSIC);
-
-        boolean transOk = torrentsDir.exists() && torrentsDir.canRead() && testProbeWritable(torrentsDir);
-        boolean radarrOk = moviesDir.exists() && radarrDlDir.exists() && testProbeWritable(moviesDir);
-        boolean sonarrOk = tvDir.exists() && sonarrDlDir.exists() && testProbeWritable(tvDir);
         boolean jfOk = moviesDir.exists() && tvDir.exists() && musicDir.exists() && moviesDir.canRead();
 
-        // Hardlink probe
-        HardlinkProbeResult hlProbe = probeHardlinkSupport();
-
-        // Storage size breakdown
         StorageSizeBreakdown breakdown = calculateStorageBreakdown();
-        long savings = Math.max(0, breakdown.totalLogicalBytes - breakdown.totalPhysicalBytes);
 
         StringBuilder sb = new StringBuilder();
         sb.append("MEDIA STORAGE\n\n");
@@ -2585,31 +1400,8 @@ public final class MediaStorageManager {
         sb.append("Status:\n");
         sb.append(rExists ? "  [OK] Exists\n" : "  [FAIL] Exists (Missing)\n");
         sb.append(rReadable ? "  [OK] Readable\n" : "  [FAIL] Readable (Permission denied)\n");
-        sb.append(rWritable ? "  [OK] Writable\n\n" : "  [FAIL] Writable (Write probe failed)\n\n");
-
-        sb.append("Filesystem & Hardlinks:\n");
-        sb.append("  ").append(hlProbe.sameFilesystem ? "[OK]" : "[FAIL]").append(" Same filesystem\n");
-        sb.append("  ").append(hlProbe.supported ? "[OK]" : "[FAIL]").append(" Hardlink support: ")
-                .append(hlProbe.reason).append("\n\n");
-
-        sb.append("Storage Usage:\n");
-        for (Map.Entry<String, Long> e : breakdown.directorySizes.entrySet()) {
-            sb.append("  ").append(String.format(Locale.US, "%-12s", e.getKey())).append(": ")
-                    .append(formatBytes(e.getValue())).append("\n");
-        }
-        sb.append("  --------------------\n");
-        sb.append("  Logical size   : ").append(formatBytes(breakdown.totalLogicalBytes)).append("\n");
-        sb.append("  Physical size  : ").append(formatBytes(breakdown.totalPhysicalBytes)).append("\n");
-        if (savings > 0) {
-            sb.append("  Hardlink savings: ").append(formatBytes(savings)).append("\n");
-        }
-        sb.append("\n");
-
-        sb.append("Service Access:\n");
-        sb.append(transOk ? "  [OK] Transmission access\n" : "  [FAIL] Transmission access\n");
-        sb.append(radarrOk ? "  [OK] Radarr access\n" : "  [FAIL] Radarr access\n");
-        sb.append(sonarrOk ? "  [OK] Sonarr access\n" : "  [FAIL] Sonarr access\n");
-        sb.append(jfOk ? "  [OK] Jellyfin access\n" : "  [FAIL] Jellyfin access\n");
+        sb.append(rWritable ? "  [OK] Writable\n\n" : "  [FAIL] Writable (Permission denied)\n\n");
+        sb.append("Jellyfin Access: ").append(jfOk ? "[OK]\n" : "[CHECK PERMISSIONS]\n");
 
         return new StorageDiagnosticResult(
                 root.getAbsolutePath(),
@@ -2617,34 +1409,19 @@ public final class MediaStorageManager {
                 rReadable,
                 rWritable,
                 dirStatus,
-                transOk,
-                radarrOk,
-                sonarrOk,
+                false,
+                false,
+                false,
                 jfOk,
                 sb.toString(),
-                hlProbe.supported,
-                hlProbe.reason,
-                hlProbe.sameFilesystem,
+                false,
+                "Disabled",
+                true,
                 breakdown.directorySizes,
                 breakdown.totalLogicalBytes,
                 breakdown.totalPhysicalBytes,
-                savings
+                0L
         );
-    }
-
-    private boolean testProbeWritable(File dir) {
-        if (dir == null || !dir.exists() || !dir.isDirectory()) return false;
-        File probe = new File(dir, ".fishbowl_probe_" + System.currentTimeMillis());
-        try {
-            boolean created = probe.createNewFile();
-            if (created) {
-                probe.delete();
-                return true;
-            }
-            return probe.exists() && probe.delete();
-        } catch (Throwable t) {
-            return false;
-        }
     }
 
     // =========================================================================
@@ -2689,18 +1466,25 @@ public final class MediaStorageManager {
     }
 
     /**
-     * Flushes and synchronizes all modified in-core memory buffers to physical underlying flash storage.
-     * Invokes POSIX sync() via android.system.Os to safeguard external USB drives and SD cards
-     * against filesystem corruption prior to unmounting or idle state.
+     * Flushes modified file descriptors and directories to flash storage via POSIX fsync()
+     * instead of invoking a shell sync process.
      */
     public static boolean flushAndSyncStorage() {
         try {
-            Process p = Runtime.getRuntime().exec("sync");
-            p.waitFor();
-            Log.i(TAG, "Storage flush and sync completed successfully.");
+            File filesDir = AppPaths.getFilesDir();
+            File defaultMedia = new File(DEFAULT_MEDIA_ROOT);
+            boolean ok = StorageHealthChecker.fsyncDirectories(
+                    filesDir,
+                    new File(AppPaths.getJellyfinDataDir(), "data"),
+                    AppPaths.getJellyfinConfigDir(),
+                    defaultMedia,
+                    new File(defaultMedia, SUB_BACKUPS),
+                    new File(defaultMedia, SUB_DATA)
+            );
+            Log.i(TAG, "Storage directory fsync completed (synced=" + ok + ")");
             return true;
         } catch (Throwable t) {
-            Log.w(TAG, "Failed to execute sync: " + t.getMessage());
+            Log.w(TAG, "Storage fsync notice: " + t.getMessage());
             return false;
         }
     }

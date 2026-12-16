@@ -70,12 +70,12 @@ object BugReportHelper {
                 versionName = pi.versionName?.takeIf { it.isNotBlank() } ?: "unknown"
                 versionCode = PackageInfoCompat.getLongVersionCode(pi)
             } catch (_: Throwable) {
-                versionName = com.termux.BuildConfig.VERSION_NAME
-                versionCode = com.termux.BuildConfig.VERSION_CODE.toLong()
+                versionName = com.fishbowl.app.BuildConfig.VERSION_NAME
+                versionCode = com.fishbowl.app.BuildConfig.VERSION_CODE.toLong()
             }
         } else {
-            versionName = com.termux.BuildConfig.VERSION_NAME
-            versionCode = com.termux.BuildConfig.VERSION_CODE.toLong()
+            versionName = com.fishbowl.app.BuildConfig.VERSION_NAME
+            versionCode = com.fishbowl.app.BuildConfig.VERSION_CODE.toLong()
         }
 
         return DeviceInfo(

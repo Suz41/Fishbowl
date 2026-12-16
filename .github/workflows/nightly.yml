@@ -37,19 +37,8 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
 
-      - name: Cache Termux Bootstrap Archives
-        uses: actions/cache@v6
-        with:
-          path: app/src/main/cpp/bootstrap-*.zip
-          key: termux-bootstraps-${{ hashFiles('app/build.gradle') }}
-          restore-keys: |
-            termux-bootstraps-
-
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
-
-      - name: Download Termux Bootstraps
-        run: ./gradlew downloadBootstraps
 
       - name: Compile Java & Native Components
         run: ./gradlew :app:compileDebugJavaWithJavac

@@ -8,60 +8,26 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Log;
+import android.view.View;
 import android.widget.RemoteViews;
 
-import com.fishbowl.app.JellyfinController;
-import com.fishbowl.app.NetworkUtils;
 import com.fishbowl.app.FishbowlActivity;
+import com.fishbowl.app.JellyfinController;
 import com.fishbowl.app.JellyfinServerService;
 import com.fishbowl.app.JellyfinWebActivity;
-import com.fishbowl.app.model.ManagedService;
-import com.fishbowl.app.services.MediaServiceManager;
-import com.termux.R;
+import com.fishbowl.app.NetworkUtils;
+import com.fishbowl.app.R;
 
-import java.net.Inet4Address;
-import java.net.InetAddress;
-import java.net.NetworkInterface;
-import java.util.ArrayList;
-import java.util.Enumeration;
-import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
- * Android Home Screen Widget Provider for Fishbowl.
- * Provides glanceable server status, live endpoint details, active companion services,
- * real-time runtime/uptime counters, and quick controls (START, RESTART, STOP, WEB UI).
+ * Android Home Screen Widget Provider for Fishbowl Jellyfin Server.
+ * Displays live server status, uptime, LAN URL, and quick controls (START, RESTART, STOP, WEB UI).
  */
 public class FishbowlWidgetProvider extends AppWidgetProvider {
 
     private static final String TAG = "FishbowlWidgetProvider";
-
-    private static class DownloadSnapshot {
-        final boolean isDownloading;
-        final int dlCount;
-        final long totalRate;
-        final String topName;
-        final double topPct;
-
-        DownloadSnapshot(boolean isDownloading, int dlCount, long totalRate, String topName, double topPct) {
-            this.isDownloading = isDownloading;
-            this.dlCount = dlCount;
-            this.totalRate = totalRate;
-            this.topName = topName;
-            this.topPct = topPct;
-        }
-    }
-
-    private static volatile DownloadSnapshot sLastDownloadSnapshot = null;
-    private static final Handler sWidgetHandler = new Handler(Looper.getMainLooper());
-    private static Runnable sDownloadRefreshRunnable = null;
-    private static final ExecutorService sAsyncExecutor = Executors.newSingleThreadExecutor();
-    private static volatile boolean sIsPollingDownloads = false;
 
     public static final String ACTION_START_JELLYFIN = "com.fishbowl.app.widget.ACTION_START_JELLYFIN";
     public static final String ACTION_START_ALL      = "com.fishbowl.app.widget.ACTION_START_ALL";
@@ -82,54 +48,19 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_fishbowl_status);
 
         JellyfinController controller = JellyfinController.getInstance();
-        MediaServiceManager serviceManager = MediaServiceManager.getInstance(context);
-
         JellyfinController.State jfState = (controller != null) ? controller.getState() : JellyfinController.State.STOPPED;
-
-        // Build list of active services and detailed companion runtime info
-        List<String> runningServices = new ArrayList<>();
-        List<String> serviceRuntimeDetails = new ArrayList<>();
 
         long serverUptimeSec = 0;
         if (controller != null && jfState == JellyfinController.State.RUNNING) {
             serverUptimeSec = controller.getServerHealth().uptimeSeconds;
-            runningServices.add("Jellyfin");
-            String jfUp = (serverUptimeSec > 0) ? formatShortTime(serverUptimeSec) : "up";
-            serviceRuntimeDetails.add("● Jellyfin:8096 (" + jfUp + ")");
         }
 
-        int totalInstalled = 1; // Jellyfin is core installed
-        if (serviceManager != null) {
-            for (ManagedService ms : serviceManager.getAllServices()) {
-                if (!ms.getManifest().isCore()) {
-                    if (ms.isInstalled()) {
-                        totalInstalled++;
-                    }
-                    if (ms.isRunning()) {
-                        runningServices.add(ms.getDisplayName());
-                        long compSec = ms.getUptimeSeconds();
-                        if (compSec <= 0 && serverUptimeSec > 0) {
-                            compSec = serverUptimeSec;
-                        } else if (compSec > serverUptimeSec) {
-                            serverUptimeSec = compSec;
-                        }
-                        String compUp = (compSec > 0) ? formatShortTime(compSec) : "up";
-                        serviceRuntimeDetails.add("● " + ms.getDisplayName() + ":" + ms.getManifest().getDefaultPort() + " (" + compUp + ")");
-                    }
-                }
-            }
-        }
-
-        boolean anyRunning = !runningServices.isEmpty();
+        boolean isRunning = (jfState == JellyfinController.State.RUNNING);
         boolean isStarting = (jfState == JellyfinController.State.STARTING || jfState == JellyfinController.State.INITIALIZING);
         boolean isStopping = (jfState == JellyfinController.State.STOPPING);
-        boolean isCrashed = (jfState == JellyfinController.State.CRASHED
-                || jfState == JellyfinController.State.CRASH_LOOP
-                || jfState == JellyfinController.State.FAILED);
         String lanEndpoint = getLanAddress();
 
-        // 1. Header: Uptime & Status Beacon
-        if (anyRunning) {
+        if (isRunning) {
             views.setImageViewResource(R.id.widget_dot, R.drawable.widget_status_dot_green);
             views.setTextViewText(R.id.widget_status_text, "RUNNING");
             views.setTextColor(R.id.widget_status_text, Color.parseColor("#10B981"));
@@ -140,28 +71,17 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
             views.setTextViewText(R.id.widget_text_endpoint, "http://" + lanEndpoint);
             views.setTextColor(R.id.widget_text_endpoint, Color.parseColor("#38BDF8"));
 
-            String svcsHeader = runningServices.size() + " / " + totalInstalled + " Services Online";
-            views.setTextViewText(R.id.widget_text_services, svcsHeader);
+            views.setTextViewText(R.id.widget_text_services, "Jellyfin Media Server Online");
             views.setTextColor(R.id.widget_text_services, Color.parseColor("#E4E4E7"));
 
-            // 2-column or formatted companion breakdown with individual runtime
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < serviceRuntimeDetails.size(); i++) {
-                sb.append(serviceRuntimeDetails.get(i));
-                if (i % 2 == 1 && i < serviceRuntimeDetails.size() - 1) {
-                    sb.append("\n");
-                } else if (i < serviceRuntimeDetails.size() - 1) {
-                    sb.append("   ");
-                }
-            }
-            views.setTextViewText(R.id.widget_text_services_detail, sb.toString());
+            String upLabel = (serverUptimeSec > 0) ? formatShortTime(serverUptimeSec) : "up";
+            views.setTextViewText(R.id.widget_text_services_detail, "Port 8096 (" + upLabel + ")");
             views.setTextColor(R.id.widget_text_services_detail, Color.parseColor("#A1A1AA"));
 
-            // Action buttons states
-            views.setTextColor(R.id.widget_btn_start, Color.parseColor("#52525B"));   // dimmed
-            views.setTextColor(R.id.widget_btn_restart, Color.parseColor("#F59E0B")); // active amber
-            views.setTextColor(R.id.widget_btn_stop, Color.parseColor("#E11D48"));    // active crimson
-            views.setTextColor(R.id.widget_btn_web, Color.parseColor("#38BDF8"));     // active sky-blue
+            views.setTextColor(R.id.widget_btn_start, Color.parseColor("#52525B"));
+            views.setTextColor(R.id.widget_btn_restart, Color.parseColor("#F59E0B"));
+            views.setTextColor(R.id.widget_btn_stop, Color.parseColor("#E11D48"));
+            views.setTextColor(R.id.widget_btn_web, Color.parseColor("#38BDF8"));
         } else if (isStarting) {
             views.setImageViewResource(R.id.widget_dot, R.drawable.widget_status_dot_amber);
             views.setTextViewText(R.id.widget_status_text, "STARTING...");
@@ -170,13 +90,13 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
             views.setTextViewText(R.id.widget_uptime, "BOOTING");
             views.setTextColor(R.id.widget_uptime, Color.parseColor("#F59E0B"));
 
-            views.setTextViewText(R.id.widget_text_endpoint, "Initializing media stack...");
+            views.setTextViewText(R.id.widget_text_endpoint, "Starting Jellyfin server...");
             views.setTextColor(R.id.widget_text_endpoint, Color.parseColor("#A1A1AA"));
 
-            views.setTextViewText(R.id.widget_text_services, "Services starting up...");
+            views.setTextViewText(R.id.widget_text_services, "Jellyfin server starting up");
             views.setTextColor(R.id.widget_text_services, Color.parseColor("#71717A"));
 
-            views.setTextViewText(R.id.widget_text_services_detail, "Binding ports & launching daemons");
+            views.setTextViewText(R.id.widget_text_services_detail, "Binding port 8096 & loading runtime");
             views.setTextColor(R.id.widget_text_services_detail, Color.parseColor("#52525B"));
 
             views.setTextColor(R.id.widget_btn_start, Color.parseColor("#52525B"));
@@ -191,13 +111,13 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
             views.setTextViewText(R.id.widget_uptime, "--:--:--");
             views.setTextColor(R.id.widget_uptime, Color.parseColor("#52525B"));
 
-            views.setTextViewText(R.id.widget_text_endpoint, "Terminating services...");
+            views.setTextViewText(R.id.widget_text_endpoint, "Stopping Jellyfin server...");
             views.setTextColor(R.id.widget_text_endpoint, Color.parseColor("#71717A"));
 
-            views.setTextViewText(R.id.widget_text_services, "Flushing sessions & state");
+            views.setTextViewText(R.id.widget_text_services, "Flushing sessions & database");
             views.setTextColor(R.id.widget_text_services, Color.parseColor("#71717A"));
 
-            views.setTextViewText(R.id.widget_text_services_detail, "Releasing process locks and network sockets");
+            views.setTextViewText(R.id.widget_text_services_detail, "Releasing port 8096 and locks");
             views.setTextColor(R.id.widget_text_services_detail, Color.parseColor("#52525B"));
 
             views.setTextColor(R.id.widget_btn_start, Color.parseColor("#52525B"));
@@ -215,10 +135,10 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
             views.setTextViewText(R.id.widget_text_endpoint, "Server offline");
             views.setTextColor(R.id.widget_text_endpoint, Color.parseColor("#71717A"));
 
-            views.setTextViewText(R.id.widget_text_services, "All services offline (0/" + totalInstalled + " Active)");
+            views.setTextViewText(R.id.widget_text_services, "Jellyfin Server offline");
             views.setTextColor(R.id.widget_text_services, Color.parseColor("#52525B"));
 
-            views.setTextViewText(R.id.widget_text_services_detail, "Tap START to boot Jellyfin & companion daemons");
+            views.setTextViewText(R.id.widget_text_services_detail, "Tap START to launch Jellyfin server");
             views.setTextColor(R.id.widget_text_services_detail, Color.parseColor("#3F3F46"));
 
             views.setTextColor(R.id.widget_btn_start, Color.parseColor("#FFFFFF"));
@@ -227,68 +147,35 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
             views.setTextColor(R.id.widget_btn_web, Color.parseColor("#52525B"));
         }
 
-        // Live Download Status Beacon (Visible ONLY when active downloading)
-        DownloadSnapshot dlSnap = sLastDownloadSnapshot;
-        if (dlSnap != null && dlSnap.isDownloading) {
-            views.setViewVisibility(R.id.widget_download_container, android.view.View.VISIBLE);
-            String progressStr = Math.round(dlSnap.topPct * 100) + "%";
-            String label = dlSnap.dlCount + " DL (" + progressStr + ") " + (dlSnap.topName != null ? dlSnap.topName : "");
-            views.setTextViewText(R.id.widget_download_text, label);
-            views.setTextViewText(R.id.widget_download_speed, formatSpeed(dlSnap.totalRate));
-        } else {
-            views.setViewVisibility(R.id.widget_download_container, android.view.View.GONE);
-        }
-
-        // Manage background download polling if Transmission is running
-        if (serviceManager != null) {
-            ManagedService trSvc = serviceManager.getService("transmission");
-            if (trSvc != null && trSvc.isRunning()) {
-                startDownloadPollingIfRunning(context.getApplicationContext());
-            } else {
-                stopDownloadPolling();
-            }
-        }
-
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             flags |= PendingIntent.FLAG_IMMUTABLE;
         }
 
-        // Tap entire card -> open main Fishbowl dashboard
         Intent openAppIntent = new Intent(context, FishbowlActivity.class);
         openAppIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent piApp = PendingIntent.getActivity(context, 100, openAppIntent, flags);
         views.setOnClickPendingIntent(R.id.widget_root, piApp);
 
-        // Tap START -> starts Jellyfin service directly via ForegroundService PendingIntent
         Intent startIntent = new Intent(context, JellyfinServerService.class);
         startIntent.setAction(JellyfinServerService.ACTION_START_JELLYFIN);
-        PendingIntent piStart;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            piStart = PendingIntent.getForegroundService(context, 104, startIntent, flags);
-        } else {
-            piStart = PendingIntent.getService(context, 104, startIntent, flags);
-        }
+        PendingIntent piStart = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? PendingIntent.getForegroundService(context, 104, startIntent, flags)
+                : PendingIntent.getService(context, 104, startIntent, flags);
         views.setOnClickPendingIntent(R.id.widget_btn_start, piStart);
 
-        // Tap RESTART -> starts restart via ForegroundService PendingIntent
         Intent restartIntent = new Intent(context, JellyfinServerService.class);
         restartIntent.setAction(JellyfinServerService.ACTION_RESTART_ALL);
-        PendingIntent piRestart;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            piRestart = PendingIntent.getForegroundService(context, 105, restartIntent, flags);
-        } else {
-            piRestart = PendingIntent.getService(context, 105, restartIntent, flags);
-        }
+        PendingIntent piRestart = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? PendingIntent.getForegroundService(context, 105, restartIntent, flags)
+                : PendingIntent.getService(context, 105, restartIntent, flags);
         views.setOnClickPendingIntent(R.id.widget_btn_restart, piRestart);
 
-        // Tap STOP -> stops all services via Service PendingIntent
         Intent stopIntent = new Intent(context, JellyfinServerService.class);
         stopIntent.setAction(JellyfinServerService.ACTION_STOP_ALL);
         PendingIntent piStop = PendingIntent.getService(context, 106, stopIntent, flags);
         views.setOnClickPendingIntent(R.id.widget_btn_stop, piStop);
 
-        // Tap WEB UI -> open internal web activity
         Intent openWebIntent = new Intent(context, JellyfinWebActivity.class);
         openWebIntent.putExtra(JellyfinWebActivity.EXTRA_URL, "http://127.0.0.1:8096");
         openWebIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -306,11 +193,7 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
         String action = intent.getAction();
         Log.d(TAG, "onReceive action=" + action);
 
-        // Security: Widget control actions are executed strictly via explicit PendingIntents
-        // to JellyfinServerService (exported="false"). The broadcast receiver handles only
-        // layout refresh and launcher lifecycle events.
         if (ACTION_PIN_WIDGET.equals(action)) {
-            Log.i(TAG, "Requesting launcher to pin Fishbowl widget");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 try {
                     AppWidgetManager appWidgetManager = AppWidgetManager.getInstance(context);
@@ -340,7 +223,6 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
                     updateAppWidget(context, mgr, id);
                 }
             }
-            FishbowlServicesWidgetProvider.updateAllWidgets(context);
         } catch (Throwable t) {
             Log.w(TAG, "updateAllWidgets failed: " + t.getMessage());
         }
@@ -365,112 +247,8 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
         return String.format(Locale.ROOT, "%dm %02ds", m, s);
     }
 
-        private static String getLanAddress() {
+    private static String getLanAddress() {
         String ip = NetworkUtils.getRawLanIp();
         return (ip != null ? ip : "127.0.0.1") + ":8096";
-    }
-
-    public static String formatSpeed(long bytesPerSec) {
-        if (bytesPerSec <= 0) return "0 B/s";
-        if (bytesPerSec < 1024) return bytesPerSec + " B/s";
-        if (bytesPerSec < 1024 * 1024) return String.format(Locale.US, "%.1f KB/s", bytesPerSec / 1024.0);
-        return String.format(Locale.US, "%.2f MB/s", bytesPerSec / (1024.0 * 1024.0));
-    }
-
-    public static synchronized void startDownloadPollingIfRunning(Context appContext) {
-        if (sIsPollingDownloads) return;
-        sIsPollingDownloads = true;
-        scheduleNextDownloadPoll(appContext, 0);
-    }
-
-    public static synchronized void stopDownloadPolling() {
-        sIsPollingDownloads = false;
-        if (sDownloadRefreshRunnable != null) {
-            sWidgetHandler.removeCallbacks(sDownloadRefreshRunnable);
-            sDownloadRefreshRunnable = null;
-        }
-        if (sLastDownloadSnapshot != null && sLastDownloadSnapshot.isDownloading) {
-            sLastDownloadSnapshot = new DownloadSnapshot(false, 0, 0, null, 0);
-        }
-    }
-
-    public static void scheduleDownloadAutoRefresh(Context context) {
-        if (context != null) {
-            startDownloadPollingIfRunning(context.getApplicationContext());
-        }
-    }
-
-    private static void scheduleNextDownloadPoll(Context appContext, long delayMs) {
-        if (!sIsPollingDownloads) return;
-        if (sDownloadRefreshRunnable != null) {
-            sWidgetHandler.removeCallbacks(sDownloadRefreshRunnable);
-        }
-        sDownloadRefreshRunnable = () -> {
-            if (!sIsPollingDownloads) return;
-            sAsyncExecutor.execute(() -> {
-                try {
-                    MediaServiceManager sm = MediaServiceManager.getInstance(appContext);
-                    ManagedService tr = sm != null ? sm.getService("transmission") : null;
-                    if (tr == null || !tr.isRunning()) {
-                        stopDownloadPolling();
-                        sWidgetHandler.post(() -> updateStatusWidgetsOnly(appContext));
-                        return;
-                    }
-
-                    com.fishbowl.app.MediaStorageManager msm = com.fishbowl.app.MediaStorageManager.getInstance(appContext);
-                    List<com.fishbowl.app.MediaStorageManager.TorrentInfo> torrents = msm != null ? msm.queryTransmissionTorrents() : null;
-                    int dlCount = 0;
-                    long totalRate = 0;
-                    String topName = null;
-                    double topPct = 0;
-                    if (torrents != null) {
-                        for (com.fishbowl.app.MediaStorageManager.TorrentInfo t : torrents) {
-                            if (t.getLifecycleState() == com.fishbowl.app.MediaStorageManager.DownloadLifecycleState.DOWNLOADING
-                                    || t.rateDownload > 0
-                                    || (t.status == 4 && t.percentDone < 1.0)) {
-                                dlCount++;
-                                totalRate += t.rateDownload;
-                                if (topName == null) {
-                                    topName = t.name != null ? t.name : "Torrent #" + t.id;
-                                    topPct = t.percentDone;
-                                }
-                            }
-                        }
-                    }
-
-                    boolean wasDownloading = sLastDownloadSnapshot != null && sLastDownloadSnapshot.isDownloading;
-                    boolean isDownloading = dlCount > 0;
-                    sLastDownloadSnapshot = new DownloadSnapshot(isDownloading, dlCount, totalRate, topName, topPct);
-
-                    if (isDownloading || wasDownloading) {
-                        sWidgetHandler.post(() -> updateStatusWidgetsOnly(appContext));
-                    }
-
-                    // Poll every 1 second when downloading; poll every 4 seconds when transmission is idle
-                    long nextDelay = isDownloading ? 1000 : 4000;
-                    sWidgetHandler.post(() -> scheduleNextDownloadPoll(appContext, nextDelay));
-                } catch (Throwable t) {
-                    Log.d(TAG, "Download polling exception: " + t.getMessage());
-                    sWidgetHandler.post(() -> scheduleNextDownloadPoll(appContext, 5000));
-                }
-            });
-        };
-        sWidgetHandler.postDelayed(sDownloadRefreshRunnable, delayMs);
-    }
-
-    private static void updateStatusWidgetsOnly(Context context) {
-        if (context == null) return;
-        try {
-            AppWidgetManager mgr = AppWidgetManager.getInstance(context);
-            ComponentName cn = new ComponentName(context, FishbowlWidgetProvider.class);
-            int[] ids = mgr.getAppWidgetIds(cn);
-            if (ids != null && ids.length > 0) {
-                for (int id : ids) {
-                    updateAppWidget(context, mgr, id);
-                }
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "updateStatusWidgetsOnly failed: " + t.getMessage());
-        }
     }
 }

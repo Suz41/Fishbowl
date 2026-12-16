@@ -37,20 +37,8 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Cache Termux Bootstrap Archives
-        uses: actions/cache@v6
-        id: cache-bootstraps
-        with:
-          path: app/src/main/cpp/bootstrap-*.zip
-          key: termux-bootstraps-${{ hashFiles('app/build.gradle') }}
-          restore-keys: |
-            termux-bootstraps-
-
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
-
-      - name: Download Termux Bootstraps
-        run: ./gradlew downloadBootstraps
 
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug

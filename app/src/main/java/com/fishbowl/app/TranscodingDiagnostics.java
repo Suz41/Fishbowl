@@ -6,7 +6,7 @@ import android.media.MediaCodecList;
 import android.os.Build;
 import android.util.Log;
 
-import com.termux.shared.termux.TermuxConstants;
+import com.fishbowl.app.core.AppPaths;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -257,7 +257,7 @@ public final class TranscodingDiagnostics {
     }
 
     public static File getFFmpegExecutable() {
-        File prefix = TermuxConstants.TERMUX_PREFIX_DIR;
+        File prefix = AppPaths.getPrefixDir();
         File f1 = new File(prefix, "opt/jellyfin/bin/ffmpeg");
         if (f1.exists() && f1.canExecute()) return f1;
         File f2 = new File(prefix, "bin/ffmpeg");
@@ -292,11 +292,11 @@ public final class TranscodingDiagnostics {
             return result;
         }
 
-        File homeDir = TermuxConstants.TERMUX_HOME_DIR;
+        File homeDir = AppPaths.getHomeDir();
         File inputFile = new File(homeDir, "diag_test_in.mkv");
         File outputFile = new File(homeDir, "diag_test_out.mp4");
 
-        File prefixDir = TermuxConstants.TERMUX_PREFIX_DIR;
+        File prefixDir = AppPaths.getPrefixDir();
         String libDir = new File(prefixDir, "lib").getAbsolutePath();
         String ffmpegLibDir = new File(prefixDir, "opt/jellyfin/lib").getAbsolutePath();
 
@@ -432,11 +432,11 @@ public final class TranscodingDiagnostics {
             return result;
         }
 
-        File homeDir = TermuxConstants.TERMUX_HOME_DIR;
+        File homeDir = AppPaths.getHomeDir();
         File inputAudio = new File(homeDir, "diag_audio_in.ac3");
         File outputAudio = new File(homeDir, "diag_audio_out.m4a");
 
-        File prefixDir = TermuxConstants.TERMUX_PREFIX_DIR;
+        File prefixDir = AppPaths.getPrefixDir();
         String libDir = new File(prefixDir, "lib").getAbsolutePath();
         String ffmpegLibDir = new File(prefixDir, "opt/jellyfin/lib").getAbsolutePath();
 
@@ -526,7 +526,7 @@ public final class TranscodingDiagnostics {
 
     private static String runCommand(String binary, String arg, int maxLines) {
         try {
-            File prefixDir = TermuxConstants.TERMUX_PREFIX_DIR;
+            File prefixDir = AppPaths.getPrefixDir();
             String libDir = new File(prefixDir, "lib").getAbsolutePath();
             String ffmpegLibDir = new File(prefixDir, "opt/jellyfin/lib").getAbsolutePath();
 

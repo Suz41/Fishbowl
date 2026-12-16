@@ -12,9 +12,17 @@ import android.os.Looper;
 import android.util.Log;
 
 import androidx.core.content.FileProvider;
+import androidx.documentfile.provider.DocumentFile;
 
-import com.termux.shared.termux.TermuxConstants;
+import com.fishbowl.app.backup.BackupArchiveEntry;
+import com.fishbowl.app.backup.BackupPart;
+import com.fishbowl.app.backup.BackupPreferences;
+import com.fishbowl.app.backup.BackupRequest;
+import com.fishbowl.app.core.AppPaths;
+import com.fishbowl.app.process.ProcessPortHelper;
+import com.fishbowl.app.storage.StorageHealthChecker;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -31,9 +39,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,15 +53,16 @@ import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 /**
- * FishBowl 1-Tap Configuration Export & Migration Manager.
- * Safely exports SharedPreferences and service configuration files (.xml, .json, .yaml, .db)
- * into a single portable, timestamped backup archive, and provides 1-tap restoration.
+ * FishBowl 1-Tap Configuration Export, Scheduled History, & Migration Manager.
+ * Safely exports preferences, Jellyfin configurations, databases (WAL-checkpointed),
+ * and optional plugins/metadata into portable, timestamped ZIP archives with SAF support.
  */
 public final class BackupRestoreManager {
     private static final String TAG = "BackupRestoreManager";
     public static final String BACKUP_DIR_NAME = "Backups";
     public static final String LEGACY_BACKUP_DIR_NAME = "FishBowl_Backups";
     public static final String META_FILENAME = "fishbowl_backup_meta.json";
+    public static final int CURRENT_FORMAT_VERSION = 3;
 
     public static final String PREF_LAST_BACKUP_TIME = "last_backup_timestamp";
     public static final String PREF_LAST_BACKUP_PATH = "last_backup_path";
@@ -147,15 +159,75 @@ public final class BackupRestoreManager {
     }
 
     /**
-     * Asynchronously creates a 1-tap export backup archive.
+     * Lists existing backup zip entries from local directories and any configured SAF destination,
+     * sorted descending by modification time.
+     */
+    public static List<BackupArchiveEntry> listBackupEntries(Context context) {
+        List<BackupArchiveEntry> entries = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
+
+        for (File f : listExistingBackups(context)) {
+            if (seenNames.add(f.getName())) {
+                entries.add(new BackupArchiveEntry(f.getName(), f.length(), f.lastModified(), f, null));
+            }
+        }
+
+        if (context != null) {
+            Uri treeUri = BackupPreferences.getDestinationTreeUri(context);
+            if (treeUri != null) {
+                try {
+                    DocumentFile tree = DocumentFile.fromTreeUri(context, treeUri);
+                    if (tree != null && tree.exists() && tree.isDirectory()) {
+                        DocumentFile[] docs = tree.listFiles();
+                        for (DocumentFile doc : docs) {
+                            String name = doc.getName();
+                            if (doc.isFile() && name != null && name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                                if (seenNames.add(name)) {
+                                    entries.add(new BackupArchiveEntry(name, doc.length(), doc.lastModified(), null, doc.getUri()));
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Unable to query SAF backup directory: " + t.getMessage());
+                }
+            }
+        }
+
+        Collections.sort(entries, (a, b) -> Long.compare(b.getLastModifiedMs(), a.getLastModifiedMs()));
+        return entries;
+    }
+
+    /**
+     * Asynchronously creates a 1-tap export backup archive honoring persisted preferences.
      */
     public static void exportBackup(Context context, BackupCallback callback) {
+        Set<BackupPart> parts = BackupPreferences.isIncludePluginsAndMetadata(context)
+                ? BackupPart.all()
+                : BackupPart.coreDefaults();
+        BackupRequest req = new BackupRequest(
+                parts,
+                true,
+                BackupPreferences.getDestinationTreeUri(context),
+                null,
+                BackupPreferences.getRetentionCount(context)
+        );
+        exportBackup(context, req, callback);
+    }
+
+    /**
+     * Asynchronously creates a selective, SQLite-consistent timestamped backup archive.
+     */
+    public static void exportBackup(Context context, BackupRequest request, BackupCallback callback) {
+        final BackupRequest req = request != null ? request : new BackupRequest();
         EXECUTOR.execute(() -> {
             postProgress(callback, "Checking available storage...");
             long usableCache = context.getCacheDir().getUsableSpace();
-            File destDir = getBackupDirectory(context);
-            long usableDest = destDir.getUsableSpace();
-            if (usableCache < 50 * 1024 * 1024L || usableDest < 50 * 1024 * 1024L) {
+            File localDestDir = req.getDestinationDirOverride() != null
+                    ? req.getDestinationDirOverride()
+                    : getBackupDirectory(context);
+            long usableDest = localDestDir != null ? localDestDir.getUsableSpace() : usableCache;
+            if (usableCache < 50 * 1024 * 1024L || (req.getDestinationTreeUri() == null && usableDest < 50 * 1024 * 1024L)) {
                 long minMb = Math.min(usableCache, usableDest) / (1024 * 1024);
                 postOnMainThread(() -> callback.onError("Insufficient storage: only " + minMb + " MB available. At least 50 MB required."));
                 return;
@@ -165,60 +237,88 @@ public final class BackupRestoreManager {
             File stagingDir = new File(context.getCacheDir(), "fishbowl_backup_staging_" + System.currentTimeMillis());
             if (!stagingDir.exists()) stagingDir.mkdirs();
             File tempZipFile = null;
+            boolean stoppedServerForBackup = false;
 
             try {
+                boolean wasRunning = isJellyfinProcessRunning();
+                if (req.getStopServerForConsistency() && wasRunning) {
+                    postProgress(callback, "Stopping Jellyfin for consistent database snapshot...");
+                    stoppedServerForBackup = waitForJellyfinStopped(10_000L);
+                }
+
                 int totalCount = 0;
-                org.json.JSONArray itemsArray = new org.json.JSONArray();
+                JSONArray itemsArray = new JSONArray();
+                Set<BackupPart> selectedParts = req.getParts().isEmpty() ? BackupPart.coreDefaults() : req.getParts();
 
                 // 1. Collect SharedPreferences
-                postProgress(callback, "Backing up FishBowl preferences...");
-                File prefsDir = new File(context.getApplicationInfo().dataDir, "shared_prefs");
-                File stagingPrefs = new File(stagingDir, "shared_prefs");
-                if (prefsDir.exists() && prefsDir.isDirectory()) {
-                    File[] prefFiles = prefsDir.listFiles((d, name) -> name != null && name.endsWith(".xml"));
-                    if (prefFiles != null) {
-                        for (File pf : prefFiles) {
-                            if (!stagingPrefs.exists()) stagingPrefs.mkdirs();
-                            File destFile = new File(stagingPrefs, pf.getName());
-                            copyFile(pf, destFile);
-                            totalCount++;
-
-                            JSONObject itemObj = new JSONObject();
-                            itemObj.put("path", "shared_prefs/" + pf.getName());
-                            itemObj.put("size", destFile.length());
-                            itemObj.put("sha256", computeSHA256(destFile));
-                            itemObj.put("component", "prefs");
-                            itemsArray.put(itemObj);
+                if (selectedParts.contains(BackupPart.PREFERENCES)) {
+                    postProgress(callback, "Backing up FishBowl preferences...");
+                    File prefsDir = new File(context.getApplicationInfo().dataDir, "shared_prefs");
+                    File stagingPrefs = new File(stagingDir, BackupPart.PREFERENCES.getZipFolder());
+                    if (prefsDir.exists() && prefsDir.isDirectory()) {
+                        File[] prefFiles = prefsDir.listFiles((d, name) -> name != null && name.endsWith(".xml"));
+                        if (prefFiles != null) {
+                            for (File pf : prefFiles) {
+                                if (!stagingPrefs.exists()) stagingPrefs.mkdirs();
+                                File destFile = new File(stagingPrefs, pf.getName());
+                                copyFile(pf, destFile);
+                                totalCount++;
+                                appendManifestItem(itemsArray, BackupPart.PREFERENCES.getZipFolder() + "/" + pf.getName(), destFile, "prefs");
+                            }
                         }
                     }
                 }
 
-                // 2. Collect Service Configs from TermuxConstants.TERMUX_HOME_DIR/.config
-                postProgress(callback, "Backing up media service configs...");
-                File homeDir = TermuxConstants.TERMUX_HOME_DIR;
-                File configDir = new File(homeDir, ".config");
-                File stagingConfig = new File(stagingDir, "config");
-                if (configDir.exists() && configDir.isDirectory()) {
-                    totalCount += stageConfigDir(configDir, stagingConfig, "config", itemsArray);
+                // 2. Collect Jellyfin & App Configs from AppPaths.getHomeDir()/.config
+                File homeDir = AppPaths.getHomeDir();
+                if (selectedParts.contains(BackupPart.CONFIG)) {
+                    postProgress(callback, "Backing up Jellyfin server configs...");
+                    File configDir = new File(homeDir, ".config");
+                    File stagingConfig = new File(stagingDir, BackupPart.CONFIG.getZipFolder());
+                    if (configDir.exists() && configDir.isDirectory()) {
+                        totalCount += stageConfigDir(configDir, stagingConfig, BackupPart.CONFIG.getZipFolder(), itemsArray, "config");
+                    }
                 }
 
-                // 2b. Collect Jellyfin Database from TermuxConstants.TERMUX_HOME_DIR/.local/share/jellyfin/data
-                postProgress(callback, "Backing up Jellyfin user database...");
-                File jfDataDir = new File(homeDir, ".local/share/jellyfin/data");
-                File stagingJfData = new File(stagingDir, "jellyfin_data");
-                if (jfDataDir.exists() && jfDataDir.isDirectory()) {
-                    File[] jfDbs = jfDataDir.listFiles((d, name) -> name != null && name.endsWith(".db"));
-                    if (jfDbs != null) {
-                        for (File db : jfDbs) {
-                            verifySqliteIntegrity(db);
+                // 2b. Collect Jellyfin Database from AppPaths.getHomeDir()/.local/share/jellyfin/data
+                if (selectedParts.contains(BackupPart.DATABASE)) {
+                    postProgress(callback, "Checkpointing & backing up Jellyfin database...");
+                    File jfDataDir = new File(homeDir, ".local/share/jellyfin/data");
+                    File stagingJfData = new File(stagingDir, BackupPart.DATABASE.getZipFolder());
+                    if (jfDataDir.exists() && jfDataDir.isDirectory()) {
+                        File[] jfDbs = jfDataDir.listFiles((d, name) -> name != null && name.endsWith(".db"));
+                        if (jfDbs != null) {
+                            for (File db : jfDbs) {
+                                checkpointDatabaseWal(db);
+                                verifySqliteIntegrity(db);
+                            }
+                        }
+                        totalCount += stageDatabaseDir(jfDataDir, stagingJfData, BackupPart.DATABASE.getZipFolder(), itemsArray);
+                    }
+                }
+
+                // 2c. Optional Plugins & Custom Metadata (excluding caches & logs)
+                if (selectedParts.contains(BackupPart.PLUGINS_AND_METADATA)) {
+                    postProgress(callback, "Backing up Jellyfin plugins & metadata...");
+                    File jfShareDir = AppPaths.getJellyfinDataDir();
+                    File stagingMetaRoot = new File(stagingDir, BackupPart.PLUGINS_AND_METADATA.getZipFolder());
+                    for (String sub : new String[] { "plugins", "metadata" }) {
+                        File subSrc = new File(jfShareDir, sub);
+                        if (subSrc.exists() && subSrc.isDirectory()) {
+                            totalCount += stageAllContentFiles(
+                                    subSrc,
+                                    new File(stagingMetaRoot, sub),
+                                    BackupPart.PLUGINS_AND_METADATA.getZipFolder() + "/" + sub,
+                                    itemsArray,
+                                    "plugins_meta"
+                            );
                         }
                     }
-                    totalCount += stageConfigDir(jfDataDir, stagingJfData, "jellyfin_data", itemsArray);
                 }
 
-                // 3. Create Metadata Manifest with dynamic application version info
-                String appVersion = com.termux.BuildConfig.VERSION_NAME;
-                long appVersionCode = com.termux.BuildConfig.VERSION_CODE;
+                // 3. Create Metadata Manifest v3 (backward-compatible format)
+                String appVersion = BuildConfig.VERSION_NAME;
+                long appVersionCode = BuildConfig.VERSION_CODE;
                 if (context != null) {
                     try {
                         android.content.pm.PackageInfo pi = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
@@ -229,81 +329,111 @@ public final class BackupRestoreManager {
                     } catch (Throwable ignored) {}
                 }
 
+                JSONArray partsArr = new JSONArray();
+                for (BackupPart part : selectedParts) {
+                    partsArr.put(part.name());
+                }
+
                 JSONObject meta = new JSONObject();
-                meta.put("formatVersion", 2);
+                meta.put("formatVersion", CURRENT_FORMAT_VERSION);
                 meta.put("app", "FishBowl");
+                meta.put("packageName", context.getPackageName());
                 meta.put("version", appVersion);
                 meta.put("versionCode", appVersionCode);
                 meta.put("timestamp", System.currentTimeMillis());
                 meta.put("date", new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date()));
+                meta.put("includedParts", partsArr);
                 meta.put("itemsCount", totalCount);
                 meta.put("items", itemsArray);
 
                 File metaFile = new File(stagingDir, META_FILENAME);
                 try (FileOutputStream fos = new FileOutputStream(metaFile)) {
                     fos.write(meta.toString(2).getBytes(StandardCharsets.UTF_8));
+                    fos.getFD().sync();
                 }
 
-                // 4. Compress Staging Directory to a TEMPORARY ZIP archive first
-                postProgress(callback, "Compressing backup archive...");
-                tempZipFile = new File(destDir, "FishBowl_Backup_staging_" + System.currentTimeMillis() + ".tmp.zip");
+                // 4. Compress Staging Directory to temporary archive & verify CRC + manifest
+                postProgress(callback, "Compressing & verifying backup archive...");
+                String archiveName = buildTimestampedBackupName();
+                tempZipFile = new File(context.getCacheDir(), "FishBowl_Backup_staging_" + System.currentTimeMillis() + ".tmp.zip");
                 zipDirectory(stagingDir, tempZipFile);
-
-                // 5. Verify the generated ZIP archive and manifest BEFORE replacing existing backup
-                postProgress(callback, "Verifying backup archive integrity...");
                 verifyGeneratedBackupZip(tempZipFile);
 
-                // 6. Atomically promote the verified temporary backup to final location
-                File finalZipFile = new File(destDir, "FishBowl_Backup_Latest.zip");
-                boolean replaced = false;
-                try {
-                    java.nio.file.Files.move(
-                            tempZipFile.toPath(),
-                            finalZipFile.toPath(),
-                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                    );
-                    replaced = true;
-                } catch (Throwable moveEx) {
-                    try {
-                        java.nio.file.Files.move(
-                                tempZipFile.toPath(),
-                                finalZipFile.toPath(),
-                                java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                        );
-                        replaced = true;
-                    } catch (Throwable moveEx2) {
-                        if (finalZipFile.exists()) finalZipFile.delete();
-                        replaced = tempZipFile.renameTo(finalZipFile);
+                long archiveSize = tempZipFile.length();
+                File reportedFile;
+                String reportedPath;
+
+                // 5. Commit to SAF Tree URI if selected, otherwise local directory with timestamped history & retention
+                Uri safDestUri = req.getDestinationTreeUri();
+                if (safDestUri != null) {
+                    postProgress(callback, "Writing backup to selected SAF destination...");
+                    DocumentFile tree = DocumentFile.fromTreeUri(context, safDestUri);
+                    if (tree == null || !tree.exists() || !tree.canWrite()) {
+                        throw new java.io.IOException("Selected backup SAF folder is unavailable or permission was revoked.");
                     }
+                    DocumentFile outDoc = tree.createFile("application/zip", archiveName);
+                    if (outDoc == null) {
+                        throw new java.io.IOException("Unable to create backup file inside selected SAF folder.");
+                    }
+                    try (InputStream zipIn = new BufferedInputStream(new FileInputStream(tempZipFile));
+                         OutputStream docOut = context.getContentResolver().openOutputStream(outDoc.getUri(), "w")) {
+                        if (docOut == null) {
+                            throw new java.io.IOException("ContentResolver refused output stream for SAF backup destination.");
+                        }
+                        byte[] buf = new byte[16384];
+                        int r;
+                        while ((r = zipIn.read(buf)) > 0) {
+                            docOut.write(buf, 0, r);
+                        }
+                        docOut.flush();
+                        if (docOut instanceof FileOutputStream) {
+                            ((FileOutputStream) docOut).getFD().sync();
+                        }
+                    }
+                    pruneOldSafBackups(tree, Math.max(1, req.getRetentionCount()));
+                    reportedFile = new File(localDestDir, archiveName);
+                    reportedPath = outDoc.getUri().toString();
+                } else {
+                    if (localDestDir == null) {
+                        throw new java.io.IOException("Backup directory unavailable.");
+                    }
+                    if (!localDestDir.exists()) localDestDir.mkdirs();
+                    File finalZipFile = new File(localDestDir, archiveName);
+                    moveFileAtomicallyOrCopy(tempZipFile, finalZipFile);
+                    if (!finalZipFile.exists()) {
+                        throw new java.io.IOException("Failed to promote verified backup archive to target location.");
+                    }
+                    pruneOldBackups(localDestDir, Math.max(1, req.getRetentionCount()));
+                    flushDisk(localDestDir);
+                    reportedFile = finalZipFile;
+                    reportedPath = finalZipFile.getAbsolutePath();
                 }
 
-                if (!replaced && !finalZipFile.exists()) {
-                    throw new java.io.IOException("Failed to promote verified backup archive to target location.");
-                }
-
-                // 7. Prune older Fishbowl backups safely only after replacement success
-                pruneOldBackups(destDir, 1);
-
-                // Flush file blocks to disk
-                flushDisk();
-
-                // Save last backup timestamp & path
-                SharedPreferences sp = context.getSharedPreferences("fishbowl_settings", Context.MODE_PRIVATE);
+                // 6. Persist backup summary preferences
+                SharedPreferences sp = context.getSharedPreferences(BackupPreferences.PREFS_NAME, Context.MODE_PRIVATE);
                 sp.edit()
                         .putLong(PREF_LAST_BACKUP_TIME, System.currentTimeMillis())
-                        .putString(PREF_LAST_BACKUP_PATH, finalZipFile.getAbsolutePath())
-                        .putLong(PREF_LAST_BACKUP_SIZE, finalZipFile.length())
+                        .putString(PREF_LAST_BACKUP_PATH, reportedPath)
+                        .putLong(PREF_LAST_BACKUP_SIZE, archiveSize)
                         .apply();
 
                 final int finalCount = totalCount;
-                final File resultFile = finalZipFile;
-                postOnMainThread(() -> callback.onSuccess(resultFile, resultFile.length(), finalCount));
+                final File finalResultFile = reportedFile;
+                final long finalResultSize = archiveSize;
+                postOnMainThread(() -> callback.onSuccess(finalResultFile, finalResultSize, finalCount));
 
             } catch (Throwable t) {
                 Log.e(TAG, "Export backup failed", t);
                 postOnMainThread(() -> callback.onError("Backup failed: " + t.getMessage()));
             } finally {
+                if (stoppedServerForBackup) {
+                    try {
+                        JellyfinController jc = JellyfinController.getInstance();
+                        if (jc != null && !jc.isProcessActive()) {
+                            jc.start(context.getApplicationContext());
+                        }
+                    } catch (Throwable ignored) {}
+                }
                 if (tempZipFile != null && tempZipFile.exists()) {
                     try { tempZipFile.delete(); } catch (Throwable ignored) {}
                 }
@@ -311,6 +441,71 @@ public final class BackupRestoreManager {
                 cleanStaleStagingDirs(context);
             }
         });
+    }
+
+    public static String buildTimestampedBackupName() {
+        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        return "FishBowl_Backup_" + ts + ".zip";
+    }
+
+    private static void appendManifestItem(JSONArray itemsArray, String relPath, File file, String component) throws Exception {
+        if (itemsArray == null) return;
+        JSONObject itemObj = new JSONObject();
+        itemObj.put("path", relPath);
+        itemObj.put("size", file.length());
+        itemObj.put("sha256", computeSHA256(file));
+        itemObj.put("component", component);
+        itemsArray.put(itemObj);
+    }
+
+    private static void moveFileAtomicallyOrCopy(File src, File dst) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            try {
+                java.nio.file.Files.move(
+                        src.toPath(),
+                        dst.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                );
+                return;
+            } catch (Throwable ignored) {}
+            try {
+                java.nio.file.Files.move(
+                        src.toPath(),
+                        dst.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                );
+                return;
+            } catch (Throwable ignored) {}
+        }
+        if (dst.exists()) dst.delete();
+        if (!src.renameTo(dst)) {
+            copyFile(src, dst);
+            src.delete();
+        }
+    }
+
+    private static void pruneOldSafBackups(DocumentFile tree, int keepLatest) {
+        if (tree == null || !tree.exists()) return;
+        try {
+            List<DocumentFile> matching = new ArrayList<>();
+            for (DocumentFile doc : tree.listFiles()) {
+                String name = doc.getName();
+                if (doc.isFile() && name != null) {
+                    String lower = name.toLowerCase(Locale.ROOT);
+                    if (lower.startsWith("fishbowl_backup_") && lower.endsWith(".zip")) {
+                        matching.add(doc);
+                    }
+                }
+            }
+            if (matching.size() <= keepLatest) return;
+            Collections.sort(matching, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            for (int i = keepLatest; i < matching.size(); i++) {
+                matching.get(i).delete();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Error pruning SAF backups: " + t.getMessage());
+        }
     }
 
     /**
@@ -415,18 +610,18 @@ public final class BackupRestoreManager {
     /**
      * Recursively stages config files filtering out large caches/logs.
      */
-    private static int stageConfigDir(File source, File dest, String relativeParent, org.json.JSONArray itemsArray) {
+    private static int stageConfigDir(File source, File dest, String relativeParent, JSONArray itemsArray, String component) {
         int count = 0;
         File[] files = source.listFiles();
         if (files == null) return 0;
 
         for (File f : files) {
             String nameLower = f.getName().toLowerCase(Locale.ROOT);
-            if (IGNORED_NAMES.contains(nameLower)) continue;
+            if (IGNORED_NAMES.contains(nameLower) || nameLower.contains(".corrupt.")) continue;
 
             if (f.isDirectory()) {
                 File subDest = new File(dest, f.getName());
-                count += stageConfigDir(f, subDest, relativeParent + "/" + f.getName(), itemsArray);
+                count += stageConfigDir(f, subDest, relativeParent + "/" + f.getName(), itemsArray, component);
             } else if (f.isFile()) {
                 boolean allowed = false;
                 for (String ext : ALLOWED_EXTENSIONS) {
@@ -441,15 +636,7 @@ public final class BackupRestoreManager {
                         File destFile = new File(dest, f.getName());
                         copyFile(f, destFile);
                         count++;
-
-                        if (itemsArray != null) {
-                            JSONObject itemObj = new JSONObject();
-                            itemObj.put("path", relativeParent + "/" + f.getName());
-                            itemObj.put("size", destFile.length());
-                            itemObj.put("sha256", computeSHA256(destFile));
-                            itemObj.put("component", "config");
-                            itemsArray.put(itemObj);
-                        }
+                        appendManifestItem(itemsArray, relativeParent + "/" + f.getName(), destFile, component);
                     } catch (Throwable t) {
                         Log.w(TAG, "Failed to stage config file: " + f.getName(), t);
                     }
@@ -460,12 +647,84 @@ public final class BackupRestoreManager {
     }
 
     /**
+     * Stages database directory cleanly after WAL checkpointing, skipping non-empty WAL/SHM only
+     * if absent/empty and excluding old `.corrupt.*` snapshots.
+     */
+    private static int stageDatabaseDir(File source, File dest, String relativeParent, JSONArray itemsArray) {
+        int count = 0;
+        File[] files = source.listFiles();
+        if (files == null) return 0;
+
+        for (File f : files) {
+            String nameLower = f.getName().toLowerCase(Locale.ROOT);
+            if (IGNORED_NAMES.contains(nameLower) || nameLower.contains(".corrupt.")) continue;
+            if ((nameLower.endsWith("-wal") || nameLower.endsWith("-shm")) && f.length() == 0L) {
+                continue;
+            }
+            if (f.isDirectory()) {
+                count += stageDatabaseDir(f, new File(dest, f.getName()), relativeParent + "/" + f.getName(), itemsArray);
+            } else if (f.isFile()) {
+                boolean allowed = false;
+                for (String ext : ALLOWED_EXTENSIONS) {
+                    if (nameLower.endsWith(ext)) {
+                        allowed = true;
+                        break;
+                    }
+                }
+                if (allowed) {
+                    if (!dest.exists()) dest.mkdirs();
+                    try {
+                        File destFile = new File(dest, f.getName());
+                        copyFile(f, destFile);
+                        count++;
+                        appendManifestItem(itemsArray, relativeParent + "/" + f.getName(), destFile, "database");
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Failed to stage database file: " + f.getName(), t);
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Recursively stages optional plugins & metadata files (images, DLLs, XML, JSON) excluding cache/logs.
+     */
+    private static int stageAllContentFiles(File source, File dest, String relativeParent, JSONArray itemsArray, String component) {
+        int count = 0;
+        File[] files = source.listFiles();
+        if (files == null) return 0;
+        for (File f : files) {
+            String nameLower = f.getName().toLowerCase(Locale.ROOT);
+            if (IGNORED_NAMES.contains(nameLower)) continue;
+            if (f.isDirectory()) {
+                count += stageAllContentFiles(f, new File(dest, f.getName()), relativeParent + "/" + f.getName(), itemsArray, component);
+            } else if (f.isFile() && f.length() < 64L * 1024L * 1024L) {
+                if (!dest.exists()) dest.mkdirs();
+                try {
+                    File destFile = new File(dest, f.getName());
+                    copyFile(f, destFile);
+                    count++;
+                    appendManifestItem(itemsArray, relativeParent + "/" + f.getName(), destFile, component);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to stage plugin/metadata file: " + f.getName(), t);
+                }
+            }
+        }
+        return count;
+    }
+
+    /**
      * Asynchronously restores configuration from a backup File.
      */
     public static void restoreBackup(Context context, File backupFile, RestoreCallback callback) {
+        restoreBackup(context, backupFile, null, callback);
+    }
+
+    public static void restoreBackup(Context context, File backupFile, Set<BackupPart> selectedParts, RestoreCallback callback) {
         try {
             FileInputStream fis = new FileInputStream(backupFile);
-            restoreFromInputStream(context, fis, callback);
+            restoreFromInputStream(context, fis, selectedParts, callback);
         } catch (Throwable t) {
             callback.onError("Cannot open backup file: " + t.getMessage());
         }
@@ -475,19 +734,23 @@ public final class BackupRestoreManager {
      * Asynchronously restores configuration from an InputStream (e.g. Content URI from SAF).
      */
     public static void restoreBackup(Context context, Uri backupUri, RestoreCallback callback) {
+        restoreBackup(context, backupUri, null, callback);
+    }
+
+    public static void restoreBackup(Context context, Uri backupUri, Set<BackupPart> selectedParts, RestoreCallback callback) {
         try {
             InputStream is = context.getContentResolver().openInputStream(backupUri);
             if (is == null) {
                 callback.onError("Failed to read selected backup stream.");
                 return;
             }
-            restoreFromInputStream(context, is, callback);
+            restoreFromInputStream(context, is, selectedParts, callback);
         } catch (Throwable t) {
             callback.onError("Failed to open backup URI: " + t.getMessage());
         }
     }
 
-    private static void restoreFromInputStream(Context context, InputStream is, RestoreCallback callback) {
+    private static void restoreFromInputStream(Context context, InputStream is, Set<BackupPart> selectedPartsFilter, RestoreCallback callback) {
         EXECUTOR.execute(() -> {
             postProgress(callback, "Checking usable storage...");
             long usableCache = context.getCacheDir().getUsableSpace();
@@ -503,48 +766,54 @@ public final class BackupRestoreManager {
 
             File snapshotDir = new File(context.getFilesDir(), "backup_prerestore_snapshot_" + System.currentTimeMillis());
             boolean snapshotCreated = false;
+            Set<BackupPart> activeParts = (selectedPartsFilter == null || selectedPartsFilter.isEmpty())
+                    ? BackupPart.all()
+                    : selectedPartsFilter;
 
             try {
                 // 1. Unzip to Staging
                 unzip(is, stagingDir);
 
-                // 2. Validate Metadata & Integrity BEFORE modifying any live files
-                postProgress(callback, "Verifying backup archive cryptographic manifest...");
+                // 2. Validate Compatibility & Manifest Integrity BEFORE modifying any live files
+                postProgress(callback, "Checking compatibility & cryptographic manifest...");
+                checkBackupCompatibility(stagingDir);
                 validateManifestIntegrity(stagingDir);
 
-                // 3. Quiesce services before touching live data
-                postProgress(callback, "Quiescing active services...");
-                try {
-                    com.fishbowl.app.services.MediaServiceManager msm = com.fishbowl.app.services.MediaServiceManager.getInstance(context);
-                    if (msm != null) msm.stopAllServices();
-                    JellyfinController jc = JellyfinController.getInstance();
-                    if (jc != null) jc.stop();
-                } catch (Throwable t) {
-                    Log.w(TAG, "Service quiesce note: " + t.getMessage());
-                }
+                // 3. Quiesce Jellyfin server and wait for both process exit & port release
+                postProgress(callback, "Stopping Jellyfin server...");
+                waitForJellyfinStopped(10_000L);
 
                 // 4. Create Pre-Restore Snapshot for automatic rollback on error
-                postProgress(callback, "Creating pre-restore recovery snapshot...");
+                postProgress(callback, "Creating pre-restore safety snapshot...");
                 if (!snapshotDir.exists()) snapshotDir.mkdirs();
                 File livePrefs = new File(context.getApplicationInfo().dataDir, "shared_prefs");
-                if (livePrefs.exists() && livePrefs.isDirectory()) {
-                    copyDirectory(livePrefs, new File(snapshotDir, "shared_prefs"));
+                if (activeParts.contains(BackupPart.PREFERENCES) && livePrefs.exists() && livePrefs.isDirectory()) {
+                    copyDirectory(livePrefs, new File(snapshotDir, BackupPart.PREFERENCES.getZipFolder()));
                 }
-                File liveConfig = new File(TermuxConstants.TERMUX_HOME_DIR, ".config");
-                if (liveConfig.exists() && liveConfig.isDirectory()) {
-                    copyDirectory(liveConfig, new File(snapshotDir, "config"));
+                File liveConfig = new File(AppPaths.getHomeDir(), ".config");
+                if (activeParts.contains(BackupPart.CONFIG) && liveConfig.exists() && liveConfig.isDirectory()) {
+                    copyDirectory(liveConfig, new File(snapshotDir, BackupPart.CONFIG.getZipFolder()));
                 }
-                File liveJfData = new File(TermuxConstants.TERMUX_HOME_DIR, ".local/share/jellyfin/data");
-                if (liveJfData.exists() && liveJfData.isDirectory()) {
-                    copyDirectory(liveJfData, new File(snapshotDir, "jellyfin_data"));
+                File liveJfData = new File(AppPaths.getHomeDir(), ".local/share/jellyfin/data");
+                if (activeParts.contains(BackupPart.DATABASE) && liveJfData.exists() && liveJfData.isDirectory()) {
+                    copyDirectory(liveJfData, new File(snapshotDir, BackupPart.DATABASE.getZipFolder()));
+                }
+                if (activeParts.contains(BackupPart.PLUGINS_AND_METADATA)) {
+                    File jfShare = AppPaths.getJellyfinDataDir();
+                    for (String sub : new String[] { "plugins", "metadata" }) {
+                        File liveSub = new File(jfShare, sub);
+                        if (liveSub.exists() && liveSub.isDirectory()) {
+                            copyDirectory(liveSub, new File(snapshotDir, BackupPart.PLUGINS_AND_METADATA.getZipFolder() + "/" + sub));
+                        }
+                    }
                 }
                 snapshotCreated = true;
 
                 // 5. Restore SharedPreferences
                 postProgress(callback, "Restoring preferences...");
                 int prefsCount = 0;
-                File stagingPrefs = new File(stagingDir, "shared_prefs");
-                if (stagingPrefs.exists() && stagingPrefs.isDirectory()) {
+                File stagingPrefs = new File(stagingDir, BackupPart.PREFERENCES.getZipFolder());
+                if (activeParts.contains(BackupPart.PREFERENCES) && stagingPrefs.exists() && stagingPrefs.isDirectory()) {
                     File destPrefs = new File(context.getApplicationInfo().dataDir, "shared_prefs");
                     if (!destPrefs.exists()) destPrefs.mkdirs();
 
@@ -557,49 +826,31 @@ public final class BackupRestoreManager {
                     }
                 }
 
-                // 6. Restore Service Configs
+                // 6. Restore Service Configs (rewriting any legacy com.termux paths)
                 postProgress(callback, "Restoring service configurations...");
                 int configCount = 0;
-                File stagingConfig = new File(stagingDir, "config");
-                if (stagingConfig.exists() && stagingConfig.isDirectory()) {
-                    File targetConfig = new File(TermuxConstants.TERMUX_HOME_DIR, ".config");
+                File stagingConfig = new File(stagingDir, BackupPart.CONFIG.getZipFolder());
+                File targetConfig = new File(AppPaths.getHomeDir(), ".config");
+                if (activeParts.contains(BackupPart.CONFIG) && stagingConfig.exists() && stagingConfig.isDirectory()) {
+                    rewriteLegacyPackagePaths(stagingConfig, context.getPackageName());
                     if (!targetConfig.exists()) targetConfig.mkdirs();
-                    configCount = copyDirectory(stagingConfig, targetConfig);
+                    configCount += copyDirectory(stagingConfig, targetConfig);
                 }
 
                 // 6b. Restore Jellyfin User Database & Data
-                File stagingJfData = new File(stagingDir, "jellyfin_data");
-                if (stagingJfData.exists() && stagingJfData.isDirectory()) {
+                File stagingJfData = new File(stagingDir, BackupPart.DATABASE.getZipFolder());
+                File targetJfData = new File(AppPaths.getHomeDir(), ".local/share/jellyfin/data");
+                if (activeParts.contains(BackupPart.DATABASE) && stagingJfData.exists() && stagingJfData.isDirectory()) {
                     postProgress(callback, "Restoring Jellyfin user database...");
-                    File targetJfData = new File(TermuxConstants.TERMUX_HOME_DIR, ".local/share/jellyfin/data");
                     if (!targetJfData.exists()) targetJfData.mkdirs();
 
-                    // WAL/SHM coordination: check if incoming backup has WAL/SHM files
-                    boolean backupHasWal = false;
-                    File[] stagedFiles = stagingJfData.listFiles();
-                    if (stagedFiles != null) {
-                        for (File sf : stagedFiles) {
-                            if (sf.getName().endsWith("-wal") || sf.getName().endsWith("-shm")) {
-                                backupHasWal = true;
-                                break;
-                            }
-                        }
-                    }
-                    // If backup does NOT include WAL/SHM, delete stale target WAL/SHM to avoid replay corruption
+                    boolean backupHasWal = hasWalOrShmFiles(stagingJfData);
                     if (!backupHasWal) {
-                        File[] liveFiles = targetJfData.listFiles();
-                        if (liveFiles != null) {
-                            for (File lf : liveFiles) {
-                                if (lf.getName().endsWith("-wal") || lf.getName().endsWith("-shm")) {
-                                    lf.delete();
-                                }
-                            }
-                        }
+                        dropStaleWal(targetJfData);
                     }
 
                     configCount += copyDirectory(stagingJfData, targetJfData);
 
-                    // Verify SQLite database integrity after restoration before confirming success
                     postProgress(callback, "Verifying SQLite database integrity...");
                     File[] restoredDbs = targetJfData.listFiles((d, name) -> name != null && name.endsWith(".db"));
                     if (restoredDbs != null) {
@@ -609,8 +860,15 @@ public final class BackupRestoreManager {
                     }
                 }
 
-                // 7. POSIX block sync
-                flushDisk();
+                // 6c. Restore Optional Plugins & Metadata
+                File stagingPluginsMeta = new File(stagingDir, BackupPart.PLUGINS_AND_METADATA.getZipFolder());
+                if (activeParts.contains(BackupPart.PLUGINS_AND_METADATA) && stagingPluginsMeta.exists() && stagingPluginsMeta.isDirectory()) {
+                    postProgress(callback, "Restoring Jellyfin plugins & metadata...");
+                    configCount += copyDirectory(stagingPluginsMeta, AppPaths.getJellyfinDataDir());
+                }
+
+                // 7. POSIX descriptor sync
+                flushDisk(targetConfig, targetJfData);
 
                 // Delete snapshot only after complete success
                 deleteRecursively(snapshotDir);
@@ -623,19 +881,27 @@ public final class BackupRestoreManager {
                 Log.e(TAG, "Restore backup failed. Reverting to pre-restore snapshot...", t);
                 if (snapshotCreated) {
                     try {
-                        File snapPrefs = new File(snapshotDir, "shared_prefs");
+                        File snapPrefs = new File(snapshotDir, BackupPart.PREFERENCES.getZipFolder());
                         if (snapPrefs.exists()) {
                             copyDirectory(snapPrefs, new File(context.getApplicationInfo().dataDir, "shared_prefs"));
                         }
-                        File snapConfig = new File(snapshotDir, "config");
+                        File snapConfig = new File(snapshotDir, BackupPart.CONFIG.getZipFolder());
                         if (snapConfig.exists()) {
-                            copyDirectory(snapConfig, new File(TermuxConstants.TERMUX_HOME_DIR, ".config"));
+                            copyDirectory(snapConfig, new File(AppPaths.getHomeDir(), ".config"));
                         }
-                        File snapJfData = new File(snapshotDir, "jellyfin_data");
+                        File snapJfData = new File(snapshotDir, BackupPart.DATABASE.getZipFolder());
                         if (snapJfData.exists()) {
-                            copyDirectory(snapJfData, new File(TermuxConstants.TERMUX_HOME_DIR, ".local/share/jellyfin/data"));
+                            File liveJf = new File(AppPaths.getHomeDir(), ".local/share/jellyfin/data");
+                            if (!hasWalOrShmFiles(snapJfData)) {
+                                dropStaleWal(liveJf);
+                            }
+                            copyDirectory(snapJfData, liveJf);
                         }
-                        flushDisk();
+                        File snapPluginsMeta = new File(snapshotDir, BackupPart.PLUGINS_AND_METADATA.getZipFolder());
+                        if (snapPluginsMeta.exists()) {
+                            copyDirectory(snapPluginsMeta, AppPaths.getJellyfinDataDir());
+                        }
+                        flushDisk(AppPaths.getJellyfinDataDir(), AppPaths.getJellyfinConfigDir());
                         Log.i(TAG, "Successfully rolled back to pre-restore snapshot.");
                     } catch (Throwable rollbackErr) {
                         Log.e(TAG, "Rollback error: " + rollbackErr.getMessage(), rollbackErr);
@@ -648,6 +914,120 @@ public final class BackupRestoreManager {
                 try { is.close(); } catch (Throwable ignored) {}
             }
         });
+    }
+
+    public static boolean hasWalOrShmFiles(File dir) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return false;
+        File[] files = dir.listFiles();
+        if (files == null) return false;
+        for (File f : files) {
+            if (f.getName().endsWith("-wal") || f.getName().endsWith("-shm")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void dropStaleWal(File dbDir) {
+        if (dbDir == null || !dbDir.exists() || !dbDir.isDirectory()) return;
+        File[] files = dbDir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.getName().endsWith("-wal") || f.getName().endsWith("-shm")) {
+                f.delete();
+            }
+        }
+    }
+
+    public static void checkBackupCompatibility(File stagingDir) throws Exception {
+        File metaFile = new File(stagingDir, META_FILENAME);
+        if (!metaFile.exists()) {
+            throw new IllegalArgumentException("Invalid backup: Missing " + META_FILENAME);
+        }
+        String raw = readFileToString(metaFile);
+        try {
+            JSONObject obj = new JSONObject(raw);
+            int fmtVer = obj.optInt("formatVersion", 1);
+            if (fmtVer > CURRENT_FORMAT_VERSION) {
+                throw new IllegalArgumentException("Backup format v" + fmtVer + " requires a newer version of Fishbowl.");
+            }
+        } catch (IllegalArgumentException iae) {
+            throw iae;
+        } catch (Throwable ignored) {
+            // Non-JSON / fallback regex manifests handled by validateManifestIntegrity
+        }
+    }
+
+    public static void rewriteLegacyPackagePaths(File dir, String currentPackageName) {
+        if (dir == null || !dir.exists() || currentPackageName == null || currentPackageName.isEmpty()) return;
+        if ("com.termux".equals(currentPackageName)) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        String oldPrefix = "/data/data/com.termux/";
+        String newPrefix = "/data/data/" + currentPackageName + "/";
+        for (File f : files) {
+            if (f.isDirectory()) {
+                rewriteLegacyPackagePaths(f, currentPackageName);
+            } else if (f.isFile()) {
+                String lower = f.getName().toLowerCase(Locale.ROOT);
+                if (lower.endsWith(".xml") || lower.endsWith(".json") || lower.endsWith(".conf") || lower.endsWith(".ini")) {
+                    try {
+                        String text = readFileToString(f);
+                        if (text.contains(oldPrefix)) {
+                            String updated = text.replace(oldPrefix, newPrefix);
+                            try (FileOutputStream fos = new FileOutputStream(f)) {
+                                fos.write(updated.getBytes(StandardCharsets.UTF_8));
+                                fos.getFD().sync();
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+    }
+
+    private static boolean waitForJellyfinStopped(long timeoutMs) {
+        try {
+            JellyfinController jc = JellyfinController.getInstance();
+            boolean wasActive = jc != null && (jc.isProcessActive() || ProcessPortHelper.isPortOccupied(8096));
+            if (jc != null) jc.stop();
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            while (System.currentTimeMillis() < deadline) {
+                boolean procActive = jc != null && jc.isProcessActive();
+                boolean portBusy = ProcessPortHelper.isPortOccupied(8096);
+                if (!procActive && !portBusy) {
+                    return wasActive;
+                }
+                Thread.sleep(300L);
+            }
+            return wasActive;
+        } catch (Throwable t) {
+            Log.w(TAG, "Service quiesce note: " + t.getMessage());
+            return false;
+        }
+    }
+
+    public static void checkpointDatabaseWal(File dbFile) {
+        if (dbFile == null || !dbFile.exists() || dbFile.length() < 100) return;
+        if (android.os.Build.VERSION.SDK_INT == 0) return;
+        SQLiteDatabase db = null;
+        Cursor cursor = null;
+        try {
+            db = SQLiteDatabase.openDatabase(
+                    dbFile.getAbsolutePath(),
+                    null,
+                    SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.NO_LOCALIZED_COLLATORS
+            );
+            cursor = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE);", null);
+            if (cursor != null) {
+                cursor.moveToFirst();
+            }
+        } catch (Throwable t) {
+            Log.d(TAG, "checkpointDatabaseWal skipped for " + dbFile.getName() + ": " + t.getMessage());
+        } finally {
+            if (cursor != null) try { cursor.close(); } catch (Throwable ignored) {}
+            if (db != null) try { db.close(); } catch (Throwable ignored) {}
+        }
     }
 
     /**
@@ -900,12 +1280,16 @@ public final class BackupRestoreManager {
         File parent = dst.getParentFile();
         if (parent != null && !parent.exists()) parent.mkdirs();
         try (InputStream in = new FileInputStream(src);
-             OutputStream out = new FileOutputStream(dst)) {
-            byte[] buf = new byte[8192];
+             FileOutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[16384];
             int len;
             while ((len = in.read(buf)) > 0) {
                 out.write(buf, 0, len);
             }
+            out.flush();
+            try {
+                out.getFD().sync();
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -997,7 +1381,7 @@ public final class BackupRestoreManager {
                 return false;
             }
 
-            File jfDataDir = new File(TermuxConstants.TERMUX_HOME_DIR, ".local/share/jellyfin/data");
+            File jfDataDir = new File(AppPaths.getHomeDir(), ".local/share/jellyfin/data");
             File liveDb = new File(jfDataDir, "jellyfin.db");
             File liveWal = new File(jfDataDir, "jellyfin.db-wal");
             File liveShm = new File(jfDataDir, "jellyfin.db-shm");
@@ -1215,11 +1599,17 @@ public final class BackupRestoreManager {
     public static void autoBackupJellyfinDatabase(Context context) {
         EXECUTOR.execute(() -> {
             try {
-                File jfDataDir = new File(TermuxConstants.TERMUX_HOME_DIR, ".local/share/jellyfin/data");
+                if (isJellyfinProcessRunning()) {
+                    Log.d(TAG, "Skipping autoBackupJellyfinDatabase while Jellyfin server is actively running.");
+                    return;
+                }
+                File jfDataDir = new File(AppPaths.getHomeDir(), ".local/share/jellyfin/data");
                 File liveDb = new File(jfDataDir, "jellyfin.db");
                 if (!liveDb.exists() || liveDb.length() == 0) return;
 
-                // CRITICAL SAFETY CHECK: NEVER overwrite persistent backups with an uncheckpointed or corrupt DB
+                // Checkpoint SQLite WAL before copying so the backup is self-contained and consistent
+                checkpointDatabaseWal(liveDb);
+
                 if (!isDatabaseHealthy(liveDb)) {
                     Log.w(TAG, "Skipping autoBackupJellyfinDatabase: live database failed integrity check.");
                     return;
@@ -1233,26 +1623,15 @@ public final class BackupRestoreManager {
                 File target1Tmp = new File(fishbowlDataDir, "jellyfin.db.tmp");
                 copyFile(liveDb, target1Tmp);
 
-                File liveWal = new File(jfDataDir, "jellyfin.db-wal");
-                File target1WalTmp = new File(fishbowlDataDir, "jellyfin.db-wal.tmp");
-                if (liveWal.exists()) copyFile(liveWal, target1WalTmp);
-
-                File liveShm = new File(jfDataDir, "jellyfin.db-shm");
-                File target1ShmTmp = new File(fishbowlDataDir, "jellyfin.db-shm.tmp");
-                if (liveShm.exists()) copyFile(liveShm, target1ShmTmp);
-
                 if (isDatabaseHealthy(target1Tmp)) {
-                    target1Tmp.renameTo(target1);
-                    if (target1WalTmp.exists()) target1WalTmp.renameTo(new File(fishbowlDataDir, "jellyfin.db-wal"));
-                    if (target1ShmTmp.exists()) target1ShmTmp.renameTo(new File(fishbowlDataDir, "jellyfin.db-shm"));
+                    moveFileAtomicallyOrCopy(target1Tmp, target1);
+                    dropStaleWal(fishbowlDataDir);
                 } else {
                     target1Tmp.delete();
-                    target1WalTmp.delete();
-                    target1ShmTmp.delete();
                     Log.w(TAG, "Target1 backup failed integrity check — temporary files discarded.");
                 }
 
-                // 2. Secondary backup: Download/FishBowl_Backups/auto_jellyfin_backup.db
+                // 2. Secondary backup: FishbowlMedia/Backups/auto_jellyfin_backup.db
                 if (context != null) {
                     File backupsDir = getBackupDirectory(context);
                     if (backupsDir != null && backupsDir.exists()) {
@@ -1267,13 +1646,13 @@ public final class BackupRestoreManager {
                     File target2Tmp = new File(backupsDir, "auto_jellyfin_backup.db.tmp");
                     copyFile(liveDb, target2Tmp);
                     if (isDatabaseHealthy(target2Tmp)) {
-                        target2Tmp.renameTo(target2);
+                        moveFileAtomicallyOrCopy(target2Tmp, target2);
                     } else {
                         target2Tmp.delete();
                     }
                 }
 
-                flushDisk();
+                flushDisk(fishbowlDataDir);
                 Log.i(TAG, "Auto-backup of Jellyfin database completed safely (" + liveDb.length() + " bytes)");
             } catch (Throwable t) {
                 Log.w(TAG, "Auto-backup of Jellyfin database failed: " + t.getMessage());
@@ -1302,9 +1681,16 @@ public final class BackupRestoreManager {
         fileOrDir.delete();
     }
 
-    private static void flushDisk() {
+    private static void flushDisk(File... extraDirs) {
         try {
-            Runtime.getRuntime().exec("sync").waitFor();
+            StorageHealthChecker.fsyncDirectories(
+                    AppPaths.getFilesDir(),
+                    AppPaths.getJellyfinDataDir(),
+                    AppPaths.getJellyfinConfigDir()
+            );
+            if (extraDirs != null && extraDirs.length > 0) {
+                StorageHealthChecker.fsyncDirectories(extraDirs);
+            }
         } catch (Throwable ignored) {}
     }
 }

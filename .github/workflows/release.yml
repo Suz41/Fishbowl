@@ -125,9 +125,6 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      - name: Download Termux Bootstraps
-        run: ./gradlew downloadBootstraps
-
       - name: Pre-Release Unit Tests
         run: ./gradlew testDebugUnitTest
 
@@ -162,9 +159,6 @@ jobs:
 
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
-
-      - name: Download Termux Bootstraps
-        run: ./gradlew downloadBootstraps
 
       - name: Configure Production Signing Keystore
         id: keystore

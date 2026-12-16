@@ -31,15 +31,10 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.fishbowl.app.services.MediaServiceManager;
-import com.termux.BuildConfig;
-import com.termux.R;
-
 import java.net.InetAddress;
 
 /**
- * Phase 12: Playback & Streaming Performance Hardened Jellyfin Activity.
- * Also supports generic in-app service Web UI loading (Radarr, Sonarr, Prowlarr, Transmission, Seerr).
+ * Hardened embedded Jellyfin Web UI Activity.
  */
 public final class JellyfinWebActivity extends AppCompatActivity implements JellyfinController.Listener {
     private static final String TAG = "JellyfinWebActivity";
@@ -422,102 +417,10 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
 
     private void connectToCustomService() {
         if (customUrl == null) return;
-        loadingView.setVisibility(View.VISIBLE);
-        web.setVisibility(View.GONE);
-        if (loadingBar != null) loadingBar.setVisibility(View.VISIBLE);
-        if (loadingActionBox != null) {
-            loadingActionBox.removeAllViews();
-            loadingActionBox.setVisibility(View.GONE);
-        }
-        if (loadingText != null) {
-            loadingText.setText("Connecting to " + (customTitle != null ? customTitle : "service") + "...");
-        }
-
-        String serviceId = getIntent() != null ? getIntent().getStringExtra(EXTRA_SERVICE_ID) : null;
-        if (serviceId == null && customUrl != null) {
-            if (customUrl.contains(":8096")) serviceId = "jellyfin";
-            else if (customUrl.contains(":7878")) serviceId = "radarr";
-            else if (customUrl.contains(":8989")) serviceId = "sonarr";
-            else if (customUrl.contains(":9696")) serviceId = "prowlarr";
-            else if (customUrl.contains(":9091")) serviceId = "transmission";
-            else if (customUrl.contains(":5055")) serviceId = "seerr";
-            else if (customUrl.contains(":6767")) serviceId = "bazarr";
-            else if (customUrl.contains(":8686")) serviceId = "lidarr";
-            else if (customUrl.contains(":9117")) serviceId = "jackett";
-        }
-
-        if (serviceId != null) {
-            long waitTimeout = "bazarr".equalsIgnoreCase(serviceId) ? 120000L : 60000L;
-            MediaServiceManager.getInstance(this).ensureServiceReadyAndGetUrl(serviceId, waitTimeout, new MediaServiceManager.ServiceReadyCallback() {
-                @Override
-                public void onReady(String url) {
-                    if (isDestroyed) return;
-                    loaded = true;
-                    loadingView.setVisibility(View.GONE);
-                    web.setVisibility(View.VISIBLE);
-                    web.loadUrl(url != null ? url : customUrl);
-                }
-
-                @Override
-                public void onError(String errorReason) {
-                    if (isDestroyed) return;
-                    if (loadingBar != null) loadingBar.setVisibility(View.GONE);
-                    if (loadingText != null) {
-                        loadingText.setText("Could not connect to " + (customTitle != null ? customTitle : "service") + ":\n" + errorReason);
-                    }
-                    if (loadingActionBox != null) {
-                        loadingActionBox.removeAllViews();
-                        loadingActionBox.setVisibility(View.VISIBLE);
-
-                        Button retryBtn = new Button(JellyfinWebActivity.this);
-                        retryBtn.setText("RETRY");
-                        retryBtn.setTextSize(12f);
-                        retryBtn.setTextColor(Color.BLACK);
-                        retryBtn.setBackgroundColor(COLOR_ACCENT);
-                        retryBtn.setOnClickListener(v -> connectToCustomService());
-                        loadingActionBox.addView(retryBtn);
-
-                        Button forceBtn = new Button(JellyfinWebActivity.this);
-                        forceBtn.setText("LOAD ANYWAY");
-                        forceBtn.setTextSize(12f);
-                        forceBtn.setTextColor(Color.WHITE);
-                        forceBtn.setBackgroundColor(Color.parseColor("#27272A"));
-                        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-2, -2);
-                        fp.leftMargin = dp(10);
-                        forceBtn.setLayoutParams(fp);
-                        forceBtn.setOnClickListener(v -> {
-                            loaded = true;
-                            loadingView.setVisibility(View.GONE);
-                            web.setVisibility(View.VISIBLE);
-                            web.loadUrl(customUrl);
-                        });
-                        loadingActionBox.addView(forceBtn);
-
-                        Button browserBtn = new Button(JellyfinWebActivity.this);
-                        browserBtn.setText("BROWSER");
-                        browserBtn.setTextSize(12f);
-                        browserBtn.setTextColor(Color.WHITE);
-                        browserBtn.setBackgroundColor(Color.parseColor("#27272A"));
-                        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
-                        bp.leftMargin = dp(10);
-                        browserBtn.setLayoutParams(bp);
-                        browserBtn.setOnClickListener(v -> {
-                            try {
-                                Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(customUrl));
-                                startActivity(browserIntent);
-                            } catch (Exception ignored) {}
-                        });
-                        loadingActionBox.addView(browserBtn);
-                    }
-                }
-            });
-        } else {
-            // Direct load if no service ID mapped
-            loaded = true;
-            loadingView.setVisibility(View.GONE);
-            web.setVisibility(View.VISIBLE);
-            web.loadUrl(customUrl);
-        }
+        loaded = true;
+        loadingView.setVisibility(View.GONE);
+        web.setVisibility(View.VISIBLE);
+        web.loadUrl(customUrl);
     }
 
     private void checkServerState(JellyfinController.State state) {
@@ -673,10 +576,6 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
             web.destroy();
             web = null;
         }
-        // Auto-wire media stack debounced if user configured indexers or trackers in web UI
-        try {
-            com.fishbowl.app.services.MediaServiceManager.getInstance(this).scheduleAutoWireDebounced(1500);
-        } catch (Throwable ignored) {}
         super.onDestroy();
     }
 
@@ -712,8 +611,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
             int port = uri.getPort();
             if (host == null) return false;
             boolean isLocal = "127.0.0.1".equals(host) || "localhost".equals(host) || isLocalOrLanHost(host);
-            boolean isAllowedPort = (port == 8096 || port == 7878 || port == 8989 || port == 9696
-                    || port == 9091 || port == 5055 || port == 6767 || port == 8686 || port == 9117);
+            boolean isAllowedPort = (port == 8096);
             return isLocal && isAllowedPort;
         } catch (Throwable t) {
             return false;

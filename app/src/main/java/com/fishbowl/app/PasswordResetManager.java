@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
-import android.os.Environment;
 import android.os.FileObserver;
 import android.util.Log;
 
@@ -15,8 +14,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
-import com.termux.R;
-import com.termux.shared.termux.TermuxConstants;
+import com.fishbowl.app.core.AppPaths;
 
 import org.json.JSONObject;
 
@@ -33,13 +31,15 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Monitors Jellyfin data directory for password reset PIN tokens generated when a user
  * triggers "Forgot Password" on the Jellyfin web client.
  *
- * Automatically mirrors the reset PIN to /sdcard/Fishbowl/password/ with 5-minute auto-deletion,
+ * Writes temporary reset PIN files to app-private storage (filesDir/password_resets/) with 5-minute auto-deletion,
  * and posts a dedicated high-priority system notification with a direct 'COPY PIN' action button.
  */
 public final class PasswordResetManager {
@@ -121,6 +121,8 @@ public final class PasswordResetManager {
     private final Context appContext;
     private final ScheduledExecutorService scheduler;
     private final Set<String> processedPins = new HashSet<>();
+    private final AtomicBoolean fileObserverHealthy = new AtomicBoolean(false);
+    private ScheduledFuture<?> fallbackPollFuture;
     private FileObserver fileObserver;
     private boolean isMonitoring = false;
 
@@ -163,45 +165,115 @@ public final class PasswordResetManager {
     }
 
     /**
-     * Starts continuous monitoring for Jellyfin password reset token files.
+     * Starts event-driven FileObserver monitoring for Jellyfin password reset token files.
+     * Falls back to low-frequency polling only until the share directory exists and inotify attaches.
      */
     public synchronized void startMonitoring() {
         if (isMonitoring) return;
         isMonitoring = true;
 
-        // Periodic background poll every 3 seconds to ensure reliability across all Android versions
-        scheduler.scheduleWithFixedDelay(this::checkAndProcessTokens, 1, 3, TimeUnit.SECONDS);
+        scheduler.execute(() -> {
+            cleanupExpiredPasswordFiles();
+            checkAndProcessTokens();
+        });
 
-        // FileObserver for instantaneous inotify dispatch
+        attachFileObserverLocked();
+        if (!fileObserverHealthy.get() && (fallbackPollFuture == null || fallbackPollFuture.isDone())) {
+            fallbackPollFuture = scheduler.scheduleWithFixedDelay(
+                    this::pollUntilObserverHealthy,
+                    10,
+                    10,
+                    TimeUnit.SECONDS
+            );
+        }
+    }
+
+    private void pollUntilObserverHealthy() {
+        checkAndProcessTokens();
+        synchronized (this) {
+            if (isMonitoring && !fileObserverHealthy.get()) {
+                attachFileObserverLocked();
+            }
+        }
+    }
+
+    private synchronized void attachFileObserverLocked() {
+        if (fileObserverHealthy.get() && fileObserver != null) {
+            cancelFallbackPollingLocked();
+            return;
+        }
         try {
             File jfShareDir = getJellyfinShareDir();
-            if (jfShareDir.exists()) {
-                fileObserver = new FileObserver(jfShareDir.getAbsolutePath(),
-                        FileObserver.CREATE | FileObserver.MOVED_TO | FileObserver.CLOSE_WRITE | FileObserver.DELETE | FileObserver.MOVED_FROM) {
-                    @Override
-                    public void onEvent(int event, String path) {
-                        if (path != null && path.startsWith("passwordreset") && path.endsWith(".json")) {
-                            if ((event & (FileObserver.DELETE | FileObserver.MOVED_FROM)) != 0) {
-                                ActiveResetInfo current = sActiveResetInfo;
-                                if (current != null && current.userName != null) {
-                                    JellyfinAccountManager.removeKnownPassword(appContext, current.userName);
-                                }
-                                clearActiveResetInfo();
-                                notifyResetListeners(null);
-                            } else {
-                                scheduler.execute(PasswordResetManager.this::checkAndProcessTokens);
-                            }
-                        }
-                    }
-                };
-                fileObserver.startWatching();
+            if (!jfShareDir.exists() || !jfShareDir.isDirectory()) {
+                fileObserverHealthy.set(false);
+                return;
             }
+            int mask = FileObserver.CREATE | FileObserver.MOVED_TO | FileObserver.CLOSE_WRITE
+                    | FileObserver.DELETE | FileObserver.MOVED_FROM;
+            FileObserver observer = createFileObserver(jfShareDir, mask);
+            observer.startWatching();
+            this.fileObserver = observer;
+            this.fileObserverHealthy.set(true);
+            cancelFallbackPollingLocked();
+            Log.i(TAG, "FileObserver attached to " + jfShareDir.getAbsolutePath() + " (polling disabled)");
         } catch (Throwable t) {
-            Log.w(TAG, "FileObserver initialization skipped: " + t.getMessage());
+            fileObserverHealthy.set(false);
+            Log.w(TAG, "FileObserver initialization failed, keeping fallback watcher: " + t.getMessage());
         }
+    }
 
-        // Clean up any stale files on startup
-        scheduler.execute(this::cleanupExpiredPasswordFiles);
+    private FileObserver createFileObserver(File dir, int mask) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return new FileObserver(dir, mask) {
+                @Override
+                public void onEvent(int event, String path) {
+                    handleObservedFileEvent(event, path);
+                }
+            };
+        }
+        return createLegacyFileObserver(dir.getAbsolutePath(), mask);
+    }
+
+    @SuppressWarnings("deprecation")
+    private FileObserver createLegacyFileObserver(String path, int mask) {
+        return new FileObserver(path, mask) {
+            @Override
+            public void onEvent(int event, String file) {
+                handleObservedFileEvent(event, file);
+            }
+        };
+    }
+
+    private void handleObservedFileEvent(int event, String path) {
+        if (path != null && path.startsWith("passwordreset") && path.endsWith(".json")) {
+            if ((event & (FileObserver.DELETE | FileObserver.MOVED_FROM)) != 0) {
+                ActiveResetInfo current = sActiveResetInfo;
+                if (current != null && current.userName != null) {
+                    JellyfinAccountManager.removeKnownPassword(appContext, current.userName);
+                }
+                clearActiveResetInfo();
+                notifyResetListeners(null);
+            } else {
+                scheduler.execute(PasswordResetManager.this::checkAndProcessTokens);
+            }
+        }
+    }
+
+    private synchronized void cancelFallbackPollingLocked() {
+        if (fallbackPollFuture != null) {
+            fallbackPollFuture.cancel(false);
+            fallbackPollFuture = null;
+        }
+    }
+
+    boolean isFileObserverActiveForTest() {
+        return fileObserverHealthy.get();
+    }
+
+    boolean hasFallbackPollingScheduledForTest() {
+        synchronized (this) {
+            return fallbackPollFuture != null && !fallbackPollFuture.isDone() && !fallbackPollFuture.isCancelled();
+        }
     }
 
     /**
@@ -210,6 +282,8 @@ public final class PasswordResetManager {
     public synchronized void stopMonitoring() {
         if (!isMonitoring) return;
         isMonitoring = false;
+        fileObserverHealthy.set(false);
+        cancelFallbackPollingLocked();
         if (fileObserver != null) {
             try {
                 fileObserver.stopWatching();
@@ -226,7 +300,7 @@ public final class PasswordResetManager {
     }
 
     private File getJellyfinShareDir() {
-        return new File(TermuxConstants.TERMUX_HOME_DIR, ".local/share/jellyfin");
+        return new File(AppPaths.getHomeDir(), ".local/share/jellyfin");
     }
 
     public File getPasswordDirectory() {
@@ -241,7 +315,7 @@ public final class PasswordResetManager {
      * Legacy compatibility accessor; redirects to app-private storage.
      */
     public static File getPasswordDirectory(Context context) {
-        File baseDir = (context != null) ? context.getFilesDir() : new File(TermuxConstants.TERMUX_HOME_DIR, ".fishbowl");
+        File baseDir = (context != null) ? context.getFilesDir() : new File(AppPaths.getHomeDir(), ".fishbowl");
         File passDir = new File(baseDir, "password_resets");
         if (!passDir.exists()) {
             passDir.mkdirs();
@@ -293,7 +367,7 @@ public final class PasswordResetManager {
 
             Log.i(TAG, "Active Jellyfin Password Reset PIN detected for user: " + userName);
 
-            // 1. Write PIN to /sdcard/FishbowlMedia/password/jellyfin_password_reset_pin.txt
+            // 1. Write PIN to app-private filesDir/password_resets/jellyfin_password_reset_pin.txt
             File passwordDir = getPasswordDirectory();
             File pinTextFile = new File(passwordDir, "jellyfin_password_reset_pin.txt");
             File userPinTextFile = new File(passwordDir, "jellyfin_password_reset_" + userName + ".txt");
@@ -461,11 +535,12 @@ public final class PasswordResetManager {
                     pFlags
             );
 
+            File passwordDir = getPasswordDirectory();
             String title = "Jellyfin Password Reset PIN: " + pin;
             String shortText = "User: " + userName + " | PIN: " + pin + " (Expires in 5 min)";
             String detailedText = "Username: " + userName + "\n"
                     + "Reset PIN: " + pin + "\n"
-                    + "Saved in: /sdcard/FishbowlMedia/password/\n"
+                    + "Saved in: " + passwordDir.getAbsolutePath() + "\n"
                     + "Expires in 5 minutes. Tap 'COPY PIN' below.";
 
             NotificationCompat.Builder builder = new NotificationCompat.Builder(appContext, CHANNEL_ID)

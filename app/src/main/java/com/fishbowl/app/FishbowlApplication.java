@@ -1,18 +1,18 @@
 package com.fishbowl.app;
 
+import android.app.Application;
 import android.content.Context;
 import android.util.Log;
 
-import com.termux.app.TermuxApplication;
+import com.fishbowl.app.core.AppPaths;
 
 /**
- * Native Android Application class for FishBowl Media Server.
+ * Native Android Application class for Fishbowl Media Server.
  *
- * Coordinates standalone application lifecycle, background runtime preparation,
- * external media storage initialization (/storage/emulated/0/FishbowlMedia),
- * and non-root execution environment safety.
+ * Keeps cold process startup non-blocking while initializing canonical app paths
+ * and delegating runtime/storage setup off the main thread.
  */
-public class FishbowlApplication extends TermuxApplication {
+public class FishbowlApplication extends Application {
 
     private static final String TAG = "FishbowlApplication";
     private static FishbowlApplication sInstance;
@@ -25,15 +25,8 @@ public class FishbowlApplication extends TermuxApplication {
     public void onCreate() {
         sInstance = this;
         super.onCreate();
-
         Context context = getApplicationContext();
-        Log.i(TAG, "Initializing FishBowl standalone media server application");
-
-        try {
-            // Scaffold and ensure core unified external storage paths
-            MediaStorageManager.getInstance(context).initializeOnLaunch(context);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to initialize unified FishbowlMedia storage directories", e);
-        }
+        AppPaths.init(context);
+        Log.i(TAG, "Fishbowl standalone application ready");
     }
 }

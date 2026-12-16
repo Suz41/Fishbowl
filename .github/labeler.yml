@@ -13,7 +13,3 @@ ui:
 backend:
   - changed-files:
       - any-glob-to-any-file: ['app/src/main/java/com/fishbowl/app/JellyfinController.java', 'app/src/main/java/com/fishbowl/app/JellyfinBootstrapper.java', 'app/src/main/java/com/fishbowl/app/JellyfinServerService.java']
-
-termux:
-  - changed-files:
-      - any-glob-to-any-file: ['terminal-emulator/**', 'terminal-view/**', 'termux-shared/**', 'app/src/main/cpp/**']

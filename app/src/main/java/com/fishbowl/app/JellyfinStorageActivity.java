@@ -1,7 +1,5 @@
 package com.fishbowl.app;
 
-import com.termux.R;
-
 import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -40,6 +38,8 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+
+import com.fishbowl.app.storage.StorageHealthChecker;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -307,7 +307,11 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
         p.bottomMargin = dp(14);
         banner.setLayoutParams(p);
 
-        boolean hasPermission = checkStoragePermission();
+        StorageHealthChecker.StorageAuditSummary audit = StorageHealthChecker.auditStorage(
+                this,
+                prefs != null ? prefs.getStringSet("saved_folders", new HashSet<>()) : Collections.emptySet()
+        );
+        boolean hasPermission = audit.getHasAllFilesPermission();
 
         if (hasPermission) {
             LinearLayout row = new LinearLayout(this);
@@ -343,6 +347,24 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
             Button grantBtn = createPillButton("GRANT ALL-FILES ACCESS", COLOR_ACCENT, Color.WHITE);
             grantBtn.setOnClickListener(v -> requestStoragePermission());
             banner.addView(grantBtn);
+        }
+
+        if (audit.getRevokedOrBlockedCount() > 0 || audit.getUnavailableDriveCount() > 0) {
+            TextView folderAlert = new TextView(this);
+            StringBuilder alertMsg = new StringBuilder();
+            if (audit.getUnavailableDriveCount() > 0) {
+                alertMsg.append(audit.getUnavailableDriveCount())
+                        .append(" saved folder(s) belong to a disconnected or unavailable drive. ");
+            }
+            if (audit.getRevokedOrBlockedCount() > 0) {
+                alertMsg.append(audit.getRevokedOrBlockedCount())
+                        .append(" saved folder(s) lost storage access or are blocked from native POSIX reads.");
+            }
+            folderAlert.setText(alertMsg.toString().trim());
+            folderAlert.setTextSize(11.5f);
+            folderAlert.setTextColor(COLOR_WARNING);
+            folderAlert.setPadding(0, dp(8), 0, 0);
+            banner.addView(folderAlert);
         }
 
         return banner;
@@ -662,19 +684,12 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
             return;
         }
 
-        Set<String> normalizedSet = new LinkedHashSet<>();
-        boolean migrationNeeded = false;
-        for (String s : rawSavedSet) {
-            String norm = StorageDriveHelper.normalizeStoragePath(s);
-            normalizedSet.add(norm);
-            if (!norm.equals(s)) migrationNeeded = true;
-        }
-        if (migrationNeeded) {
-            prefs.edit().putStringSet("saved_folders", normalizedSet).apply();
+        List<String> list = StorageHealthChecker.deduplicateAndNormalizePaths(rawSavedSet);
+        if (list.size() != rawSavedSet.size()) {
+            prefs.edit().putStringSet("saved_folders", new LinkedHashSet<>(list)).apply();
         }
 
-        List<String> list = new ArrayList<>(normalizedSet);
-        Collections.sort(list);
+        List<StorageDriveHelper.DriveInfo> mountedDrives = StorageDriveHelper.getMountedDrives(this);
 
         for (String path : list) {
             LinearLayout row = new LinearLayout(this);
@@ -696,10 +711,14 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
             pathTv.setTextColor(COLOR_TEXT_PRIMARY);
             infoCol.addView(pathTv);
 
+            StorageHealthChecker.FolderHealth health = StorageHealthChecker.inspectFolder(this, path, mountedDrives);
             StorageDriveHelper.PathVerification vCheck = StorageDriveHelper.verifyPath(this, path);
             TextView statusTv = new TextView(this);
             statusTv.setTextSize(10);
-            if (vCheck.isSafVerified && !vCheck.posixAccessible) {
+            if (health.getStatus() == StorageHealthChecker.FolderStatus.DRIVE_UNAVAILABLE) {
+                statusTv.setText("Drive unavailable / disconnected (reference saved)");
+                statusTv.setTextColor(COLOR_WARNING);
+            } else if (vCheck.isSafVerified && !vCheck.posixAccessible) {
                 statusTv.setText(vCheck.mediaFileCount + " media files (SAF only - POSIX blocked for Jellyfin)");
                 statusTv.setTextColor(COLOR_WARNING);
             } else if (vCheck.isAppSpecific && vCheck.posixAccessible) {
@@ -708,8 +727,9 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
             } else if (!vCheck.exists) {
                 statusTv.setText("Not detected on disk (Grant SAF or verify path)");
                 statusTv.setTextColor(COLOR_WARNING);
-            } else if (vCheck.hasPermissionError || !vCheck.canRead || !vCheck.posixAccessible) {
-                statusTv.setText("Permission blocked by SELinux / Scoped Storage");
+            } else if (health.getStatus() == StorageHealthChecker.FolderStatus.PERMISSION_REVOKED
+                    || vCheck.hasPermissionError || !vCheck.canRead || !vCheck.posixAccessible) {
+                statusTv.setText("Permission blocked or revoked by Scoped Storage");
                 statusTv.setTextColor(COLOR_DANGER);
             } else if (vCheck.mediaFileCount == 0) {
                 statusTv.setText("0 media files detected");
@@ -759,17 +779,26 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
     }
 
     private void removeSavedFolder(String path) {
-        String normPath = StorageDriveHelper.normalizeStoragePath(path);
-        Set<String> rawSet = prefs.getStringSet("saved_folders", new HashSet<>());
-        Set<String> set = new LinkedHashSet<>();
-        for (String s : rawSet) {
-            String norm = StorageDriveHelper.normalizeStoragePath(s);
-            if (!norm.equalsIgnoreCase(normPath)) {
-                set.add(norm);
-            }
-        }
-        prefs.edit().putStringSet("saved_folders", set).apply();
-        renderSavedFolders();
+        final String normPath = StorageDriveHelper.normalizeStoragePath(path);
+        new AlertDialog.Builder(this)
+                .setTitle("Remove Folder Reference?")
+                .setMessage("Unlink from saved list:\n" + normPath + "\n\nYour media files on disk will NEVER be deleted.")
+                .setPositiveButton("REMOVE REFERENCE", (dialog, which) -> {
+                    Set<String> rawSet = prefs.getStringSet("saved_folders", new HashSet<>());
+                    Set<String> set = new LinkedHashSet<>();
+                    for (String s : rawSet) {
+                        String norm = StorageDriveHelper.normalizeStoragePath(s);
+                        if (!norm.equalsIgnoreCase(normPath)) {
+                            set.add(norm);
+                        }
+                    }
+                    prefs.edit().putStringSet("saved_folders", set).apply();
+                    renderSavedFolders();
+                    refreshUI();
+                    Toast.makeText(this, "Folder reference removed (media files untouched).", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("CANCEL", null)
+                .show();
     }
 
     private void copyPathToClipboard(String path) {

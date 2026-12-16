@@ -5,7 +5,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
-import com.fishbowl.app.services.MediaServiceManager
+import com.fishbowl.app.JellyfinController
 
 /**
  * Lightweight, non-intrusive diagnostics monitor for storage thresholds and thermal state.
@@ -26,13 +26,11 @@ class ResourceMonitor(private val context: Context) {
             internalStorageTotal = stat.totalBytes
         } catch (_: Exception) {}
 
-        var activeServices = 0
-        try {
-            val sm = MediaServiceManager.getInstance(context)
-            if (sm != null) {
-                activeServices = sm.getRunningServicesCount()
-            }
-        } catch (_: Exception) {}
+        val activeServices = try {
+            if (JellyfinController.getInstance()?.isRunning == true) 1 else 0
+        } catch (_: Exception) {
+            0
+        }
 
         return SystemResourceSnapshot(
             internalStorageFreeBytes = internalStorageFree,

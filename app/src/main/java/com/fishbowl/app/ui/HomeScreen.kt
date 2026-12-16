@@ -1,0 +1,1197 @@
+package com.fishbowl.app.ui
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import com.fishbowl.app.BackupRestoreManager
+import com.fishbowl.app.BuildConfig
+import com.fishbowl.app.JellyfinBootstrapper
+import com.fishbowl.app.JellyfinController
+import com.fishbowl.app.JellyfinServerService
+import com.fishbowl.app.JellyfinWebActivity
+import com.fishbowl.app.NetworkUtils
+import com.fishbowl.app.PasswordResetManager
+import com.fishbowl.app.R
+import com.fishbowl.app.core.AppPaths
+import com.fishbowl.app.importer.MovieImportActivity
+import com.fishbowl.app.security.FishbowlSecurityManager
+import com.fishbowl.app.widget.FishbowlWidgetProvider
+import com.fishbowl.app.FishbowlQuickSettingsTileService
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.ExecutorService
+
+/**
+ * Modular Kotlin UI screen for Tab 0 (Home Dashboard, streaming endpoints, startup progress,
+ * error explanation banner, and bottom server control dock).
+ */
+class HomeScreen(
+    private val activity: Activity,
+    private val controller: JellyfinController?,
+    private val bgExecutor: ExecutorService,
+    private val onServerAction: ServerActionCallback,
+    private val onReinstallRuntime: Runnable,
+    private val onClearCache: Runnable,
+    private val onOpenLogsTab: Runnable
+) {
+    fun interface ServerActionCallback {
+        fun onAction(action: String)
+    }
+
+    data class ErrorSummary(
+        val category: String,
+        val whatHappened: String,
+        val whyItHappened: String,
+        val howToFix: String,
+        val isStorageFull: Boolean
+    )
+
+    companion object {
+        private const val BUTTON_DEBOUNCE_MS = 1500L
+        private const val STARTUP_READY_GRACE_MS = 1500L
+
+        @JvmStatic
+        fun formatUptime(uptimeSeconds: Long): String {
+            val safe = maxOf(0L, uptimeSeconds)
+            val h = safe / 3600
+            val m = (safe % 3600) / 60
+            val s = safe % 60
+            return when {
+                h > 0 -> String.format(Locale.ROOT, "%dh %dm %ds", h, m, s)
+                m > 0 -> String.format(Locale.ROOT, "%dm %ds", m, s)
+                else -> String.format(Locale.ROOT, "%ds", s)
+            }
+        }
+
+        @JvmStatic
+        fun classifyError(
+            state: JellyfinController.State,
+            lastError: String?,
+            availableInternalMb: Long
+        ): ErrorSummary {
+            val errStr = lastError.orEmpty()
+            val lower = errStr.lowercase(Locale.ROOT)
+            val isStorageFull = availableInternalMb < 50 ||
+                lower.contains("storage is full") ||
+                lower.contains("disk is full") ||
+                lower.contains("sqlite_full") ||
+                lower.contains("enospc")
+
+            if (isStorageFull) {
+                return ErrorSummary(
+                    category = "STORAGE FULL",
+                    whatHappened = "Phone internal storage is nearly full (< 50 MB free).",
+                    whyItHappened = "Jellyfin needs free storage to write its database and logs safely.",
+                    howToFix = "1. Tap CLEAR CACHE & FREE SPACE below.\n2. Free space in Android Storage Settings.\n3. Start the server again once at least 100 MB is free.",
+                    isStorageFull = true
+                )
+            }
+
+            return when {
+                errStr.contains("8096") || lower.contains("port") -> ErrorSummary(
+                    category = "PORT IN USE",
+                    whatHappened = "Jellyfin port 8096 is already being used by another process.",
+                    whyItHappened = "A previous server instance or another app is holding TCP port 8096.",
+                    howToFix = "1. Tap START SERVER or RESTART to reclaim the port.\n2. Close any duplicate media server apps.",
+                    isStorageFull = false
+                )
+                state == JellyfinController.State.CRASH_LOOP || lower.contains("crash loop") -> ErrorSummary(
+                    category = "CRASH LOOP",
+                    whatHappened = "Jellyfin stopped repeatedly during startup.",
+                    whyItHappened = "Repeated startup failures triggered crash-loop protection to avoid battery drain.",
+                    howToFix = "1. Tap RESET CRASH LOOP below.\n2. Check the Logs tab for details.\n3. Use Settings -> Clean Reinstall Runtime if runtime files look damaged.",
+                    isStorageFull = false
+                )
+                lower.contains("bootstrap") || lower.contains("extract") || lower.contains("runtime") -> ErrorSummary(
+                    category = "SETUP ERROR",
+                    whatHappened = "Jellyfin runtime setup did not finish cleanly.",
+                    whyItHappened = "Archive extraction was interrupted or device storage ran low.",
+                    howToFix = "1. Keep at least 1 GB free internal storage.\n2. Check Storage permission in Settings.\n3. Tap REINSTALL RUNTIME to unpack fresh files.",
+                    isStorageFull = false
+                )
+                errStr.contains("139") || errStr.contains("137") || lower.contains("sigkill") || lower.contains("sigsegv") -> ErrorSummary(
+                    category = "STOPPED BY ANDROID",
+                    whatHappened = "Android stopped the Jellyfin process in the background.",
+                    whyItHappened = "Android battery management or low RAM closed the background server.",
+                    howToFix = "1. Tap START SERVER to launch again.\n2. Enable Battery Optimization Exemption in Settings.",
+                    isStorageFull = false
+                )
+                else -> ErrorSummary(
+                    category = "STARTUP ISSUE",
+                    whatHappened = "Jellyfin exited before finishing startup (${state.name}).",
+                    whyItHappened = if (errStr.isEmpty()) "The server did not finish responding on port 8096." else errStr,
+                    howToFix = "1. Tap START SERVER to try again.\n2. Review the Logs tab or copy details for support.",
+                    isStorageFull = false
+                )
+            }
+        }
+    }
+
+    private var statusBadge: TextView? = null
+    private var healthUptimeText: TextView? = null
+    private var clientEndpointsContainer: LinearLayout? = null
+    private var lanIpValueText: TextView? = null
+    private var homeLinkedAccountValueText: TextView? = null
+    private var btnCopyLinkedAccount: ImageView? = null
+    private var rowAccountView: View? = null
+
+    private var startupProgressCard: View? = null
+    private var startupProgressHeader: TextView? = null
+    private var startupProgressBar: ProgressBar? = null
+    private var txtStage1: TextView? = null
+    private var txtStage2: TextView? = null
+    private var txtStage3: TextView? = null
+    private var txtStage4: TextView? = null
+    private var txtStage5: TextView? = null
+
+    private var errorDiagnosticCard: View? = null
+    private var errorCardCategoryText: TextView? = null
+    private var errorCardWhatText: TextView? = null
+    private var errorCardWhyText: TextView? = null
+    private var errorCardFixText: TextView? = null
+    private var errorCardRawText: TextView? = null
+    private var btnErrorClearCache: Button? = null
+    private var btnErrorOpenStorage: Button? = null
+
+    private var btnOpenJellyfin: Button? = null
+    private var btnStartServer: Button? = null
+    private var btnStopServer: Button? = null
+    private var btnRestartServer: Button? = null
+    private var btnResetCrash: Button? = null
+    private var btnReinstallRuntime: Button? = null
+
+    private var homePasswordResetBanner: View? = null
+    private var resetBannerUserText: TextView? = null
+    private var resetBannerPinText: TextView? = null
+    private var resetBannerTimerText: TextView? = null
+    private val countdownHandler = Handler(Looper.getMainLooper())
+    private var countdownRunnable: Runnable? = null
+
+    private val restartHandler = Handler(Looper.getMainLooper())
+    private val startupPollerHandler = Handler(Looper.getMainLooper())
+    private val startupProgressPoller = Runnable { renderState() }
+
+    private var lastButtonActionTimestamp = 0L
+    private var startupCompletedTimeMs = 0L
+    private var errorCardDismissed = false
+    private var hasShownErrorPopupForIncident = false
+    private var lastPoppedIncident = ""
+
+    @Volatile
+    private var cachedCleanAccountUsername: String? = null
+    private var cachedRawLanIp: String? = null
+    private var cachedRawTailscaleIp: String? = null
+
+    fun buildView(): View {
+        val root = FrameLayout(activity).apply {
+            setBackgroundColor(UiStyle.COLOR_BG)
+        }
+
+        val scroll = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isSmoothScrollingEnabled = true
+            isFillViewport = true
+            setBackgroundColor(UiStyle.COLOR_BG)
+            setPadding(UiStyle.dp(activity, 20), UiStyle.dp(activity, 16), UiStyle.dp(activity, 20), UiStyle.dp(activity, 130))
+            clipToPadding = false
+        }
+
+        val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        homePasswordResetBanner = buildPasswordResetBanner()
+        layout.addView(homePasswordResetBanner)
+        layout.addView(buildServerHeroSection())
+        layout.addView(UiStyle.createSpacer(activity, 14))
+        layout.addView(buildClientStreamingIpsSection())
+        layout.addView(buildToolsSection())
+
+        startupProgressCard = buildRealStartupProgressCard()
+        layout.addView(startupProgressCard)
+
+        errorDiagnosticCard = buildErrorDiagnosticCard()
+        layout.addView(errorDiagnosticCard)
+
+        scroll.addView(layout)
+        root.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        val dock = buildActionDock()
+        root.addView(dock, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.BOTTOM
+        })
+
+        return root
+    }
+
+    fun cancelTimers() {
+        countdownRunnable?.let { countdownHandler.removeCallbacks(it) }
+        countdownHandler.removeCallbacksAndMessages(null)
+        startupPollerHandler.removeCallbacksAndMessages(null)
+        restartHandler.removeCallbacksAndMessages(null)
+    }
+
+    fun onServerActionTriggered(action: String) {
+        if (JellyfinServerService.ACTION_STOP_JELLYFIN == action || JellyfinServerService.ACTION_STOP_ALL == action) {
+            startupCompletedTimeMs = 0L
+            startupPollerHandler.removeCallbacks(startupProgressPoller)
+        }
+    }
+
+    fun updateUptime(uptimeSeconds: Long) {
+        healthUptimeText?.text = formatUptime(uptimeSeconds)
+    }
+
+    fun updateEndpoints(rawLan: String?, rawTailscale: String?) {
+        cachedRawLanIp = rawLan
+        cachedRawTailscaleIp = rawTailscale
+        if (clientEndpointsContainer != null) {
+            renderClientStreamingEndpoints(rawLan, rawTailscale)
+        } else if (lanIpValueText != null) {
+            lanIpValueText?.text = if (rawLan.isNullOrEmpty()) "Wi-Fi not connected" else "$rawLan:8096"
+        }
+    }
+
+    fun refreshAccountsAsync() {
+        if (homeLinkedAccountValueText == null) return
+        bgExecutor.execute {
+            val users = FishbowlSecurityManager.getRegisteredUsers(activity)
+            activity.runOnUiThread {
+                val tv = homeLinkedAccountValueText ?: return@runOnUiThread
+                val dotAccount = rowAccountView?.findViewWithTag<View>("dot_account")
+                if (users.isNullOrEmpty()) {
+                    cachedCleanAccountUsername = null
+                    tv.text = "No account configured"
+                    tv.setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                    setEndpointCopyState(btnCopyLinkedAccount, rowAccountView, dotAccount, false)
+                } else {
+                    val sb = StringBuilder()
+                    val cleanSb = StringBuilder()
+                    users.forEachIndexed { i, u ->
+                        if (i > 0) {
+                            sb.append(", ")
+                            cleanSb.append(", ")
+                        }
+                        sb.append(u.username)
+                        cleanSb.append(u.username)
+                        if (u.isAdmin) sb.append(" (Admin)")
+                    }
+                    cachedCleanAccountUsername = cleanSb.toString()
+                    tv.text = sb.toString()
+                    tv.setTextColor(0xFFE4E4E7.toInt())
+                    setEndpointCopyState(btnCopyLinkedAccount, rowAccountView, dotAccount, true)
+                }
+            }
+        }
+    }
+
+    fun updatePasswordResetBanner(info: PasswordResetManager.ActiveResetInfo?) {
+        val banner = homePasswordResetBanner ?: return
+        countdownRunnable?.let { countdownHandler.removeCallbacks(it) }
+        countdownRunnable = null
+
+        if (info == null || info.isExpired) {
+            banner.visibility = View.GONE
+            return
+        }
+
+        banner.visibility = View.VISIBLE
+        resetBannerUserText?.text = "Password reset requested for user: ${info.userName?.takeIf { it.isNotEmpty() } ?: "Administrator"}"
+        resetBannerPinText?.text = info.pin ?: "----"
+
+        val tick = object : Runnable {
+            override fun run() {
+                val current = PasswordResetManager.getActiveResetInfo()
+                if (current == null || current.isExpired) {
+                    banner.visibility = View.GONE
+                    return
+                }
+                val remSec = current.remainingSeconds
+                resetBannerTimerText?.text = String.format(Locale.ROOT, "Expires in %02d:%02d", remSec / 60, remSec % 60)
+                if (remSec > 0) {
+                    countdownHandler.postDelayed(this, 1000)
+                } else {
+                    banner.visibility = View.GONE
+                }
+            }
+        }
+        countdownRunnable = tick
+        tick.run()
+    }
+
+    fun renderState() {
+        val ctrl = controller ?: return
+        val state = ctrl.state
+        val stage = ctrl.startupStage
+
+        statusBadge?.let { badge ->
+            val (color, label) = when (state) {
+                JellyfinController.State.RUNNING -> UiStyle.COLOR_SUCCESS to "SERVER RUNNING"
+                JellyfinController.State.STARTING -> UiStyle.COLOR_WARNING to "STARTING SERVER"
+                JellyfinController.State.INITIALIZING -> UiStyle.COLOR_WARNING to "INITIALIZING RUNTIME"
+                JellyfinController.State.STOPPING -> 0xFFF97316.toInt() to "STOPPING SERVER"
+                JellyfinController.State.UNINITIALIZED, JellyfinController.State.STOPPED -> 0xFFA1A1AA.toInt() to "SERVER STOPPED"
+                JellyfinController.State.CRASHED, JellyfinController.State.FAILED -> UiStyle.COLOR_DANGER to "SERVER FAILED"
+                JellyfinController.State.CRASH_LOOP -> UiStyle.COLOR_DANGER to "CRASH LOOP DETECTED"
+                else -> UiStyle.COLOR_WARNING to state.name
+            }
+            badge.text = "● $label"
+            badge.setTextColor(color)
+            badge.background = null
+            badge.setPadding(0, 0, 0, 0)
+        }
+
+        renderStartupProgressCard(state, stage)
+        updateErrorDiagnosticCard(state)
+        checkAndShowErrorPopup(state, ctrl.lastError)
+
+        val isReady = state == JellyfinController.State.RUNNING && stage == JellyfinController.StartupStage.READY
+        val busy = state == JellyfinController.State.INITIALIZING || state == JellyfinController.State.STARTING || state == JellyfinController.State.STOPPING
+        val crashLoop = state == JellyfinController.State.CRASH_LOOP
+        val failed = state == JellyfinController.State.FAILED || state == JellyfinController.State.CRASHED
+
+        btnOpenJellyfin?.let { btn ->
+            if (state == JellyfinController.State.RUNNING) {
+                btn.visibility = View.VISIBLE
+                if (isReady) {
+                    UiStyle.applySolidButtonStyle(activity, btn, "OPEN JELLYFIN", Color.WHITE, Color.BLACK, true)
+                } else {
+                    UiStyle.applySolidButtonStyle(activity, btn, "STARTING WEB UI...", 0xFF27272A.toInt(), Color.WHITE, false)
+                }
+            } else {
+                btn.visibility = View.GONE
+            }
+        }
+
+        btnStartServer?.let { btn ->
+            if (state == JellyfinController.State.RUNNING) {
+                btn.visibility = View.GONE
+            } else {
+                btn.visibility = View.VISIBLE
+                when {
+                    state == JellyfinController.State.STARTING || state == JellyfinController.State.INITIALIZING ->
+                        UiStyle.applySolidButtonStyle(activity, btn, "STARTING SERVER...", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
+                    state == JellyfinController.State.STOPPING ->
+                        UiStyle.applySolidButtonStyle(activity, btn, "STOPPING SERVER...", 0xFF27272A.toInt(), 0xFFF43F5E.toInt(), false)
+                    crashLoop ->
+                        UiStyle.applySolidButtonStyle(activity, btn, "SERVER CRASHED", 0xFF3F1D24.toInt(), UiStyle.COLOR_DANGER, false)
+                    failed ->
+                        UiStyle.applySolidButtonStyle(activity, btn, "RETRY START SERVER", UiStyle.COLOR_DANGER, Color.WHITE, true)
+                    !JellyfinBootstrapper.isInitialized(activity) ->
+                        UiStyle.applySolidButtonStyle(activity, btn, "SETUP / RETRY INSTALL", Color.WHITE, Color.BLACK, true)
+                    else ->
+                        UiStyle.applySolidButtonStyle(activity, btn, "START SERVER", Color.WHITE, Color.BLACK, true)
+                }
+            }
+        }
+
+        btnStopServer?.let { btn ->
+            if (state == JellyfinController.State.RUNNING) {
+                UiStyle.applyDockButtonStyle(activity, btn, "Stop", 0xFFE11D48.toInt(), Color.WHITE, true)
+            } else {
+                UiStyle.applyDockButtonStyle(activity, btn, "Stop", 0xFF18181B.toInt(), 0xFF52525B.toInt(), false)
+            }
+        }
+
+        btnRestartServer?.let { btn ->
+            val canRestart = !busy && !crashLoop && state == JellyfinController.State.RUNNING
+            if (canRestart) {
+                UiStyle.applyDockButtonStyle(activity, btn, "Restart", 0xFF27272A.toInt(), Color.WHITE, true)
+            } else {
+                UiStyle.applyDockButtonStyle(activity, btn, "Restart", 0xFF18181B.toInt(), 0xFF52525B.toInt(), false)
+            }
+        }
+
+        btnResetCrash?.let { btn ->
+            if (crashLoop) {
+                btn.visibility = View.VISIBLE
+                val dbCorrupt = !BackupRestoreManager.isDatabaseHealthy(File(AppPaths.homeDir, ".local/share/jellyfin/data/jellyfin.db"))
+                btn.text = if (dbCorrupt) "AUTO-HEAL DATABASE & RESTART" else "RESET CRASH LOOP & RESTART"
+            } else {
+                btn.visibility = View.GONE
+            }
+        }
+
+        btnReinstallRuntime?.let { btn ->
+            val showReinstall = failed || !JellyfinBootstrapper.isInitialized(activity)
+            btn.visibility = if (showReinstall) View.VISIBLE else View.GONE
+            btn.isEnabled = !busy
+        }
+
+        FishbowlWidgetProvider.updateAllWidgets(activity)
+        FishbowlQuickSettingsTileService.requestTileUpdate(activity)
+    }
+
+    private fun renderStartupProgressCard(state: JellyfinController.State, stage: JellyfinController.StartupStage) {
+        val card = startupProgressCard ?: return
+        val ctrl = controller ?: return
+        val initialized = JellyfinBootstrapper.isInitialized(activity)
+        val isStarting = state == JellyfinController.State.INITIALIZING || state == JellyfinController.State.STARTING
+
+        if (state != JellyfinController.State.RUNNING) {
+            if (!isStarting) startupCompletedTimeMs = 0L
+        } else if (stage == JellyfinController.StartupStage.READY && startupCompletedTimeMs == 0L) {
+            startupCompletedTimeMs = System.currentTimeMillis()
+        }
+
+        val isJustReady = state == JellyfinController.State.RUNNING &&
+            stage == JellyfinController.StartupStage.READY &&
+            startupCompletedTimeMs > 0 &&
+            (System.currentTimeMillis() - startupCompletedTimeMs < STARTUP_READY_GRACE_MS)
+
+        val showStartupProgress = isStarting || isJustReady
+        card.visibility = if (showStartupProgress) View.VISIBLE else View.GONE
+        if (!showStartupProgress) return
+
+        startupProgressHeader?.text = if (isJustReady) "FishBowl Server Ready" else "Starting FishBowl Server..."
+        startupProgressBar?.let { pb ->
+            if (isJustReady) {
+                pb.isIndeterminate = false
+                pb.progress = 100
+            } else {
+                pb.isIndeterminate = true
+            }
+        }
+
+        val bMsg = ctrl.bootstrapProgressMessage
+        val bPct = ctrl.bootstrapProgressPercent
+        val isRuntimeDone = initialized || bPct == 100 || stage.ordinal > JellyfinController.StartupStage.STARTING_RUNTIME.ordinal || state == JellyfinController.State.RUNNING
+        val stage1Label = when {
+            !bMsg.isNullOrEmpty() -> "1. $bMsg ($bPct%)"
+            initialized -> "1. Runtime environment ready"
+            else -> "1. Starting runtime environment"
+        }
+
+        updateStageRow(txtStage1, stage1Label, isRuntimeDone, !isRuntimeDone && (stage == JellyfinController.StartupStage.STARTING_RUNTIME || state == JellyfinController.State.INITIALIZING))
+        updateStageRow(txtStage2, "2. Launching FishBowl core server process", stage.ordinal > JellyfinController.StartupStage.LAUNCHING_SERVER.ordinal || state == JellyfinController.State.RUNNING, stage == JellyfinController.StartupStage.LAUNCHING_SERVER && state != JellyfinController.State.RUNNING)
+        updateStageRow(txtStage3, "3. Waiting for server (binding port 8096)", stage.ordinal > JellyfinController.StartupStage.WAITING_FOR_SERVER.ordinal || state == JellyfinController.State.RUNNING, stage == JellyfinController.StartupStage.WAITING_FOR_SERVER && state != JellyfinController.State.RUNNING)
+        updateStageRow(txtStage4, "4. Checking readiness & migrating database", stage.ordinal > JellyfinController.StartupStage.CHECKING_READINESS.ordinal || state == JellyfinController.State.RUNNING, stage == JellyfinController.StartupStage.CHECKING_READINESS && state != JellyfinController.State.RUNNING)
+        updateStageRow(txtStage5, "5. Ready (Server running)", stage == JellyfinController.StartupStage.READY || state == JellyfinController.State.RUNNING, false)
+
+        if (isStarting) {
+            startupPollerHandler.removeCallbacks(startupProgressPoller)
+            startupPollerHandler.postDelayed(startupProgressPoller, 500)
+        } else if (isJustReady) {
+            val remaining = STARTUP_READY_GRACE_MS - (System.currentTimeMillis() - startupCompletedTimeMs)
+            startupPollerHandler.removeCallbacks(startupProgressPoller)
+            startupPollerHandler.postDelayed(startupProgressPoller, maxOf(100L, remaining + 50L))
+        }
+    }
+
+    private fun updateStageRow(tv: TextView?, label: String, completed: Boolean, active: Boolean) {
+        tv ?: return
+        when {
+            completed -> {
+                tv.text = "[READY]  $label"
+                tv.setTextColor(0xFF81C784.toInt())
+            }
+            active -> {
+                tv.text = "[IN PROGRESS]  $label"
+                tv.setTextColor(UiStyle.COLOR_WARNING)
+            }
+            else -> {
+                tv.text = "[WAITING]  $label"
+                tv.setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            }
+        }
+    }
+
+    private fun buildPasswordResetBanner(): View {
+        val banner = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiStyle.dp(activity, 16), UiStyle.dp(activity, 14), UiStyle.dp(activity, 16), UiStyle.dp(activity, 14))
+            background = UiStyle.borderedRoundedDrawable(0xFF1C1917.toInt(), 0xFFEF4444.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 12))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiStyle.dp(activity, 14) }
+            visibility = View.GONE
+        }
+
+        val top = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(activity).apply {
+                text = "EMERGENCY PASSWORD RESET ACTIVE"
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(0xFFF87171.toInt())
+            }, LinearLayout.LayoutParams(0, -2, 1.0f))
+
+            resetBannerTimerText = TextView(activity).apply {
+                text = "Expires in 05:00"
+                textSize = 10f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(0xFFEF4444.toInt())
+                setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 2), UiStyle.dp(activity, 6), UiStyle.dp(activity, 2))
+                background = UiStyle.borderedRoundedDrawable(0xFF450A0A.toInt(), 0xFFDC2626.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 4))
+            }
+            addView(resetBannerTimerText)
+        }
+        banner.addView(top)
+
+        resetBannerUserText = TextView(activity).apply {
+            text = "Password reset requested on Jellyfin Web client."
+            textSize = 11.5f
+            setTextColor(0xFFD4D4D8.toInt())
+            setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 6))
+        }
+        banner.addView(resetBannerUserText)
+
+        val pinBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 8), UiStyle.dp(activity, 12), UiStyle.dp(activity, 8))
+            background = UiStyle.borderedRoundedDrawable(0xFF09090B.toInt(), 0xFF7F1D1D.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = UiStyle.dp(activity, 4)
+                bottomMargin = UiStyle.dp(activity, 10)
+            }
+            addView(TextView(activity).apply {
+                text = "ONE-TIME RESET PIN CODE"
+                textSize = 9f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                letterSpacing = 0.08f
+            })
+            resetBannerPinText = TextView(activity).apply {
+                text = "----"
+                textSize = 24f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(0xFFFCA5A5.toInt())
+                letterSpacing = 0.2f
+                setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 2))
+            }
+            addView(resetBannerPinText)
+        }
+        banner.addView(pinBox)
+
+        val btnRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val btnCopyPin = UiStyle.createActionButton(activity, "COPY PIN", 0xFFDC2626.toInt(), Color.WHITE).apply {
+            textSize = 10f
+            setOnClickListener {
+                val pin = resetBannerPinText?.text?.toString().orEmpty()
+                if (pin.isNotEmpty() && !pin.contains("-")) {
+                    UiStyle.copyToClipboard(activity, "Reset PIN", pin.trim(), "Copied Reset PIN to clipboard")
+                }
+            }
+        }
+        btnRow.addView(btnCopyPin, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 34), 1.0f))
+        btnRow.addView(View(activity), LinearLayout.LayoutParams(UiStyle.dp(activity, 8), 1))
+
+        val btnOpenReset = UiStyle.createActionButton(activity, "OPEN RESET PAGE", 0xFF27272A.toInt(), Color.WHITE).apply {
+            textSize = 10f
+            setOnClickListener {
+                val resetUrl = "http://127.0.0.1:8096/web/index.html#!/forgotpasswordpin.html"
+                try {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(resetUrl)))
+                } catch (_: Throwable) {
+                    UiStyle.copyToClipboard(activity, "Reset URL", resetUrl, "Copied Reset URL to clipboard")
+                }
+            }
+        }
+        btnRow.addView(btnOpenReset, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 34), 1.0f))
+        btnRow.addView(View(activity), LinearLayout.LayoutParams(UiStyle.dp(activity, 8), 1))
+
+        val btnDismiss = UiStyle.createActionButton(activity, "DISMISS", 0xFF18181B.toInt(), UiStyle.COLOR_SECONDARY_TEXT).apply {
+            textSize = 10f
+            setOnClickListener {
+                PasswordResetManager.clearActiveResetInfo()
+                updatePasswordResetBanner(null)
+            }
+        }
+        btnRow.addView(btnDismiss, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 34), 0.8f))
+
+        banner.addView(btnRow)
+        return banner
+    }
+
+    private fun buildServerHeroSection(): View {
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 4))
+        }
+
+        statusBadge = TextView(activity).apply {
+            text = "● SERVER STOPPED"
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.06f
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+        }
+        row.addView(statusBadge, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f))
+
+        val uptimeRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            addView(TextView(activity).apply {
+                text = "UPTIME  "
+                textSize = 10f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                letterSpacing = 0.08f
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            })
+            healthUptimeText = TextView(activity).apply {
+                text = "0s"
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            }
+            addView(healthUptimeText)
+        }
+        row.addView(uptimeRow)
+        return row
+    }
+
+    private fun buildClientStreamingIpsSection(): View {
+        val section = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        clientEndpointsContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        section.addView(clientEndpointsContainer)
+        renderClientStreamingEndpoints(cachedRawLanIp, cachedRawTailscaleIp)
+        return section
+    }
+
+    private fun renderClientStreamingEndpoints(rawLan: String?, rawTailscale: String?) {
+        val container = clientEndpointsContainer ?: return
+        container.removeAllViews()
+
+        val defaultIp = NetworkUtils.getDefaultIp()
+        val defaultIpTv = TextView(activity).apply { text = "$defaultIp:8096" }
+        val copyDefault = ImageView(activity)
+        val rowDefault = buildEndpointRow("default", "DEFAULT", defaultIpTv, copyDefault) {
+            UiStyle.copyToClipboard(activity, "Default Endpoint", "http://$defaultIp:8096", "Copied Default Endpoint to clipboard")
+        }
+        setEndpointCopyState(copyDefault, rowDefault, rowDefault.findViewWithTag("dot_default"), true)
+        container.addView(rowDefault)
+        container.addView(UiStyle.createHairlineDivider(activity))
+
+        val activeLan = NetworkUtils.getActiveLanEndpoint()
+        val lanTv = TextView(activity)
+        lanIpValueText = lanTv
+        val copyLan = ImageView(activity)
+        val lanLabel: String
+        val lanVal: String
+        val lanOperable: Boolean
+        if (activeLan != null) {
+            lanLabel = activeLan.label.uppercase(Locale.ROOT)
+            lanVal = "${activeLan.ip}:8096"
+            lanOperable = true
+        } else if (!rawLan.isNullOrEmpty()) {
+            lanLabel = "LAN"
+            lanVal = "$rawLan:8096"
+            lanOperable = true
+        } else {
+            lanLabel = "LAN"
+            lanVal = "Wi-Fi not connected"
+            lanOperable = false
+        }
+        lanTv.text = lanVal
+        val rowLan = buildEndpointRow("lan", lanLabel, lanTv, copyLan) {
+            val value = lanTv.text.toString()
+            if (!value.contains("not connected")) {
+                val url = if (value.startsWith("http")) value else "http://$value"
+                UiStyle.copyToClipboard(activity, "$lanLabel Endpoint", url, "Copied $lanLabel Endpoint to clipboard")
+            }
+        }
+        setEndpointCopyState(copyLan, rowLan, rowLan.findViewWithTag("dot_lan"), lanOperable)
+        container.addView(rowLan)
+
+        if (!rawTailscale.isNullOrEmpty()) {
+            container.addView(UiStyle.createHairlineDivider(activity))
+            val tsTv = TextView(activity).apply { text = "$rawTailscale:8096" }
+            val copyTs = ImageView(activity)
+            val rowTs = buildEndpointRow("tailscale", "TAILSCALE", tsTv, copyTs) {
+                UiStyle.copyToClipboard(activity, "Tailscale Endpoint", "http://$rawTailscale:8096", "Copied Tailscale Endpoint to clipboard")
+            }
+            setEndpointCopyState(copyTs, rowTs, rowTs.findViewWithTag("dot_tailscale"), true)
+            container.addView(rowTs)
+        }
+
+        container.addView(UiStyle.createHairlineDivider(activity))
+        val accountTv = TextView(activity).apply { text = "Checking..." }
+        homeLinkedAccountValueText = accountTv
+        val copyAccount = ImageView(activity)
+        btnCopyLinkedAccount = copyAccount
+        val rowAcc = buildEndpointRow("account", "ACCOUNT", accountTv, copyAccount) {
+            val clean = cachedCleanAccountUsername
+            if (!clean.isNullOrEmpty()) {
+                UiStyle.copyToClipboard(activity, "Linked Account", clean, "Copied Linked Account to clipboard")
+            } else {
+                val v = accountTv.text.toString()
+                if (!v.contains("No account") && !v.contains("Checking")) {
+                    UiStyle.copyToClipboard(activity, "Linked Account", v.replace(" (Admin)", "").trim(), "Copied Linked Account to clipboard")
+                }
+            }
+        }
+        rowAccountView = rowAcc
+        setEndpointCopyState(copyAccount, rowAcc, rowAcc.findViewWithTag("dot_account"), true)
+        container.addView(rowAcc)
+
+        refreshAccountsAsync()
+    }
+
+    private fun buildEndpointRow(
+        tag: String,
+        typeLabel: String,
+        valueView: TextView,
+        copyBtn: ImageView,
+        onCopy: () -> Unit
+    ): View {
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 10), UiStyle.dp(activity, 6), UiStyle.dp(activity, 10))
+            isClickable = true
+            isFocusable = true
+            UiStyle.rowRippleDrawable(activity)?.let { background = it }
+        }
+
+        row.addView(View(activity).apply {
+            this.tag = "dot_$tag"
+            background = UiStyle.circleDrawable(0xFF52525B.toInt())
+        }, LinearLayout.LayoutParams(UiStyle.dp(activity, 6), UiStyle.dp(activity, 6)).apply {
+            rightMargin = UiStyle.dp(activity, 12)
+        })
+
+        row.addView(TextView(activity).apply {
+            text = typeLabel
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            letterSpacing = 0.06f
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+        }, LinearLayout.LayoutParams(UiStyle.dp(activity, 84), ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        valueView.apply {
+            textSize = 12.5f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(0xFFE4E4E7.toInt())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        row.addView(valueView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+            rightMargin = UiStyle.dp(activity, 8)
+        })
+
+        copyBtn.apply {
+            setImageResource(R.drawable.ic_copy)
+            setColorFilter(0xFF52525B.toInt())
+            isEnabled = false
+            alpha = 0.45f
+            val p = UiStyle.dp(activity, 4)
+            setPadding(p, p, p, p)
+        }
+        row.addView(copyBtn, LinearLayout.LayoutParams(UiStyle.dp(activity, 24), UiStyle.dp(activity, 24)))
+
+        row.setOnClickListener { if (copyBtn.isEnabled) onCopy() }
+        copyBtn.setOnClickListener { if (copyBtn.isEnabled) onCopy() }
+        return row
+    }
+
+    private fun setEndpointCopyState(icon: ImageView?, row: View?, dot: View?, operable: Boolean) {
+        icon?.apply {
+            isEnabled = operable
+            setColorFilter(if (operable) Color.WHITE else 0xFF52525B.toInt())
+            alpha = if (operable) 1.0f else 0.45f
+        }
+        row?.isEnabled = operable
+        dot?.background = UiStyle.circleDrawable(if (operable) UiStyle.COLOR_SUCCESS else 0xFF52525B.toInt())
+    }
+
+    private fun buildToolsSection(): View {
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 14) }
+        }
+        val btnImporter = UiStyle.createActionButton(activity, "MOVIE IMPORTER", UiStyle.COLOR_SURFACE_ELEVATED, Color.WHITE).apply {
+            textSize = 10f
+            setOnClickListener { activity.startActivity(Intent(activity, MovieImportActivity::class.java)) }
+        }
+        row.addView(btnImporter, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 36), 1.0f).apply {
+            rightMargin = UiStyle.dp(activity, 5)
+        })
+        val btnStorage = UiStyle.createActionButton(activity, "MEDIA STORAGE", UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.COLOR_PRIMARY_TEXT).apply {
+            textSize = 10f
+            setOnClickListener { StorageScreen.openStorageHub(activity) }
+        }
+        row.addView(btnStorage, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 36), 1.0f).apply {
+            leftMargin = UiStyle.dp(activity, 5)
+        })
+        return row
+    }
+
+    private fun buildActionDock(): View {
+        val dock = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(UiStyle.COLOR_BG)
+        }
+        dock.addView(View(activity).apply { setBackgroundColor(Color.argb(10, 255, 255, 255)) }, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 1)))
+
+        val inner = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiStyle.dp(activity, 20), UiStyle.dp(activity, 10), UiStyle.dp(activity, 20), UiStyle.dp(activity, 12))
+        }
+
+        btnOpenJellyfin = UiStyle.createActionButton(activity, "OPEN JELLYFIN", Color.WHITE, Color.BLACK).apply {
+            setOnClickListener { activity.startActivity(Intent(activity, JellyfinWebActivity::class.java)) }
+        }
+        UiStyle.applySolidButtonStyle(activity, btnOpenJellyfin, "OPEN JELLYFIN", Color.WHITE, Color.BLACK, true)
+        inner.addView(btnOpenJellyfin, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 44)))
+
+        btnStartServer = UiStyle.createActionButton(activity, "START SERVER", Color.WHITE, Color.BLACK).apply {
+            setOnClickListener {
+                if (!debouncePass()) return@setOnClickListener
+                errorCardDismissed = false
+                UiStyle.applySolidButtonStyle(activity, this, "STARTING SERVER...", 0xFF27272A.toInt(), 0xFFF59E0B.toInt(), false)
+                btnStopServer?.isEnabled = false
+                btnRestartServer?.isEnabled = false
+                controller?.start(activity.applicationContext)
+                onServerAction.onAction(JellyfinServerService.ACTION_START_JELLYFIN)
+            }
+        }
+        UiStyle.applySolidButtonStyle(activity, btnStartServer, "START SERVER", Color.WHITE, Color.BLACK, true)
+        inner.addView(btnStartServer, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 44)))
+
+        val subControls = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) }
+        }
+
+        btnRestartServer = UiStyle.createActionButton(activity, "Restart", Color.TRANSPARENT, Color.WHITE).apply {
+            setOnClickListener {
+                if (!debouncePass()) return@setOnClickListener
+                errorCardDismissed = false
+                UiStyle.applyDockButtonStyle(activity, this, "Restarting...", 0xFF27272A.toInt(), UiStyle.COLOR_SECONDARY_TEXT, false)
+                btnStartServer?.isEnabled = false
+                btnStopServer?.isEnabled = false
+                controller?.stop()
+                onServerAction.onAction(JellyfinServerService.ACTION_STOP_JELLYFIN)
+                restartHandler.postDelayed({
+                    controller?.start(activity.applicationContext)
+                    onServerAction.onAction(JellyfinServerService.ACTION_START_JELLYFIN)
+                }, 1600)
+            }
+        }
+        UiStyle.applyDockButtonStyle(activity, btnRestartServer, "Restart", 0xFF27272A.toInt(), Color.WHITE, true)
+        subControls.addView(btnRestartServer, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 44), 1.0f).apply { rightMargin = UiStyle.dp(activity, 4) })
+
+        btnStopServer = UiStyle.createActionButton(activity, "Stop", Color.TRANSPARENT, Color.WHITE).apply {
+            setOnClickListener {
+                if (!debouncePass()) return@setOnClickListener
+                UiStyle.applyDockButtonStyle(activity, this, "Stopping...", 0xFF3F1D24.toInt(), 0xFFF43F5E.toInt(), false)
+                btnStartServer?.isEnabled = false
+                btnRestartServer?.isEnabled = false
+                controller?.stop()
+                onServerAction.onAction(JellyfinServerService.ACTION_STOP_JELLYFIN)
+            }
+        }
+        UiStyle.applyDockButtonStyle(activity, btnStopServer, "Stop", 0xFFE11D48.toInt(), Color.WHITE, true)
+        subControls.addView(btnStopServer, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 44), 1.0f).apply { leftMargin = UiStyle.dp(activity, 4) })
+        inner.addView(subControls)
+
+        btnResetCrash = UiStyle.createActionButton(activity, "RESET CRASH LOOP", UiStyle.COLOR_DANGER, Color.WHITE).apply {
+            visibility = View.GONE
+            setOnClickListener {
+                if (!debouncePass()) return@setOnClickListener
+                controller?.resetCrashLoop(activity)
+            }
+        }
+        inner.addView(btnResetCrash, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 38)).apply { topMargin = UiStyle.dp(activity, 6) })
+
+        btnReinstallRuntime = UiStyle.createActionButton(activity, "REINSTALL RUNTIME", 0xFF455A64.toInt(), Color.WHITE).apply {
+            visibility = View.GONE
+            setOnClickListener { onReinstallRuntime.run() }
+        }
+        inner.addView(btnReinstallRuntime, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 38)).apply { topMargin = UiStyle.dp(activity, 6) })
+
+        dock.addView(inner)
+        return dock
+    }
+
+    private fun buildRealStartupProgressCard(): View {
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiStyle.dp(activity, 16), UiStyle.dp(activity, 14), UiStyle.dp(activity, 16), UiStyle.dp(activity, 14))
+            background = UiStyle.cardDrawable(activity, UiStyle.COLOR_SURFACE_ELEVATED, 14)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 12) }
+        }
+
+        startupProgressHeader = TextView(activity).apply {
+            text = "Starting FishBowl Server"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+        }
+        card.addView(startupProgressHeader)
+
+        startupProgressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
+        card.addView(startupProgressBar, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 4)).apply {
+            topMargin = UiStyle.dp(activity, 8)
+            bottomMargin = UiStyle.dp(activity, 10)
+        })
+
+        txtStage1 = createStageText("1. Starting runtime environment").also { card.addView(it) }
+        txtStage2 = createStageText("2. Launching FishBowl core server process").also { card.addView(it) }
+        txtStage3 = createStageText("3. Waiting for server (binding port 8096)").also { card.addView(it) }
+        txtStage4 = createStageText("4. Checking readiness & migrating database").also { card.addView(it) }
+        txtStage5 = createStageText("5. Ready").also { card.addView(it) }
+        return card
+    }
+
+    private fun createStageText(text: String): TextView = TextView(activity).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+        setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 2))
+    }
+
+    private fun buildErrorDiagnosticCard(): View {
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiStyle.dp(activity, 16), UiStyle.dp(activity, 14), UiStyle.dp(activity, 16), UiStyle.dp(activity, 14))
+            background = UiStyle.borderedRoundedDrawable(0xFF1B1214.toInt(), 0xFF3C1B1F.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 14))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 12) }
+            visibility = View.GONE
+        }
+
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(activity).apply {
+                text = "SERVER ISSUE DETECTED"
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(0xFFEF5350.toInt())
+            }, LinearLayout.LayoutParams(0, -2, 1.0f))
+
+            errorCardCategoryText = TextView(activity).apply {
+                text = "NOTICE"
+                textSize = 10f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(0xFFEF5350.toInt())
+                background = UiStyle.roundedDrawable(0xFF3C1B1F.toInt(), UiStyle.dp(activity, 6))
+                setPadding(UiStyle.dp(activity, 8), UiStyle.dp(activity, 3), UiStyle.dp(activity, 8), UiStyle.dp(activity, 3))
+            }
+            addView(errorCardCategoryText, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = UiStyle.dp(activity, 8) })
+
+            addView(UiStyle.createPillCopyButton(activity).apply {
+                text = "DISMISS"
+                setOnClickListener {
+                    errorCardDismissed = true
+                    card.visibility = View.GONE
+                }
+            })
+        }
+        card.addView(headerRow)
+
+        card.addView(sectionLabel("WHAT HAPPENED"))
+        errorCardWhatText = TextView(activity).apply {
+            text = "Server process exited unexpectedly."
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+        }
+        card.addView(errorCardWhatText)
+
+        card.addView(sectionLabel("WHY IT HAPPENED"))
+        errorCardWhyText = TextView(activity).apply {
+            text = "Jellyfin could not complete startup."
+            textSize = 12f
+            setTextColor(0xFFFFCDD2.toInt())
+        }
+        card.addView(errorCardWhyText)
+
+        card.addView(sectionLabel("HOW TO FIX IT"))
+        errorCardFixText = TextView(activity).apply {
+            text = "1. Tap RESTART SERVER to relaunch.\n2. Open the Logs tab to view details."
+            textSize = 12f
+            setTextColor(0xFFC8E6C9.toInt())
+        }
+        card.addView(errorCardFixText)
+
+        val rawContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiStyle.dp(activity, 10), UiStyle.dp(activity, 8), UiStyle.dp(activity, 10), UiStyle.dp(activity, 8))
+            background = UiStyle.roundedDrawable(0xFF140D0F.toInt(), UiStyle.dp(activity, 8))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) }
+        }
+        errorCardRawText = TextView(activity).apply {
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(0xFFEF9A9A.toInt())
+            maxLines = 6
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        rawContainer.addView(errorCardRawText)
+        card.addView(rawContainer)
+
+        val storageBtnRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) }
+        }
+        btnErrorClearCache = UiStyle.createActionButton(activity, "CLEAR CACHE & FREE SPACE", 0xFFD32F2F.toInt(), Color.WHITE).apply {
+            visibility = View.GONE
+            setOnClickListener { onClearCache.run() }
+        }
+        storageBtnRow.addView(btnErrorClearCache, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 38), 1.0f))
+        storageBtnRow.addView(View(activity), LinearLayout.LayoutParams(UiStyle.dp(activity, 8), 1))
+        btnErrorOpenStorage = UiStyle.createActionButton(activity, "OPEN STORAGE SETTINGS", UiStyle.COLOR_SURFACE_ELEVATED, 0xFFFFB74D.toInt()).apply {
+            visibility = View.GONE
+            setOnClickListener { StorageScreen.openSystemStorageSettings(activity) }
+        }
+        storageBtnRow.addView(btnErrorOpenStorage, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 38), 1.0f))
+        card.addView(storageBtnRow)
+
+        val btnRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 10) }
+        }
+        val btnCopyReport = UiStyle.createActionButton(activity, "COPY DETAILS", 0xFF3C1B1F.toInt(), 0xFFEF5350.toInt()).apply {
+            setOnClickListener { copyErrorReportToClipboard() }
+        }
+        btnRow.addView(btnCopyReport, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 6) })
+        val btnLogs = UiStyle.createActionButton(activity, "VIEW LOGS", UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.COLOR_PRIMARY_TEXT).apply {
+            setOnClickListener { onOpenLogsTab.run() }
+        }
+        btnRow.addView(btnLogs, LinearLayout.LayoutParams(0, -2, 1.0f))
+        card.addView(btnRow)
+
+        return card
+    }
+
+    private fun sectionLabel(text: String): TextView = TextView(activity).apply {
+        this.text = text
+        textSize = 10f
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+        setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 2))
+    }
+
+    private fun updateErrorDiagnosticCard(state: JellyfinController.State) {
+        val card = errorDiagnosticCard ?: return
+        val ctrl = controller ?: return
+
+        val isError = state == JellyfinController.State.CRASHED ||
+            state == JellyfinController.State.CRASH_LOOP ||
+            state == JellyfinController.State.FAILED
+        val lastErr = ctrl.lastError
+        val hasErrorMsg = !lastErr.isNullOrBlank() &&
+            state != JellyfinController.State.RUNNING &&
+            state != JellyfinController.State.STOPPED
+
+        if (state == JellyfinController.State.RUNNING) {
+            errorCardDismissed = false
+            card.visibility = View.GONE
+            return
+        }
+        if ((!isError && !hasErrorMsg) || errorCardDismissed) {
+            card.visibility = View.GONE
+            return
+        }
+
+        card.visibility = View.VISIBLE
+        val errStr = lastErr.orEmpty()
+        val summary = classifyError(state, lastErr, JellyfinController.getAvailableInternalStorageMb())
+        btnErrorClearCache?.visibility = if (summary.isStorageFull) View.VISIBLE else View.GONE
+        btnErrorOpenStorage?.visibility = if (summary.isStorageFull) View.VISIBLE else View.GONE
+
+        errorCardCategoryText?.text = summary.category
+        errorCardWhatText?.text = summary.whatHappened
+        errorCardWhyText?.text = summary.whyItHappened
+        errorCardFixText?.text = summary.howToFix
+
+        val logs = ctrl.logs
+        val logSnippet = if (!logs.isNullOrEmpty()) {
+            logs.split("\n").takeLast(4).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+        } else ""
+        errorCardRawText?.text = buildString {
+            append("State: ").append(state.name)
+            if (errStr.isNotEmpty()) append("\nError: ").append(errStr)
+            if (logSnippet.isNotEmpty()) append("\nLogs:\n").append(logSnippet)
+        }
+    }
+
+    private fun checkAndShowErrorPopup(state: JellyfinController.State, lastError: String?) {
+        if (state == JellyfinController.State.RUNNING || state == JellyfinController.State.STOPPED || state == JellyfinController.State.UNINITIALIZED) {
+            hasShownErrorPopupForIncident = false
+            lastPoppedIncident = ""
+            return
+        }
+        val isCritical = state == JellyfinController.State.CRASHED || state == JellyfinController.State.CRASH_LOOP || state == JellyfinController.State.FAILED
+        val isStorageFull = classifyError(state, lastError, JellyfinController.getAvailableInternalStorageMb()).isStorageFull
+        if (!isCritical && !isStorageFull) return
+
+        val incidentKey = "${state.name}:${lastError.orEmpty()}:${if (isStorageFull) "storage" else "normal"}"
+        if (hasShownErrorPopupForIncident && incidentKey == lastPoppedIncident) return
+        hasShownErrorPopupForIncident = true
+        lastPoppedIncident = incidentKey
+
+        if (activity.isFinishing || activity.isDestroyed) return
+
+        val tv = TextView(activity).apply {
+            textSize = 11.5f
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
+        }
+        if (isStorageFull) {
+            tv.text = "Device internal storage has less than 50 MB remaining. The server cannot safely write to SQLite or log files.\n\nPlease free up internal storage space."
+            UiStyle.showOledDialog(activity, "Critical: Storage Full", "Device storage space exhausted", tv, "CLEAR CACHE", 0xFFEF4444.toInt(), onClearCache, "DISMISS", null)
+        } else {
+            val msg = if (!lastError.isNullOrEmpty()) lastError else "The server process exited unexpectedly."
+            tv.text = "$msg\n\nError details can be copied or shared for bug reports."
+            UiStyle.showOledDialog(activity, "Server Stopped Unexpectedly", "State: ${state.name}", tv, "COPY DETAILS", UiStyle.COLOR_ACCENT, Runnable { copyErrorReportToClipboard() }, "DISMISS", null)
+        }
+    }
+
+    private fun copyErrorReportToClipboard() {
+        val sb = StringBuilder()
+        sb.append("Fishbowl Jellyfin Issue Report\n")
+        sb.append("App Version: ").append(BuildConfig.VERSION_NAME).append(" (Build ").append(BuildConfig.VERSION_CODE).append(")\n")
+        sb.append("Jellyfin Core: 12.4.0 ARM64\n")
+        sb.append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n")
+        sb.append("Android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n")
+        controller?.let { ctrl ->
+            sb.append("Server State: ").append(ctrl.state.name).append("\n")
+            sb.append("Last Error: ").append(ctrl.lastError).append("\n")
+            val logs = ctrl.logs
+            if (!logs.isNullOrEmpty()) {
+                sb.append("\n--- Log Tail ---\n")
+                logs.split("\n").takeLast(20).forEach { sb.append(it).append("\n") }
+            }
+        }
+        UiStyle.copyToClipboard(activity, "Fishbowl Error Details", sb.toString(), "Error details copied to clipboard")
+    }
+
+    private fun debouncePass(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastButtonActionTimestamp < BUTTON_DEBOUNCE_MS) return false
+        lastButtonActionTimestamp = now
+        return true
+    }
+}

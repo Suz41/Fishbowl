@@ -168,7 +168,7 @@ public class ProcessConcurrencyAndLifecycleStressTest {
                 });
                 Assert.fail("Expected RejectedExecutionException under saturated log executor");
             } catch (RejectedExecutionException rex) {
-                // Emulate MediaServiceManager stream registration failure cleanup
+                // Emulate stream registration failure cleanup
                 excessProcess.destroyForcibly();
                 processDestroyed.set(excessProcess.isDestroyedForcibly());
                 errorReason.set("STREAM_REGISTRATION_FAILED: Process log executor saturated");
@@ -395,7 +395,7 @@ public class ProcessConcurrencyAndLifecycleStressTest {
                 // Rollback state from STARTING to ERROR
                 serviceState.set("ERROR");
                 callbackResult.set(new ServiceLifecycleResult.Failure(
-                        "bazarr",
+                        "jellyfin",
                         "RESOURCE_EXHAUSTED: Lifecycle executor queue full",
                         rex
                 ));
