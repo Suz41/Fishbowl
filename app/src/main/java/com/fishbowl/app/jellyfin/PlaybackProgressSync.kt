@@ -12,7 +12,9 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import java.util.regex.Pattern
 
 /**
@@ -47,6 +49,30 @@ object PlaybackProgressSync {
     private val TAG_BRACKET_REGEX = Pattern.compile("\\[[^\\]]*\\]|\\{[^\\}]*\\}")
     private val NON_ALNUM_REGEX = Pattern.compile("[^a-z0-9]+")
     private val EPISODE_KEY_REGEX = Pattern.compile("s(\\d+)e(\\d+)")
+    private val SEGMENT_TAG_REGEX = Pattern.compile("\\[([^\\]]+)\\]|\\(([^)]+)\\)|\\{([^}]+)\\}")
+    private val MULTIWORD_EDITION_REGEX = Pattern.compile(
+        "(?i)\\b(" +
+            "director'?s?\\s*cut|" +
+            "theatrical\\s*(?:cut|edition)|" +
+            "extended\\s*(?:cut|edition|collector'?s?\\s*edition)|" +
+            "final\\s*cut|" +
+            "ultimate\\s*(?:cut|edition)|" +
+            "special\\s*edition|" +
+            "unrated\\s*(?:cut|edition)|" +
+            "criterion\\s*collection|" +
+            "imax\\s*enhanced|" +
+            "open\\s*matte|" +
+            "rogue\\s*cut|" +
+            "assembly\\s*cut|" +
+            "collector'?s?\\s*edition|" +
+            "anniversary\\s*edition" +
+            ")\\b"
+    )
+    private val BRACKETED_EDITION_REGEX = Pattern.compile(
+        "(?i)^(?:extended|theatrical|unrated|uncut|redux|remastered|criterion|imax|workprint)$|" +
+            "(?i)\\b(?:extended|theatrical|unrated|uncut|redux|remastered|criterion|imax|workprint)\\b"
+    )
+    private const val EDITION_KEY_MARKER = "|ed:"
 
     data class SidecarIds(
         val tmdbId: String? = null,
@@ -71,7 +97,8 @@ object PlaybackProgressSync {
         val playCount: Int,
         val isFavorite: Boolean,
         val lastPlayedDate: String?,
-        val primaryCustomDataKey: String
+        val primaryCustomDataKey: String,
+        val edition: String? = null
     )
 
     data class DbSyncSummary(
@@ -99,7 +126,8 @@ object PlaybackProgressSync {
         val isEpisode: Boolean,
         val tmdbId: String?,
         val imdbId: String?,
-        val tvdbId: String?
+        val tvdbId: String?,
+        val edition: String? = null
     )
 
     private data class DetachedRow(
@@ -114,9 +142,9 @@ object PlaybackProgressSync {
     )
 
     internal class UserHistoryIndex(
-        val byTmdb: HashMap<String, PreservedState> = HashMap(),
-        val byImdb: HashMap<String, PreservedState> = HashMap(),
-        val byTvdb: HashMap<String, PreservedState> = HashMap(),
+        val byTmdb: HashMap<String, MutableList<PreservedState>> = HashMap(),
+        val byImdb: HashMap<String, MutableList<PreservedState>> = HashMap(),
+        val byTvdb: HashMap<String, MutableList<PreservedState>> = HashMap(),
         val byCanonicalKey: HashMap<String, PreservedState> = HashMap(),
         val movieByTitleOnly: HashMap<String, MutableList<PreservedState>> = HashMap()
     )
@@ -302,8 +330,16 @@ object PlaybackProgressSync {
                                 } else if (isStateSuperior(attached, cur)) {
                                     val mergedPlayed = attached.played || cur.played
                                     val mergedFav = attached.isFavorite || cur.isFavorite
-                                    val mergedTicks = maxOf(attached.playbackPositionTicks, cur.playbackPositionTicks)
+                                    val attachedTs = parseIsoTimestampMs(attached.lastPlayedDate)
+                                    val curTs = parseIsoTimestampMs(cur.lastPlayedDate)
+                                    val attachedNewer = attachedTs > 0L && curTs > 0L && attachedTs > curTs
+                                    val mergedTicks = if (attachedNewer) {
+                                        attached.playbackPositionTicks
+                                    } else {
+                                        maxOf(attached.playbackPositionTicks, cur.playbackPositionTicks)
+                                    }
                                     val mergedCount = maxOf(attached.playCount, cur.playCount)
+                                    val mergedDate = pickMoreRecentTimestamp(attached.lastPlayedDate, cur.lastPlayedDate)
                                     db.execSQL(
                                         "UPDATE UserData SET PlaybackPositionTicks = ?, Played = ?, PlayCount = ?, IsFavorite = ?, LastPlayedDate = COALESCE(?, LastPlayedDate), RetentionDate = ? WHERE ItemId = ? AND UserId = ? AND CustomDataKey = ?",
                                         arrayOf<Any?>(
@@ -311,7 +347,7 @@ object PlaybackProgressSync {
                                             if (mergedPlayed) 1 else 0,
                                             mergedCount,
                                             if (mergedFav) 1 else 0,
-                                            attached.lastPlayedDate,
+                                            mergedDate,
                                             futureRetention,
                                             PLACEHOLDER_ITEM_ID,
                                             cur.userId,
@@ -343,10 +379,14 @@ object PlaybackProgressSync {
                                 year = item.year,
                                 isEpisode = item.isEpisode,
                                 seasonNumber = item.seasonNumber,
-                                episodeNumber = item.episodeNumber
+                                episodeNumber = item.episodeNumber,
+                                edition = item.edition
                             ) ?: continue
 
                             if (!candidate.played && candidate.playbackPositionTicks <= 0L) continue
+                            if (existing != null && !isCandidateMoreRecentThanLive(candidate, existing.playbackPositionTicks, existing.played, existing.lastPlayedDate)) {
+                                continue
+                            }
 
                             val targetKey = item.tmdbId
                                 ?: item.imdbId
@@ -430,7 +470,8 @@ object PlaybackProgressSync {
                     val parsed = parseTitleAndYearFallback(item.name, item.path, item.productionYear)
                     val title = item.seriesName ?: parsed.first
                     val year = parsed.second
-                    val canonical = buildCanonicalKey(title, year, isEp, item.seasonNumber, item.episodeNumber)
+                    val edition = if (isEp) null else extractEditionTag(item.name, item.path)
+                    val canonical = buildCanonicalKey(title, year, isEp, item.seasonNumber, item.episodeNumber, edition)
                     val state = PreservedState(
                         normalizedUserId = normUser,
                         rawUserId = user.id,
@@ -448,7 +489,8 @@ object PlaybackProgressSync {
                         playCount = item.playCount,
                         isFavorite = item.isFavorite,
                         lastPlayedDate = item.lastPlayedDate,
-                        primaryCustomDataKey = tmdbId ?: imdbId ?: canonical ?: item.id
+                        primaryCustomDataKey = tmdbId ?: imdbId ?: canonical ?: item.id,
+                        edition = edition
                     )
                     indexAttachedState(idx, state)
                 }
@@ -522,6 +564,7 @@ object PlaybackProgressSync {
                 val imdbId = item.providerIds["Imdb"]?.trim()?.takeIf { it.isNotEmpty() } ?: sidecar.imdbId
                 val tvdbId = item.providerIds["Tvdb"]?.trim()?.takeIf { it.isNotEmpty() } ?: sidecar.tvdbId
                 val fallbackParsed = parseTitleAndYearFallback(item.name, item.path, item.productionYear)
+                val targetEdition = if (isEp) null else extractEditionTag(item.name, item.path)
 
                 val match = findBestMatchInHistory(
                     history = userHistory,
@@ -532,8 +575,13 @@ object PlaybackProgressSync {
                     year = fallbackParsed.second,
                     isEpisode = isEp,
                     seasonNumber = item.seasonNumber,
-                    episodeNumber = item.episodeNumber
+                    episodeNumber = item.episodeNumber,
+                    edition = targetEdition
                 ) ?: continue
+
+                if (!isCandidateMoreRecentThanLive(match, item.playbackPositionTicks, item.played, item.lastPlayedDate)) {
+                    continue
+                }
 
                 val directRes = JellyfinApiClient.updateUserItemData(
                     context = context,
@@ -587,6 +635,7 @@ object PlaybackProgressSync {
         )
     }
 
+    @JvmOverloads
     internal fun findBestMatchInHistory(
         history: UserHistoryIndex,
         tmdbId: String?,
@@ -596,11 +645,17 @@ object PlaybackProgressSync {
         year: Int?,
         isEpisode: Boolean,
         seasonNumber: Int?,
-        episodeNumber: Int?
+        episodeNumber: Int?,
+        edition: String? = null
     ): PreservedState? {
+        val targetEdition = if (isEpisode) null else (edition ?: extractEditionTag(title, null))
         if (!isEpisode) {
-            tmdbId?.let { id -> history.byTmdb[id]?.let { return it } }
-            imdbId?.let { id -> history.byImdb[id.lowercase(Locale.US)]?.let { return it } }
+            tmdbId?.let { id ->
+                selectEditionCompatibleMatch(history.byTmdb[id], targetEdition)?.let { return it }
+            }
+            imdbId?.let { id ->
+                selectEditionCompatibleMatch(history.byImdb[id.lowercase(Locale.US)], targetEdition)?.let { return it }
+            }
         }
 
         val canonical = buildCanonicalKey(
@@ -608,10 +663,15 @@ object PlaybackProgressSync {
             year = year,
             isEpisode = isEpisode,
             seasonNumber = seasonNumber,
-            episodeNumber = episodeNumber
+            episodeNumber = episodeNumber,
+            edition = targetEdition
         )
         if (canonical != null) {
-            history.byCanonicalKey[canonical]?.let { return it }
+            history.byCanonicalKey[canonical]?.let { match ->
+                if (areEditionsCompatible(targetEdition, match.edition)) {
+                    return match
+                }
+            }
         }
 
         if (isEpisode) {
@@ -620,15 +680,18 @@ object PlaybackProgressSync {
         }
 
         // Strict disambiguation fallback when candidate lacks a release year:
-        // only allow match if ALL historical records for this normalized title share ONE unambiguous movie.
+        // only allow match if ALL edition-compatible historical records for this title share ONE unambiguous movie.
         if (year == null || year <= 1800) {
             val normTitle = normalizeTitle(title)
             if (normTitle.isNotEmpty()) {
-                val candidates = history.movieByTitleOnly[normTitle].orEmpty()
-                val distinctYears = candidates.mapNotNull { it.productionYear }.filter { it > 1800 }.distinct()
+                val candidates = history.movieByTitleOnly[normTitle]
+                    .orEmpty()
+                    .filter { areEditionsCompatible(targetEdition, it.edition) }
+                if (candidates.isEmpty()) return null
+                val distinctYears = candidates.map { it.productionYear?.takeIf { y -> y > 1800 } }.distinct()
                 val distinctTmdbs = candidates.mapNotNull { it.tmdbId }.distinct()
-                if (candidates.size == 1 || (distinctYears.size <= 1 && distinctTmdbs.size <= 1 && candidates.isNotEmpty())) {
-                    return candidates.maxByOrNull { scoreState(it) }
+                if (candidates.size == 1 || (distinctYears.size == 1 && distinctTmdbs.size <= 1)) {
+                    return candidates.maxWithOrNull { a, b -> compareStates(a, b) }
                 }
             }
         }
@@ -721,12 +784,14 @@ object PlaybackProgressSync {
         return SidecarIds(tmdb, imdb, tvdb)
     }
 
+    @JvmOverloads
     internal fun buildCanonicalKey(
         title: String?,
         year: Int?,
         isEpisode: Boolean,
         seasonNumber: Int?,
-        episodeNumber: Int?
+        episodeNumber: Int?,
+        edition: String? = null
     ): String? {
         val norm = normalizeTitle(title)
         if (norm.isEmpty()) return null
@@ -734,25 +799,105 @@ object PlaybackProgressSync {
         return if (isEpisode && seasonNumber != null && episodeNumber != null) {
             "$KEY_EPISODE_PREFIX$norm|$safeYear|s${seasonNumber}e${episodeNumber}"
         } else {
-            "$KEY_MOVIE_PREFIX$norm|$safeYear"
+            val cleanEd = normalizeEditionToken(edition)
+            if (cleanEd != null) {
+                "$KEY_MOVIE_PREFIX$norm|$safeYear$EDITION_KEY_MARKER$cleanEd"
+            } else {
+                "$KEY_MOVIE_PREFIX$norm|$safeYear"
+            }
         }
+    }
+
+    /**
+     * Extracts canonical cut/edition metadata (`Director's Cut`, `Extended`, `Theatrical`, `Unrated`,
+     * `{edition-...}`) while ignoring codec/resolution/provider tags so alternate cuts never collide.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun extractEditionTag(rawTitle: String?, rawPath: String? = null): String? {
+        val sources = listOfNotNull(
+            rawTitle?.trim()?.takeIf { it.isNotEmpty() },
+            rawPath?.trim()?.takeIf { it.isNotEmpty() }?.let { File(it).nameWithoutExtension },
+            rawPath?.trim()?.takeIf { it.isNotEmpty() }?.let { File(it).parentFile?.name }
+        )
+        for (src in sources) {
+            val segMatcher = SEGMENT_TAG_REGEX.matcher(src)
+            while (segMatcher.find()) {
+                val seg = segMatcher.group(1) ?: segMatcher.group(2) ?: segMatcher.group(3) ?: continue
+                if (seg.startsWith("edition-", ignoreCase = true)) {
+                    val norm = normalizeEditionToken(seg.substring("edition-".length))
+                    if (norm != null) return norm
+                }
+                val mw = MULTIWORD_EDITION_REGEX.matcher(seg)
+                if (mw.find()) {
+                    val norm = normalizeEditionToken(mw.group(1))
+                    if (norm != null) return norm
+                }
+                val bw = BRACKETED_EDITION_REGEX.matcher(seg)
+                if (bw.find()) {
+                    val norm = normalizeEditionToken(bw.group(0))
+                    if (norm != null) return norm
+                }
+            }
+            val mwOuter = MULTIWORD_EDITION_REGEX.matcher(src)
+            if (mwOuter.find()) {
+                val norm = normalizeEditionToken(mwOuter.group(1))
+                if (norm != null) return norm
+            }
+        }
+        return null
+    }
+
+    private fun normalizeEditionToken(raw: String?): String? {
+        val clean = raw?.lowercase(Locale.US)
+            ?.replace("'", "")
+            ?.replace(Regex("[^a-z0-9]+"), " ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return when {
+            clean == "director cut" || clean == "directors cut" -> "directors cut"
+            clean == "extended" || clean == "extended cut" || clean == "extended edition" -> "extended"
+            clean == "theatrical" || clean == "theatrical cut" || clean == "theatrical edition" -> "theatrical"
+            clean == "unrated" || clean == "unrated cut" || clean == "unrated edition" -> "unrated"
+            clean == "criterion" || clean == "criterion collection" -> "criterion"
+            clean == "imax" || clean == "imax enhanced" -> "imax"
+            else -> clean
+        }
+    }
+
+    private fun areEditionsCompatible(targetEdition: String?, histEdition: String?): Boolean {
+        val a = normalizeEditionToken(targetEdition)
+        val b = normalizeEditionToken(histEdition)
+        return a == b
+    }
+
+    private fun selectEditionCompatibleMatch(
+        candidates: List<PreservedState>?,
+        targetEdition: String?
+    ): PreservedState? {
+        if (candidates.isNullOrEmpty()) return null
+        return candidates
+            .filter { areEditionsCompatible(targetEdition, it.edition) }
+            .maxWithOrNull { a, b -> compareStates(a, b) }
     }
 
     @JvmStatic
     fun normalizeTitle(rawTitle: String?): String {
         if (rawTitle.isNullOrBlank()) return ""
-        val withoutTags = TAG_BRACKET_REGEX.matcher(rawTitle).replaceAll(" ").trim()
+        val withoutBrackets = TAG_BRACKET_REGEX.matcher(rawTitle).replaceAll(" ")
+        val withoutEditions = MULTIWORD_EDITION_REGEX.matcher(withoutBrackets).replaceAll(" ").trim()
         val parsed = try {
-            val p = MovieFilenameParser.parse(withoutTags)
+            val p = MovieFilenameParser.parse(withoutEditions)
             if (!p.title.isNullOrBlank() && !"Unknown Movie".equals(p.title, ignoreCase = true) &&
                 !"Unknown Series".equals(p.title, ignoreCase = true)
             ) {
                 p.title
             } else {
-                withoutTags
+                withoutEditions
             }
         } catch (_: Throwable) {
-            withoutTags
+            withoutEditions
         }
         val cleaned = TAG_BRACKET_REGEX.matcher(parsed).replaceAll(" ").lowercase(Locale.US)
         return NON_ALNUM_REGEX.matcher(cleaned).replaceAll(" ").trim()
@@ -774,9 +919,9 @@ object PlaybackProgressSync {
         val dbHistory = loadUserHistoryReadOnly(context)
         for ((uid, dbIdx) in dbHistory) {
             val target = combined.getOrPut(uid) { UserHistoryIndex() }
-            dbIdx.byTmdb.forEach { (k, v) -> mergeInto(target.byTmdb, k, v) }
-            dbIdx.byImdb.forEach { (k, v) -> mergeInto(target.byImdb, k, v) }
-            dbIdx.byTvdb.forEach { (k, v) -> mergeInto(target.byTvdb, k, v) }
+            dbIdx.byTmdb.forEach { (k, list) -> list.forEach { mergeListCandidate(target.byTmdb, k, it) } }
+            dbIdx.byImdb.forEach { (k, list) -> list.forEach { mergeListCandidate(target.byImdb, k, it) } }
+            dbIdx.byTvdb.forEach { (k, list) -> list.forEach { mergeListCandidate(target.byTvdb, k, it) } }
             dbIdx.byCanonicalKey.forEach { (k, v) -> mergeInto(target.byCanonicalKey, k, v) }
             for ((k, list) in dbIdx.movieByTitleOnly) {
                 val destList = target.movieByTitleOnly.getOrPut(k) { ArrayList() }
@@ -864,6 +1009,7 @@ object PlaybackProgressSync {
                 val prov = providers[normId] ?: emptyMap()
                 val sidecar = extractIdsFromPathAndNfo(path)
                 val parsedYear = if (rawYear != null && rawYear > 1800) rawYear else parseYearFromText(path ?: name)
+                val edition = if (isEp) null else extractEditionTag(name, path)
 
                 out[normId] = HistoricalItemInfo(
                     itemId = rawId,
@@ -876,7 +1022,8 @@ object PlaybackProgressSync {
                     isEpisode = isEp,
                     tmdbId = prov["Tmdb"]?.trim()?.takeIf { it.isNotEmpty() } ?: sidecar.tmdbId,
                     imdbId = prov["Imdb"]?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() } ?: sidecar.imdbId,
-                    tvdbId = prov["Tvdb"]?.trim()?.takeIf { it.isNotEmpty() } ?: sidecar.tvdbId
+                    tvdbId = prov["Tvdb"]?.trim()?.takeIf { it.isNotEmpty() } ?: sidecar.tvdbId,
+                    edition = edition
                 )
             }
         }
@@ -932,7 +1079,7 @@ object PlaybackProgressSync {
                     val info = baseItems[normItem]
                     val title = info?.seriesName ?: info?.name ?: customKey
                     val canonical = if (info != null) {
-                        buildCanonicalKey(title, info.year, info.isEpisode, info.seasonNumber, info.episodeNumber)
+                        buildCanonicalKey(title, info.year, info.isEpisode, info.seasonNumber, info.episodeNumber, info.edition)
                     } else {
                         null
                     }
@@ -953,7 +1100,8 @@ object PlaybackProgressSync {
                         playCount = playCount,
                         isFavorite = isFav,
                         lastPlayedDate = lastPlayed,
-                        primaryCustomDataKey = customKey
+                        primaryCustomDataKey = customKey,
+                        edition = info?.edition
                     )
                     existingAttached["$normUser|$normItem"] = state
                     if (played || ticks > 0L || isFav) {
@@ -983,11 +1131,18 @@ object PlaybackProgressSync {
         var season: Int? = null
         var ep: Int? = null
 
+        var edition: String? = null
+
         when {
             customKey.startsWith(KEY_MOVIE_PREFIX) -> {
                 canonical = customKey
                 val body = customKey.removePrefix(KEY_MOVIE_PREFIX)
-                val parts = body.split('|')
+                val edIdx = body.indexOf(EDITION_KEY_MARKER)
+                val mainPart = if (edIdx >= 0) body.substring(0, edIdx) else body
+                if (edIdx >= 0) {
+                    edition = normalizeEditionToken(body.substring(edIdx + EDITION_KEY_MARKER.length))
+                }
+                val parts = mainPart.split('|')
                 normTitle = parts.getOrNull(0) ?: ""
                 year = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it > 1800 }
             }
@@ -1028,7 +1183,8 @@ object PlaybackProgressSync {
             playCount = playCount,
             isFavorite = isFav,
             lastPlayedDate = lastPlayed,
-            primaryCustomDataKey = customKey
+            primaryCustomDataKey = customKey,
+            edition = edition
         )
     }
 
@@ -1043,15 +1199,15 @@ object PlaybackProgressSync {
             customKey.startsWith(KEY_EPISODE_PREFIX) -> {
                 mergeInto(idx.byCanonicalKey, customKey, state)
             }
-            state.tmdbId != null -> mergeInto(idx.byTmdb, state.tmdbId, state)
-            state.imdbId != null -> mergeInto(idx.byImdb, state.imdbId, state)
+            state.tmdbId != null -> mergeListCandidate(idx.byTmdb, state.tmdbId, state)
+            state.imdbId != null -> mergeListCandidate(idx.byImdb, state.imdbId, state)
         }
     }
 
     private fun indexAttachedState(idx: UserHistoryIndex, state: PreservedState) {
         if (!state.isEpisode) {
-            state.tmdbId?.let { mergeInto(idx.byTmdb, it, state) }
-            state.imdbId?.let { mergeInto(idx.byImdb, it.lowercase(Locale.US), state) }
+            state.tmdbId?.let { mergeListCandidate(idx.byTmdb, it, state) }
+            state.imdbId?.let { mergeListCandidate(idx.byImdb, it.lowercase(Locale.US), state) }
             if (state.normalizedTitle.isNotEmpty()) {
                 idx.movieByTitleOnly.getOrPut(state.normalizedTitle) { ArrayList() }.add(state)
             }
@@ -1059,9 +1215,23 @@ object PlaybackProgressSync {
         state.canonicalTitleKey?.let { mergeInto(idx.byCanonicalKey, it, state) }
     }
 
+    private fun mergeListCandidate(
+        map: MutableMap<String, MutableList<PreservedState>>,
+        key: String,
+        candidate: PreservedState
+    ) {
+        val list = map.getOrPut(key) { ArrayList() }
+        val existingIdx = list.indexOfFirst { areEditionsCompatible(it.edition, candidate.edition) }
+        if (existingIdx < 0) {
+            list.add(candidate)
+        } else if (compareStates(candidate, list[existingIdx]) > 0) {
+            list[existingIdx] = candidate
+        }
+    }
+
     private fun mergeInto(map: MutableMap<String, PreservedState>, key: String, candidate: PreservedState) {
         val existing = map[key]
-        if (existing == null || scoreState(candidate) > scoreState(existing)) {
+        if (existing == null || compareStates(candidate, existing) > 0) {
             map[key] = candidate
         }
     }
@@ -1071,11 +1241,87 @@ object PlaybackProgressSync {
         return playedWeight + s.playbackPositionTicks
     }
 
+    /**
+     * Prefers strictly newer playback timestamps before comparing progress ticks so stale history
+     * never overwrites fresher watch activity.
+     */
+    private fun compareStates(candidate: PreservedState, existing: PreservedState): Int {
+        val candTs = parseIsoTimestampMs(candidate.lastPlayedDate)
+        val existTs = parseIsoTimestampMs(existing.lastPlayedDate)
+        if (candTs > 0L && existTs > 0L && candTs != existTs) {
+            return candTs.compareTo(existTs)
+        }
+        return scoreState(candidate).compareTo(scoreState(existing))
+    }
+
+    private fun isCandidateMoreRecentThanLive(
+        candidate: PreservedState,
+        liveTicks: Long,
+        livePlayed: Boolean,
+        liveLastPlayedDate: String?
+    ): Boolean {
+        val liveTs = parseIsoTimestampMs(liveLastPlayedDate)
+        val candTs = parseIsoTimestampMs(candidate.lastPlayedDate)
+        if (liveTs > 0L && candTs > 0L && candTs < liveTs) {
+            return false
+        }
+        if (livePlayed && !candidate.played) return false
+        if (liveTicks > 0L && !livePlayed && candidate.playbackPositionTicks <= liveTicks && !candidate.played) {
+            return false
+        }
+        return true
+    }
+
     private fun isStateSuperior(attached: PreservedState, detached: DetachedRow): Boolean {
+        val attachedTs = parseIsoTimestampMs(attached.lastPlayedDate)
+        val detachedTs = parseIsoTimestampMs(detached.lastPlayedDate)
+        if (attachedTs > 0L && detachedTs > 0L && attachedTs < detachedTs) {
+            return false
+        }
+        if (attachedTs > 0L && detachedTs > 0L && attachedTs > detachedTs &&
+            (attached.played || attached.playbackPositionTicks > 0L || attached.isFavorite)
+        ) {
+            return true
+        }
         if (attached.played && !detached.played) return true
         if (attached.playbackPositionTicks > detached.playbackPositionTicks) return true
         if (attached.isFavorite && !detached.isFavorite) return true
         return false
+    }
+
+    private fun pickMoreRecentTimestamp(a: String?, b: String?): String? {
+        val tsA = parseIsoTimestampMs(a)
+        val tsB = parseIsoTimestampMs(b)
+        return when {
+            tsA > 0L && tsB > 0L -> if (tsA >= tsB) a else b
+            !a.isNullOrBlank() -> a
+            else -> b
+        }
+    }
+
+    internal fun parseIsoTimestampMs(raw: String?): Long {
+        val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return -1L
+        val normalized = text.replace(Regex("\\.(\\d{3})\\d+"), ".$1")
+        val patterns = arrayOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss.SSS",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd"
+        )
+        for (p in patterns) {
+            try {
+                val fmt = SimpleDateFormat(p, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                    isLenient = false
+                }
+                val parsed = fmt.parse(normalized)
+                if (parsed != null) return parsed.time
+            } catch (_: Throwable) {}
+        }
+        return -1L
     }
 
     private fun parseTitleAndYearFallback(

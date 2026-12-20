@@ -371,6 +371,7 @@ public final class FishbowlActivity extends AppCompatActivity
         if (homeScreen != null) {
             homeScreen.updatePasswordResetBanner(PasswordResetManager.getActiveResetInfo());
             homeScreen.refreshAccountsAsync();
+            homeScreen.refreshJellyfinDashboardOnPoll();
         }
         if (settingsScreen != null) settingsScreen.refreshUpdateUI();
 
@@ -928,6 +929,9 @@ public final class FishbowlActivity extends AppCompatActivity
 
     private void refreshServerHealthOnce() {
         if (homeScreen == null || controller == null || !isActivityVisible) return;
+        if (activeTab == 0) {
+            homeScreen.refreshJellyfinDashboardOnPoll();
+        }
         bgExecutor.execute(() -> {
             JellyfinController.ServerHealth health = controller.getServerHealth();
             runOnUiThread(() -> {
@@ -947,7 +951,8 @@ public final class FishbowlActivity extends AppCompatActivity
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && (JellyfinServerService.ACTION_START.equals(action)
                 || JellyfinServerService.ACTION_START_JELLYFIN.equals(action)
-                || JellyfinServerService.ACTION_START_ALL.equals(action))) {
+                || JellyfinServerService.ACTION_START_ALL.equals(action)
+                || JellyfinServerService.ACTION_RESTART_ALL.equals(action))) {
             startForegroundService(svc);
         } else {
             startService(svc);

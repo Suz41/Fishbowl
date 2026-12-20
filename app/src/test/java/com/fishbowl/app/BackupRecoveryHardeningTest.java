@@ -212,4 +212,63 @@ public class BackupRecoveryHardeningTest {
         assertNotNull(BackupPart.LIBRARIES.getZipFolder());
         assertNotNull(BackupPart.PLUGINS.getZipFolder());
     }
+
+    @Test
+    public void testInterruptedRestoreRollbackReplacesPartialFilesAndRemovesOriginallyAbsentDirs() throws Exception {
+        final File fakeDataDir = tempFolder.newFolder("data_dir");
+        final File filesDir = tempFolder.newFolder("files_root");
+        final File sharedPrefs = new File(fakeDataDir, "shared_prefs");
+        assertTrue(sharedPrefs.mkdirs());
+        File origPref = new File(sharedPrefs, "fishbowl.xml");
+        try (FileOutputStream fos = new FileOutputStream(origPref)) {
+            fos.write("<map><boolean name=\"ok\" value=\"true\"/></map>".getBytes(StandardCharsets.UTF_8));
+        }
+
+        // Emulate pre-restore snapshot capturing shared_prefs cleanly + absent .config marker
+        File snapDir = new File(filesDir, "backup_prerestore_snapshot_777");
+        File snapPrefs = new File(snapDir, BackupPart.PREFERENCES.getZipFolder());
+        assertTrue(snapPrefs.mkdirs());
+        try (FileOutputStream fos = new FileOutputStream(new File(snapPrefs, "fishbowl.xml"))) {
+            fos.write("<map><boolean name=\"ok\" value=\"true\"/></map>".getBytes(StandardCharsets.UTF_8));
+        }
+
+        // Write partial corrupt extra file from an aborted restore into shared_prefs
+        File corruptExtra = new File(sharedPrefs, "aborted_partial.xml");
+        assertTrue(corruptExtra.createNewFile());
+        try (FileOutputStream fos = new FileOutputStream(origPref)) {
+            fos.write("<corrupt/>".getBytes(StandardCharsets.UTF_8));
+        }
+
+        File journalFile = new File(filesDir, ".fishbowl_restore_journal.json");
+        JSONObject journal = new JSONObject();
+        journal.put("snapshotDir", snapDir.getAbsolutePath());
+        journal.put("timestamp", System.currentTimeMillis());
+        try (FileOutputStream fos = new FileOutputStream(journalFile)) {
+            fos.write(journal.toString().getBytes(StandardCharsets.UTF_8));
+        }
+
+        Context ctx = new ContextWrapper(null) {
+            @Override
+            public File getFilesDir() {
+                return filesDir;
+            }
+
+            @Override
+            public File getCacheDir() {
+                return filesDir;
+            }
+
+            @Override
+            public android.content.pm.ApplicationInfo getApplicationInfo() {
+                android.content.pm.ApplicationInfo info = new android.content.pm.ApplicationInfo();
+                info.dataDir = fakeDataDir.getAbsolutePath();
+                return info;
+            }
+        };
+
+        assertTrue(BackupRestoreManager.recoverInterruptedRestoreIfNeeded(ctx));
+        assertFalse("Partial file added during aborted restore must be removed on rollback", corruptExtra.exists());
+        assertTrue("Original preferences file must be restored", origPref.exists());
+        assertFalse("Restore journal must be cleared after rollback", journalFile.exists());
+    }
 }

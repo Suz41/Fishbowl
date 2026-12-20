@@ -98,6 +98,7 @@ public final class MovieImportJournal {
     private static MovieImportJournal instance;
     private final Context appContext;
     private final List<ImportRecord> records = new ArrayList<>();
+    private final List<ImportRecord> sessionRecords = new ArrayList<>();
 
     public static synchronized MovieImportJournal getInstance(Context context) {
         if (instance == null && context != null) {
@@ -114,11 +115,23 @@ public final class MovieImportJournal {
     public synchronized void addRecord(ImportRecord record) {
         if (record == null) return;
         records.add(0, record); // Most recent first
+        sessionRecords.add(0, record);
         saveJournal();
     }
 
     public synchronized void updateRecord(ImportRecord record) {
         if (record == null || record.id == null) return;
+        boolean updatedSession = false;
+        for (int i = 0; i < sessionRecords.size(); i++) {
+            if (record.id.equals(sessionRecords.get(i).id)) {
+                sessionRecords.set(i, record);
+                updatedSession = true;
+                break;
+            }
+        }
+        if (!updatedSession) {
+            sessionRecords.add(0, record);
+        }
         for (int i = 0; i < records.size(); i++) {
             if (record.id.equals(records.get(i).id)) {
                 records.set(i, record);
@@ -139,6 +152,15 @@ public final class MovieImportJournal {
         return new ArrayList<>(records.subList(0, max));
     }
 
+    public synchronized List<ImportRecord> getSessionHistory(int limit) {
+        int max = Math.min(sessionRecords.size(), Math.max(1, limit));
+        return new ArrayList<>(sessionRecords.subList(0, max));
+    }
+
+    public synchronized void clearSessionHistory() {
+        sessionRecords.clear();
+    }
+
     public synchronized List<ImportRecord> getPendingOrActiveRecords() {
         List<ImportRecord> list = new ArrayList<>();
         for (ImportRecord r : records) {
@@ -150,6 +172,7 @@ public final class MovieImportJournal {
     }
 
     public synchronized void clearHistory() {
+        sessionRecords.clear();
         records.clear();
         saveJournal();
     }

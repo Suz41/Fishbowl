@@ -387,6 +387,100 @@ public class PlaybackProgressSyncTest {
         }
     }
 
+    @Test
+    public void testDifferentEditionsAndCutsDoNotCrossMatchAndPlainTitlesAvoidFalseEditionTags() {
+        assertEquals("directors cut", PlaybackProgressSync.extractEditionTag("Blade Runner (1982) [Director's Cut]", null));
+        assertEquals("theatrical", PlaybackProgressSync.extractEditionTag("Blade Runner (1982) [Theatrical Cut]", null));
+        assertEquals("final cut", PlaybackProgressSync.extractEditionTag(null, "/movies/Blade Runner (1982) {edition-Final Cut}.mkv"));
+        org.junit.Assert.assertNull(
+                "Movie title containing word 'Uncut' must not be misclassified as edition tag",
+                PlaybackProgressSync.extractEditionTag("Uncut Gems (2019)", "/movies/Uncut Gems (2019).mkv")
+        );
+
+        SQLiteDatabase rw = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE);
+        try {
+            rw.execSQL("INSERT INTO BaseItems (Id, Name, Path, ProductionYear, IsFolder, IsMovie, Type) " +
+                    "VALUES ('BR_DC', 'Blade Runner', '/movies/Blade Runner (1982) [Director''s Cut].mkv', 1982, 0, 1, 'MediaBrowser.Controller.Entities.Movies.Movie')");
+            rw.execSQL("INSERT INTO BaseItems (Id, Name, Path, ProductionYear, IsFolder, IsMovie, Type) " +
+                    "VALUES ('BR_TC', 'Blade Runner', '/movies/Blade Runner (1982) [Theatrical Cut].mkv', 1982, 0, 1, 'MediaBrowser.Controller.Entities.Movies.Movie')");
+            rw.execSQL("INSERT INTO BaseItemProviders (ItemId, ProviderId, ProviderValue) VALUES ('BR_DC', 'Tmdb', '78')");
+            rw.execSQL("INSERT INTO BaseItemProviders (ItemId, ProviderId, ProviderValue) VALUES ('BR_TC', 'Tmdb', '78')");
+            rw.execSQL("INSERT INTO UserData (ItemId, UserId, CustomDataKey, IsFavorite, LastPlayedDate, PlayCount, PlaybackPositionTicks, Played, RetentionDate) " +
+                            "VALUES ('BR_DC', ?, '78', 0, '2026-12-01T10:00:00Z', 0, ?, 0, NULL)",
+                    new Object[]{USER_A_ID, TICKS_45_MIN});
+        } finally {
+            rw.close();
+        }
+
+        PlaybackProgressSync.preserveAndRestorePlaybackInDbLocked(context, dbFile);
+
+        // Simulate rescan losing attached rows and re-adding Theatrical Cut + Director's Cut cleanly
+        rw = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE);
+        try {
+            rw.execSQL("DELETE FROM BaseItems WHERE Id IN ('BR_DC', 'BR_TC')");
+            rw.execSQL("DELETE FROM UserData WHERE ItemId IN ('BR_DC', 'BR_TC')");
+            rw.execSQL("INSERT INTO BaseItems (Id, Name, Path, ProductionYear, IsFolder, IsMovie, Type) " +
+                    "VALUES ('BR_DC_2', 'Blade Runner', '/movies/Blade Runner (1982) (Director''s Cut) 2160p.mkv', 1982, 0, 1, 'MediaBrowser.Controller.Entities.Movies.Movie')");
+            rw.execSQL("INSERT INTO BaseItems (Id, Name, Path, ProductionYear, IsFolder, IsMovie, Type) " +
+                    "VALUES ('BR_TC_2', 'Blade Runner', '/movies/Blade Runner (1982) [Theatrical Cut].mkv', 1982, 0, 1, 'MediaBrowser.Controller.Entities.Movies.Movie')");
+            rw.execSQL("INSERT INTO BaseItemProviders (ItemId, ProviderId, ProviderValue) VALUES ('BR_DC_2', 'Tmdb', '78')");
+            rw.execSQL("INSERT INTO BaseItemProviders (ItemId, ProviderId, ProviderValue) VALUES ('BR_TC_2', 'Tmdb', '78')");
+        } finally {
+            rw.close();
+        }
+
+        PlaybackProgressSync.DbSyncSummary restored = PlaybackProgressSync.preserveAndRestorePlaybackInDbLocked(context, dbFile);
+        assertEquals(1, restored.getItemsRestoredInDb());
+
+        SQLiteDatabase ro = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+        try {
+            try (Cursor cDc = ro.rawQuery("SELECT PlaybackPositionTicks FROM UserData WHERE ItemId = 'BR_DC_2'", null)) {
+                assertTrue(cDc.moveToFirst());
+                assertEquals(TICKS_45_MIN, cDc.getLong(0));
+            }
+            try (Cursor cTc = ro.rawQuery("SELECT PlaybackPositionTicks FROM UserData WHERE ItemId = 'BR_TC_2'", null)) {
+                assertEquals("Theatrical Cut must not inherit Director's Cut progress", 0, cTc.getCount());
+            }
+        } finally {
+            ro.close();
+        }
+    }
+
+    @Test
+    public void testStaleOlderDetachedDataNeverOverwritesNewerValidLastPlayedProgress() {
+        SQLiteDatabase rw = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE);
+        try {
+            rw.execSQL("INSERT INTO BaseItems (Id, Name, Path, ProductionYear, IsFolder, IsMovie, Type) " +
+                    "VALUES ('MV_NEW', 'Inception', '/movies/Inception (2010).mkv', 2010, 0, 1, 'MediaBrowser.Controller.Entities.Movies.Movie')");
+            rw.execSQL("INSERT INTO BaseItemProviders (ItemId, ProviderId, ProviderValue) VALUES ('MV_NEW', 'Tmdb', '27205')");
+            // Newer detached key exists with lower position (e.g., started a rewatch) at 2026-12-10
+            rw.execSQL("INSERT INTO UserData (ItemId, UserId, CustomDataKey, IsFavorite, LastPlayedDate, PlayCount, PlaybackPositionTicks, Played, RetentionDate) " +
+                            "VALUES (?, ?, '27205', 1, '2026-12-10T12:00:00Z', 1, ?, 0, NULL)",
+                    new Object[]{PlaybackProgressSync.PLACEHOLDER_ITEM_ID, USER_A_ID, TICKS_12_MIN});
+            // Older live row with stale higher ticks from 2025-01-01 must NOT overwrite newer timestamp or reset LastPlayedDate
+            rw.execSQL("INSERT INTO UserData (ItemId, UserId, CustomDataKey, IsFavorite, LastPlayedDate, PlayCount, PlaybackPositionTicks, Played, RetentionDate) " +
+                            "VALUES ('MV_NEW', ?, '27205', 0, '2025-01-01T08:00:00Z', 0, ?, 0, NULL)",
+                    new Object[]{USER_A_ID, TICKS_45_MIN});
+        } finally {
+            rw.close();
+        }
+
+        PlaybackProgressSync.preserveAndRestorePlaybackInDbLocked(context, dbFile);
+
+        SQLiteDatabase ro = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+        try {
+            try (Cursor c = ro.rawQuery(
+                    "SELECT PlaybackPositionTicks, LastPlayedDate FROM UserData WHERE ItemId = ? AND CustomDataKey = '27205'",
+                    new String[]{PlaybackProgressSync.PLACEHOLDER_ITEM_ID})) {
+                assertTrue(c.moveToFirst());
+                assertEquals(TICKS_12_MIN, c.getLong(0));
+                assertEquals("2026-12-10T12:00:00Z", c.getString(1));
+            }
+        } finally {
+            ro.close();
+        }
+    }
+
     private int countDbFiles(File dir) {
         int count = 0;
         File[] list = dir.listFiles();

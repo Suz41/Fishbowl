@@ -202,6 +202,17 @@ public final class JellyfinStorageActivity extends AppCompatActivity {
         // Jellyfin Library Sync & Health Card
         root.addView(buildLibrarySyncCard());
 
+        // Standalone Auto Native Display Detector (no Jellyfin required)
+        android.widget.Button btnDisplayProbe = com.fishbowl.app.ui.UiStyle.createActionButton(
+                this, "CONNECTED DISPLAYS", COLOR_ELEVATED, COLOR_TEXT_PRIMARY
+        );
+        LinearLayout.LayoutParams probeLp = new LinearLayout.LayoutParams(-1, dp(42));
+        probeLp.topMargin = dp(10);
+        btnDisplayProbe.setOnClickListener(v -> startActivity(
+                com.fishbowl.app.devices.DisplayProbeActivity.createIntent(this)
+        ));
+        root.addView(btnDisplayProbe, probeLp);
+
         // Connected Storage Drives Header & Container
         TextView drivesHeader = new TextView(this);
         drivesHeader.setText("CONNECTED STORAGE DRIVES");

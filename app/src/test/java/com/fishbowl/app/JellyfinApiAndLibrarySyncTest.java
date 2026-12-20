@@ -384,6 +384,62 @@ public class JellyfinApiAndLibrarySyncTest {
         org.junit.Assert.assertNull(StorageDriveHelper.computeNestedSafRelativePath("TV", "Movies/Inception"));
     }
 
+    @Test
+    public void testQuickScanIgnoresQuarantineAndReconcilesMissingDbPaths() throws Exception {
+        File dbFile = createJellyfinDbWithApiKeys(true);
+        String validToken = JellyfinApiClient.ensureLocalApiKeyInDb(dbFile, context);
+        assertNotNull(validToken);
+
+        File moviesDir = new File(testMediaRoot, MediaStorageManager.SUB_MOVIES);
+        File activeFolder = new File(moviesDir, "Valid Movie (2024)");
+        assertTrue(activeFolder.mkdirs());
+        assertTrue(new File(activeFolder, "Valid Movie (2024).mkv").createNewFile());
+
+        // Orphaned files moved inside .quarantine must never be counted or synced.
+        File quarantineFolder = new File(testMediaRoot, MediaStorageManager.QUARANTINE_DIR_NAME + "/17000_Trash");
+        assertTrue(quarantineFolder.mkdirs());
+        assertTrue(new File(quarantineFolder, "Quarantined (2020).mkv").createNewFile());
+
+        // DB still holds a deleted movie path that predated Fishbowl's snapshot.
+        File staleDeletedMovie = new File(moviesDir, "Deleted Movie (2021)/Deleted Movie (2021).mkv");
+        SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE);
+        try {
+            db.execSQL("INSERT INTO BaseItems (Id, Name, Path, IsFolder, IsMovie, Type) VALUES ('deleted-item-1', 'Deleted Movie', ?, 0, 1, 'MediaBrowser.Controller.Entities.Movies.Movie')",
+                    new Object[]{staleDeletedMovie.getAbsolutePath()});
+        } finally {
+            db.close();
+        }
+
+        List<String> updatePayloads = Collections.synchronizedList(new ArrayList<>());
+        mockServer = new MiniHttpServer((method, path, headers, body) -> {
+            if ("/System/Info/Public".equals(path)) {
+                return MiniHttpServer.Response.json(200, "{\"ServerName\":\"TestJF\"}");
+            }
+            if ("/Library/Media/Updated".equals(path)) {
+                if (!validToken.equals(headers.get("x-emby-token"))) {
+                    return MiniHttpServer.Response.empty(401);
+                }
+                updatePayloads.add(body);
+                return MiniHttpServer.Response.empty(204);
+            }
+            return MiniHttpServer.Response.json(200, "[]");
+        });
+        JellyfinApiClient.setBaseUrlForTesting("http://127.0.0.1:" + mockServer.getPort());
+
+        JellyfinLibrarySync.ScanReport report = JellyfinLibrarySync.runQuickScan(context, null, null);
+        assertTrue("Expected quick scan success: " + report.getErrors(), report.getSuccess());
+        assertEquals(1, report.getMediaFileCount());
+        assertEquals(1, report.getNewItems());
+        assertEquals("Deleted DB path missing on disk must trigger Deleted update", 1, report.getRemovedPaths());
+        assertEquals(1, report.getMissingFilesInDb());
+
+        String joined = String.join("\n", updatePayloads);
+        assertTrue(joined.contains("Valid Movie (2024).mkv"));
+        assertTrue(joined.contains("Deleted Movie (2021).mkv"));
+        assertTrue(joined.contains("\"UpdateType\":\"Deleted\""));
+        assertFalse(joined.contains(".quarantine"));
+    }
+
     /**
      * Lightweight HTTP/1.1 stub built purely on java.net.ServerSocket so Android unit test
      * bootclasspath restrictions never hide com.sun.net.httpserver.

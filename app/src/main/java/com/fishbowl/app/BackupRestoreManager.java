@@ -1199,64 +1199,100 @@ public final class BackupRestoreManager {
             throw new IOException("Unable to create pre-restore snapshot dir.");
         }
         File livePrefs = new File(context.getApplicationInfo().dataDir, "shared_prefs");
-        if (activeParts.contains(BackupPart.PREFERENCES) && livePrefs.exists() && livePrefs.isDirectory()) {
-            copyDirectory(livePrefs, new File(snapshotDir, BackupPart.PREFERENCES.getZipFolder()));
+        if (activeParts.contains(BackupPart.PREFERENCES)) {
+            snapshotDirOrAbsentMarker(livePrefs, new File(snapshotDir, BackupPart.PREFERENCES.getZipFolder()));
         }
         File liveConfig = new File(AppPaths.getHomeDir(), ".config");
-        if (activeParts.contains(BackupPart.CONFIG) && liveConfig.exists() && liveConfig.isDirectory()) {
-            copyDirectory(liveConfig, new File(snapshotDir, BackupPart.CONFIG.getZipFolder()));
+        if (activeParts.contains(BackupPart.CONFIG)) {
+            snapshotDirOrAbsentMarker(liveConfig, new File(snapshotDir, BackupPart.CONFIG.getZipFolder()));
         }
         File jfShare = AppPaths.getJellyfinDataDir();
         File liveRoot = new File(jfShare, "root");
-        if (activeParts.contains(BackupPart.LIBRARIES) && liveRoot.exists() && liveRoot.isDirectory()) {
-            copyDirectory(liveRoot, new File(snapshotDir, BackupPart.LIBRARIES.getZipFolder()));
+        if (activeParts.contains(BackupPart.LIBRARIES)) {
+            snapshotDirOrAbsentMarker(liveRoot, new File(snapshotDir, BackupPart.LIBRARIES.getZipFolder()));
         }
         File liveJfData = new File(jfShare, "data");
-        if (activeParts.contains(BackupPart.DATABASE) && liveJfData.exists() && liveJfData.isDirectory()) {
-            copyDirectory(liveJfData, new File(snapshotDir, BackupPart.DATABASE.getZipFolder()));
+        if (activeParts.contains(BackupPart.DATABASE)) {
+            snapshotDirOrAbsentMarker(liveJfData, new File(snapshotDir, BackupPart.DATABASE.getZipFolder()));
         }
         File livePlugins = new File(jfShare, "plugins");
-        if (activeParts.contains(BackupPart.PLUGINS) && livePlugins.exists() && livePlugins.isDirectory()) {
-            copyDirectory(livePlugins, new File(snapshotDir, BackupPart.PLUGINS.getZipFolder()));
+        if (activeParts.contains(BackupPart.PLUGINS)) {
+            snapshotDirOrAbsentMarker(livePlugins, new File(snapshotDir, BackupPart.PLUGINS.getZipFolder()));
         }
         if (activeParts.contains(BackupPart.PLUGINS_AND_METADATA)) {
             File liveMeta = new File(jfShare, "metadata");
-            if (liveMeta.exists() && liveMeta.isDirectory()) {
-                copyDirectory(liveMeta, new File(snapshotDir, BackupPart.PLUGINS_AND_METADATA.getZipFolder() + "/metadata"));
+            snapshotDirOrAbsentMarker(liveMeta, new File(snapshotDir, BackupPart.PLUGINS_AND_METADATA.getZipFolder() + "/metadata"));
+        }
+    }
+
+    private static void snapshotDirOrAbsentMarker(File liveDir, File snapDestDir) throws Exception {
+        if (liveDir.exists() && liveDir.isDirectory()) {
+            copyDirectory(liveDir, snapDestDir);
+        } else {
+            if (!snapDestDir.exists()) snapDestDir.mkdirs();
+            // Record pre-restore absence so rollback removes files partially created by an aborted restore.
+            try (FileOutputStream fos = new FileOutputStream(new File(snapDestDir, ".fishbowl_originally_absent"))) {
+                fos.write('1');
             }
         }
     }
 
-    private static void applyPreRestoreSnapshot(Context context, File snapshotDir) throws Exception {
-        File snapPrefs = new File(snapshotDir, BackupPart.PREFERENCES.getZipFolder());
-        if (snapPrefs.exists()) {
-            copyDirectory(snapPrefs, new File(context.getApplicationInfo().dataDir, "shared_prefs"));
+    private static void restoreDirFromSnapshot(File snapDir, File liveDir, boolean clearWalFirst) throws Exception {
+        if (!snapDir.exists()) return;
+        File absentMarker = new File(snapDir, ".fishbowl_originally_absent");
+        if (absentMarker.exists()) {
+            deleteRecursively(liveDir);
+            return;
         }
-        File snapConfig = new File(snapshotDir, BackupPart.CONFIG.getZipFolder());
-        if (snapConfig.exists()) {
-            copyDirectory(snapConfig, new File(AppPaths.getHomeDir(), ".config"));
+        if (clearWalFirst && !hasWalOrShmFiles(snapDir)) {
+            dropStaleWal(liveDir);
         }
-        File jfShare = AppPaths.getJellyfinDataDir();
-        File snapLibraries = new File(snapshotDir, BackupPart.LIBRARIES.getZipFolder());
-        if (snapLibraries.exists()) {
-            copyDirectory(snapLibraries, new File(jfShare, "root"));
-        }
-        File snapJfData = new File(snapshotDir, BackupPart.DATABASE.getZipFolder());
-        if (snapJfData.exists()) {
-            File liveJf = new File(jfShare, "data");
-            if (!hasWalOrShmFiles(snapJfData)) {
-                dropStaleWal(liveJf);
+        // Clear partially written files from the aborted restore before restoring snapshot state cleanly.
+        if (liveDir.exists()) {
+            File[] existing = liveDir.listFiles();
+            if (existing != null) {
+                for (File child : existing) {
+                    deleteRecursively(child);
+                }
             }
-            copyDirectory(snapJfData, liveJf);
+        } else {
+            liveDir.mkdirs();
         }
-        File snapPlugins = new File(snapshotDir, BackupPart.PLUGINS.getZipFolder());
-        if (snapPlugins.exists()) {
-            copyDirectory(snapPlugins, new File(jfShare, "plugins"));
-        }
-        File snapMeta = new File(snapshotDir, BackupPart.PLUGINS_AND_METADATA.getZipFolder() + "/metadata");
-        if (snapMeta.exists()) {
-            copyDirectory(snapMeta, new File(jfShare, "metadata"));
-        }
+        copyDirectory(snapDir, liveDir);
+    }
+
+    private static void applyPreRestoreSnapshot(Context context, File snapshotDir) throws Exception {
+        restoreDirFromSnapshot(
+                new File(snapshotDir, BackupPart.PREFERENCES.getZipFolder()),
+                new File(context.getApplicationInfo().dataDir, "shared_prefs"),
+                false
+        );
+        restoreDirFromSnapshot(
+                new File(snapshotDir, BackupPart.CONFIG.getZipFolder()),
+                new File(AppPaths.getHomeDir(), ".config"),
+                false
+        );
+        File jfShare = AppPaths.getJellyfinDataDir();
+        restoreDirFromSnapshot(
+                new File(snapshotDir, BackupPart.LIBRARIES.getZipFolder()),
+                new File(jfShare, "root"),
+                false
+        );
+        restoreDirFromSnapshot(
+                new File(snapshotDir, BackupPart.DATABASE.getZipFolder()),
+                new File(jfShare, "data"),
+                true
+        );
+        restoreDirFromSnapshot(
+                new File(snapshotDir, BackupPart.PLUGINS.getZipFolder()),
+                new File(jfShare, "plugins"),
+                false
+        );
+        restoreDirFromSnapshot(
+                new File(snapshotDir, BackupPart.PLUGINS_AND_METADATA.getZipFolder() + "/metadata"),
+                new File(jfShare, "metadata"),
+                false
+        );
         flushDisk(AppPaths.getJellyfinDataDir(), AppPaths.getJellyfinConfigDir());
     }
 

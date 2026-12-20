@@ -1,0 +1,1218 @@
+package com.fishbowl.app.ui
+
+import android.app.Activity
+import android.app.Dialog
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.fishbowl.app.devices.DeviceCapabilityAnalyzer
+import com.fishbowl.app.devices.DeviceCapabilityStore
+import com.fishbowl.app.devices.DeviceDetailActivity
+import com.fishbowl.app.jellyfin.JellyfinApiClient
+import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+/**
+ * Modular monochrome homepage sections for Jellyfin integration:
+ * Movies, TV Series, Connected Devices, Now Playing monitor, and interactive OLED dialogs
+ * (Poster Contextual Menu, Poster Picker, Item Details, and Device Session Details).
+ */
+class HomeJellyfinSections @JvmOverloads constructor(
+    private val activity: Activity,
+    private val bgExecutor: ExecutorService,
+    private val onRequestLibraryRefresh: () -> Unit,
+    private val onRequestSessionRefresh: () -> Unit,
+    private val isServerReady: () -> Boolean = { true }
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val uiApiExecutor: ExecutorService = Executors.newCachedThreadPool { r ->
+        Thread(r, "fishbowl-home-dialog").apply { isDaemon = true }
+    }
+
+    // Section containers
+    private var moviesSection: LinearLayout? = null
+    private var moviesRow: LinearLayout? = null
+    private var seriesSection: LinearLayout? = null
+    private var seriesRow: LinearLayout? = null
+    private var devicesSection: LinearLayout? = null
+    private var devicesListContainer: LinearLayout? = null
+    private var nowPlayingSection: LinearLayout? = null
+    private var nowPlayingListContainer: LinearLayout? = null
+
+    // Authoritative state (transient API failures preserve prior library visibility)
+    private var hasLoadedMovies = false
+    private var cachedMovies: List<JellyfinApiClient.HomeMediaItem> = emptyList()
+    private var hasLoadedSeries = false
+    private var cachedSeries: List<JellyfinApiClient.HomeMediaItem> = emptyList()
+    private var cachedSessions: List<JellyfinApiClient.SessionInfo> = emptyList()
+    private var lastSessionsFetchedElapsedMs = 0L
+
+    // Smooth 1s playback progress ticker while active playback is running
+    private val nowPlayingRenderers = ArrayList<NowPlayingCardHolder>()
+    private val tickerRunnable = object : Runnable {
+        override fun run() {
+            if (activity.isFinishing || activity.isDestroyed) return
+            var anyPlaying = false
+            val elapsedSincePollMs = if (lastSessionsFetchedElapsedMs > 0L) {
+                (android.os.SystemClock.elapsedRealtime() - lastSessionsFetchedElapsedMs).coerceIn(0L, 12_000L)
+            } else {
+                0L
+            }
+            for (holder in nowPlayingRenderers) {
+                val np = holder.nowPlaying
+                val isPaused = holder.isPaused
+                if (!isPaused) anyPlaying = true
+                val baseTicks = holder.basePositionTicks
+                val interpolatedTicks = if (isPaused) {
+                    baseTicks
+                } else {
+                    baseTicks + (elapsedSincePollMs * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
+                }
+                val totalTicks = np.runTimeTicks
+                val cappedTicks = if (totalTicks != null && totalTicks > 0L) {
+                    interpolatedTicks.coerceIn(0L, totalTicks)
+                } else {
+                    interpolatedTicks.coerceAtLeast(0L)
+                }
+                holder.elapsedText.text = HomeJellyfinFormatter.formatTicksHms(cappedTicks)
+                holder.remainingText.text = HomeJellyfinFormatter.formatRemainingTicksHms(cappedTicks, totalTicks)
+                val permille = HomeJellyfinFormatter.formatProgressPermille(cappedTicks, totalTicks)
+                holder.progressBar.progress = permille
+            }
+            if (anyPlaying) {
+                mainHandler.postDelayed(this, 1000L)
+            }
+        }
+    }
+
+    private data class NowPlayingCardHolder(
+        val nowPlaying: JellyfinApiClient.NowPlayingInfo,
+        val basePositionTicks: Long,
+        val isPaused: Boolean,
+        val progressBar: ProgressBar,
+        val elapsedText: TextView,
+        val remainingText: TextView
+    )
+
+    fun attachSections(parentLayout: LinearLayout) {
+        moviesSection = buildMediaStripSection("MOVIES") { moviesRow = it }.also {
+            it.visibility = View.GONE
+            parentLayout.addView(it)
+        }
+        seriesSection = buildMediaStripSection("TV SERIES") { seriesRow = it }.also {
+            it.visibility = View.GONE
+            parentLayout.addView(it)
+        }
+        devicesSection = buildDevicesSection().also {
+            it.visibility = View.GONE
+            parentLayout.addView(it)
+        }
+        nowPlayingSection = buildNowPlayingSection().also {
+            it.visibility = View.GONE
+            parentLayout.addView(it)
+        }
+        renderDevices(emptyList())
+        renderNowPlaying(emptyList())
+    }
+
+    fun cancelTimers() {
+        mainHandler.removeCallbacks(tickerRunnable)
+    }
+
+    fun updateMovies(items: List<JellyfinApiClient.HomeMediaItem>) {
+        hasLoadedMovies = true
+        val ordered = HomeJellyfinFormatter.sortUnwatchedFirst(items)
+        cachedMovies = ordered
+        renderMediaStrip(moviesSection, moviesRow, ordered, "Movie")
+    }
+
+    fun updateSeries(items: List<JellyfinApiClient.HomeMediaItem>) {
+        hasLoadedSeries = true
+        val ordered = HomeJellyfinFormatter.sortUnwatchedFirst(items)
+        cachedSeries = ordered
+        renderMediaStrip(seriesSection, seriesRow, ordered, "Series")
+    }
+
+    fun onMediaRefreshError() {
+        // Spec §10: Do not treat network errors, timeouts, or auth failures as an empty library.
+        if (!hasLoadedMovies) {
+            moviesSection?.visibility = View.GONE
+        }
+        if (!hasLoadedSeries) {
+            seriesSection?.visibility = View.GONE
+        }
+    }
+
+    fun updateSessions(activeSessions: List<JellyfinApiClient.SessionInfo>) {
+        val deduped = DeviceCapabilityAnalyzer.deduplicateSessions(activeSessions)
+        // Passively record empirical codec/container playback observations per device.
+        deduped.forEach { s ->
+            if (s.nowPlaying != null) {
+                uiApiExecutor.execute { DeviceCapabilityStore.recordPlaybackObservation(activity, s) }
+            }
+        }
+        cachedSessions = deduped
+        lastSessionsFetchedElapsedMs = android.os.SystemClock.elapsedRealtime()
+        renderDevices(deduped)
+        renderNowPlaying(deduped)
+    }
+
+    fun clearLiveRuntimeSessions() {
+        cachedSessions = emptyList()
+        lastSessionsFetchedElapsedMs = 0L
+        mainHandler.removeCallbacks(tickerRunnable)
+        renderDevices(emptyList())
+        renderNowPlaying(emptyList())
+    }
+
+    private fun buildMediaStripSection(
+        headerTitle: String,
+        bindRow: (LinearLayout) -> Unit
+    ): LinearLayout {
+        val section = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = UiStyle.dp(activity, 16)
+            }
+        }
+        section.addView(buildSectionHeader(headerTitle))
+
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        bindRow(row)
+
+        val hScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(row, FrameLayout.LayoutParams(-2, -2))
+        }
+        section.addView(hScroll, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = UiStyle.dp(activity, 8)
+        })
+        return section
+    }
+
+    private fun buildDevicesSection(): LinearLayout {
+        val section = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = UiStyle.dp(activity, 16)
+            }
+        }
+        section.addView(buildSectionHeader("CONNECTED DEVICES"))
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = UiStyle.dp(activity, 6)
+            }
+        }
+        devicesListContainer = container
+        section.addView(container)
+        return section
+    }
+
+    private fun buildNowPlayingSection(): LinearLayout {
+        val section = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = UiStyle.dp(activity, 16)
+            }
+        }
+        section.addView(buildSectionHeader("NOW PLAYING"))
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = UiStyle.dp(activity, 8)
+            }
+        }
+        nowPlayingListContainer = container
+        section.addView(container)
+        return section
+    }
+
+    private fun buildSectionHeader(title: String): TextView {
+        return TextView(activity).apply {
+            text = title
+            textSize = 10.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.08f
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+        }
+    }
+
+    private fun renderMediaStrip(
+        section: LinearLayout?,
+        row: LinearLayout?,
+        items: List<JellyfinApiClient.HomeMediaItem>,
+        fallbackType: String
+    ) {
+        if (section == null || row == null) return
+        if (items.isEmpty()) {
+            row.removeAllViews()
+            section.visibility = View.GONE
+            return
+        }
+
+        section.visibility = View.VISIBLE
+        row.removeAllViews()
+
+        val dm = activity.resources.displayMetrics
+        val usableWidthPx = (dm.widthPixels - UiStyle.dp(activity, 40)).coerceAtLeast(UiStyle.dp(activity, 260))
+        val usableWidthDp = (usableWidthPx / dm.density).toInt()
+        val targetSlots = HomeJellyfinFormatter.computeVisiblePosterCount(usableWidthDp)
+        val gapPx = UiStyle.dp(activity, 8)
+        val slotWidthPx = ((usableWidthPx - (gapPx * (targetSlots - 1))) / targetSlots)
+            .coerceIn(UiStyle.dp(activity, 68), UiStyle.dp(activity, 112))
+
+        val itemList = items.take(12)
+        itemList.forEachIndexed { index, item ->
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                isClickable = true
+                isFocusable = true
+                UiStyle.rowRippleDrawable(activity)?.let { foreground ->
+                    // Use ripple background gently without changing pure black base
+                    background = foreground
+                }
+                setOnClickListener {
+                    showPosterActionMenu(item, fallbackType)
+                }
+            }
+
+            // Preserve aspect ratio cleanly while keeping row alignment neat
+            val ratio = item.primaryImageAspectRatio?.takeIf { it > 0.3 && it < 2.0 } ?: 0.6667
+            val posterHeightPx = kotlin.math.round(slotWidthPx / ratio).toInt()
+                .coerceIn(UiStyle.dp(activity, 72), UiStyle.dp(activity, 168))
+
+            val posterFrame = FrameLayout(activity).apply {
+                background = UiStyle.borderedRoundedDrawable(
+                    UiStyle.COLOR_SURFACE_ELEVATED,
+                    UiStyle.borderColor(),
+                    UiStyle.dp(activity, 1),
+                    UiStyle.dp(activity, 8)
+                )
+                clipToPadding = true
+                clipChildren = true
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                    clipToOutline = true
+                }
+            }
+
+            val fallbackInitial = TextView(activity).apply {
+                text = item.name.take(1).uppercase(Locale.ROOT)
+                textSize = 18f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                gravity = Gravity.CENTER
+            }
+            posterFrame.addView(fallbackInitial, FrameLayout.LayoutParams(-1, -1))
+
+            val imageView = ImageView(activity).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                adjustViewBounds = false
+                setPadding(UiStyle.dp(activity, 1), UiStyle.dp(activity, 1), UiStyle.dp(activity, 1), UiStyle.dp(activity, 1))
+            }
+            posterFrame.addView(imageView, FrameLayout.LayoutParams(-1, -1))
+
+            val allowNet = isServerReady()
+            if (!item.primaryImageTag.isNullOrBlank() && item.id.isNotBlank()) {
+                val ep = JellyfinApiClient.buildPrimaryImageEndpoint(item.id, item.primaryImageTag, posterHeightPx * 2)
+                HomeImageCache.loadImageIntoView(
+                    context = activity,
+                    executor = bgExecutor,
+                    imageView = imageView,
+                    itemId = item.id,
+                    endpointOrUrl = ep,
+                    tag = item.primaryImageTag,
+                    reqWidthPx = slotWidthPx,
+                    reqHeightPx = posterHeightPx,
+                    allowNetwork = allowNet
+                )
+            } else if (item.id.isNotBlank()) {
+                val ep = JellyfinApiClient.buildPrimaryImageEndpoint(item.id, null, posterHeightPx * 2)
+                HomeImageCache.loadImageIntoView(
+                    context = activity,
+                    executor = bgExecutor,
+                    imageView = imageView,
+                    itemId = item.id,
+                    endpointOrUrl = ep,
+                    tag = "default",
+                    reqWidthPx = slotWidthPx,
+                    reqHeightPx = posterHeightPx,
+                    allowNetwork = allowNet
+                )
+            }
+
+            if (item.played) {
+                val tickBadge = TextView(activity).apply {
+                    text = "✓"
+                    textSize = 10f
+                    typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                    setTextColor(UiStyle.COLOR_SUCCESS)
+                    gravity = Gravity.CENTER
+                    background = UiStyle.borderedRoundedDrawable(
+                        0xCC000000.toInt(),
+                        UiStyle.COLOR_SUCCESS,
+                        UiStyle.dp(activity, 1),
+                        UiStyle.dp(activity, 10)
+                    )
+                }
+                val badgeSize = UiStyle.dp(activity, 20)
+                val badgeLp = FrameLayout.LayoutParams(badgeSize, badgeSize).apply {
+                    gravity = Gravity.TOP or Gravity.END
+                    topMargin = UiStyle.dp(activity, 5)
+                    rightMargin = UiStyle.dp(activity, 5)
+                }
+                posterFrame.addView(tickBadge, badgeLp)
+            }
+
+            card.addView(posterFrame, LinearLayout.LayoutParams(slotWidthPx, posterHeightPx))
+
+            val titleTv = TextView(activity).apply {
+                text = item.name
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(UiStyle.dp(activity, 1), UiStyle.dp(activity, 5), UiStyle.dp(activity, 1), 0)
+            }
+            card.addView(titleTv, LinearLayout.LayoutParams(slotWidthPx, -2))
+
+            val cardLp = LinearLayout.LayoutParams(slotWidthPx, -2)
+            if (index < itemList.size - 1) {
+                cardLp.rightMargin = gapPx
+            }
+            row.addView(card, cardLp)
+        }
+    }
+
+    private fun renderDevices(sessions: List<JellyfinApiClient.SessionInfo>) {
+        val section = devicesSection ?: return
+        val container = devicesListContainer ?: return
+        container.removeAllViews()
+
+        if (sessions.isEmpty()) {
+            section.visibility = View.GONE
+            return
+        }
+        section.visibility = View.VISIBLE
+
+        sessions.forEachIndexed { index, session ->
+            if (index > 0) {
+                container.addView(UiStyle.createHairlineDivider(activity))
+            }
+
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(UiStyle.dp(activity, 4), UiStyle.dp(activity, 9), UiStyle.dp(activity, 4), UiStyle.dp(activity, 9))
+                isClickable = true
+                isFocusable = true
+                UiStyle.rowRippleDrawable(activity)?.let { background = it }
+                setOnClickListener { openDeviceDetail(session) }
+            }
+
+            val statusLabel = HomeJellyfinFormatter.formatSessionStatus(session)
+            val statusColor = when (statusLabel) {
+                "Playing" -> UiStyle.COLOR_SUCCESS
+                "Paused" -> UiStyle.COLOR_WARNING
+                else -> UiStyle.COLOR_MUTED_TEXT
+            }
+
+            val topLine = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            topLine.addView(View(activity).apply {
+                background = UiStyle.circleDrawable(statusColor)
+            }, LinearLayout.LayoutParams(UiStyle.dp(activity, 6), UiStyle.dp(activity, 6)).apply {
+                rightMargin = UiStyle.dp(activity, 10)
+            })
+            topLine.addView(TextView(activity).apply {
+                text = session.deviceName
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(0xFFE4E4E7.toInt())
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
+
+            topLine.addView(TextView(activity).apply {
+                text = statusLabel.uppercase(Locale.ROOT)
+                textSize = 10f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                letterSpacing = 0.05f
+                setTextColor(statusColor)
+            })
+            row.addView(topLine)
+
+            val connType = HomeJellyfinFormatter.inferConnectionType(session.remoteEndPoint)
+            val metaParts = ArrayList<String>(3)
+            metaParts.add(session.client)
+            if (connType != null) {
+                metaParts.add(connType)
+            }
+            metaParts.add(statusLabel)
+
+            row.addView(TextView(activity).apply {
+                text = metaParts.joinToString(" · ")
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(UiStyle.dp(activity, 16), UiStyle.dp(activity, 3), 0, 0)
+            })
+
+            session.nowPlaying?.let { np ->
+                val title = HomeJellyfinFormatter.formatNowPlayingTitle(np)
+                row.addView(TextView(activity).apply {
+                    text = title
+                    textSize = 11f
+                    setTextColor(if (session.playState?.isPaused == true) UiStyle.COLOR_WARNING else UiStyle.COLOR_PRIMARY_TEXT)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(UiStyle.dp(activity, 16), UiStyle.dp(activity, 2), 0, 0)
+                })
+            }
+
+            container.addView(row)
+        }
+    }
+
+    private fun renderNowPlaying(sessions: List<JellyfinApiClient.SessionInfo>) {
+        val section = nowPlayingSection ?: return
+        val container = nowPlayingListContainer ?: return
+        mainHandler.removeCallbacks(tickerRunnable)
+        nowPlayingRenderers.clear()
+        container.removeAllViews()
+
+        val playingSessions = sessions.filter { it.nowPlaying != null }
+        if (playingSessions.isEmpty()) {
+            section.visibility = View.GONE
+            return
+        }
+        section.visibility = View.VISIBLE
+
+        var anyUnpaused = false
+        playingSessions.forEachIndexed { idx, session ->
+            val np = session.nowPlaying ?: return@forEachIndexed
+            val ps = session.playState
+            val isPaused = ps?.isPaused == true
+            if (!isPaused) anyUnpaused = true
+
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiStyle.borderedRoundedDrawable(
+                    UiStyle.COLOR_SURFACE_ELEVATED,
+                    UiStyle.borderColor(),
+                    UiStyle.dp(activity, 1),
+                    UiStyle.dp(activity, 10)
+                )
+                setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 12), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                    if (idx > 0) topMargin = UiStyle.dp(activity, 8)
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { openDeviceDetail(session) }
+            }
+
+            val topRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            val isMusic = np.type.equals("Audio", ignoreCase = true)
+            val artW = UiStyle.dp(activity, if (isMusic) 50 else 44)
+            val artH = UiStyle.dp(activity, if (isMusic) 50 else 64)
+
+            val artFrame = FrameLayout(activity).apply {
+                background = UiStyle.borderedRoundedDrawable(
+                    UiStyle.COLOR_BG,
+                    UiStyle.borderColor(),
+                    UiStyle.dp(activity, 1),
+                    UiStyle.dp(activity, 6)
+                )
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                    clipToOutline = true
+                }
+            }
+            val artIv = ImageView(activity).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            artFrame.addView(artIv, FrameLayout.LayoutParams(-1, -1))
+            val artTarget = np.artworkTarget()
+            if (artTarget != null) {
+                val (targetItemId, targetTag) = artTarget
+                val ep = JellyfinApiClient.buildPrimaryImageEndpoint(targetItemId, targetTag, artH * 2)
+                HomeImageCache.loadImageIntoView(
+                    context = activity,
+                    executor = bgExecutor,
+                    imageView = artIv,
+                    itemId = targetItemId,
+                    endpointOrUrl = ep,
+                    tag = targetTag,
+                    reqWidthPx = artW,
+                    reqHeightPx = artH,
+                    variant = if (isMusic) "album" else "nowplaying"
+                )
+            }
+            topRow.addView(artFrame, LinearLayout.LayoutParams(artW, artH).apply {
+                rightMargin = UiStyle.dp(activity, 12)
+            })
+
+            val infoCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val headlineRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            headlineRow.addView(TextView(activity).apply {
+                text = HomeJellyfinFormatter.formatNowPlayingTitle(np)
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
+
+            headlineRow.addView(TextView(activity).apply {
+                text = if (isPaused) "PAUSED" else "PLAYING"
+                textSize = 9.5f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(if (isPaused) UiStyle.COLOR_WARNING else UiStyle.COLOR_SUCCESS)
+            })
+            infoCol.addView(headlineRow)
+
+            HomeJellyfinFormatter.formatNowPlayingMusicMeta(np)?.let { musicLine ->
+                infoCol.addView(TextView(activity).apply {
+                    text = musicLine
+                    textSize = 11.5f
+                    setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+                })
+            }
+
+            infoCol.addView(TextView(activity).apply {
+                text = HomeJellyfinFormatter.formatNowPlayingDeviceLine(session)
+                textSize = 11f
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, UiStyle.dp(activity, 3), 0, 0)
+            })
+
+            topRow.addView(infoCol, LinearLayout.LayoutParams(0, -2, 1.0f))
+            card.addView(topRow)
+
+            val posTicks = ps?.positionTicks ?: 0L
+            val totalTicks = np.runTimeTicks
+            val progressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 1000
+                progress = HomeJellyfinFormatter.formatProgressPermille(posTicks, totalTicks)
+                progressTintList = android.content.res.ColorStateList.valueOf(
+                    if (isPaused) UiStyle.COLOR_WARNING else UiStyle.COLOR_SUCCESS
+                )
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0xFF27272A.toInt())
+            }
+            card.addView(progressBar, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 4)).apply {
+                topMargin = UiStyle.dp(activity, 10)
+            })
+
+            val timeRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = UiStyle.dp(activity, 4)
+                }
+            }
+            val elapsedTv = TextView(activity).apply {
+                text = HomeJellyfinFormatter.formatTicksHms(posTicks)
+                textSize = 10.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            }
+            val remainingTv = TextView(activity).apply {
+                text = HomeJellyfinFormatter.formatRemainingTicksHms(posTicks, totalTicks)
+                textSize = 10.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                gravity = Gravity.END
+            }
+            timeRow.addView(elapsedTv, LinearLayout.LayoutParams(0, -2, 1.0f))
+            timeRow.addView(remainingTv, LinearLayout.LayoutParams(-2, -2))
+            card.addView(timeRow)
+
+            nowPlayingRenderers.add(
+                NowPlayingCardHolder(
+                    nowPlaying = np,
+                    basePositionTicks = posTicks,
+                    isPaused = isPaused,
+                    progressBar = progressBar,
+                    elapsedText = elapsedTv,
+                    remainingText = remainingTv
+                )
+            )
+            container.addView(card)
+        }
+
+        if (anyUnpaused) {
+            mainHandler.postDelayed(tickerRunnable, 1000L)
+        }
+    }
+
+    private fun showPosterActionMenu(item: JellyfinApiClient.HomeMediaItem, fallbackType: String) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val subtitle = buildString {
+            append(if (item.type.equals("Series", ignoreCase = true) || fallbackType == "Series") "TV Series" else "Movie")
+            if (item.productionYear != null && item.productionYear > 0) {
+                append(" · ").append(item.productionYear)
+            }
+        }
+
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        var dialogRef: Dialog? = null
+
+        fun addActionRow(label: String, desc: String, onClick: () -> Unit): View {
+            return LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiStyle.borderedRoundedDrawable(
+                    UiStyle.COLOR_SURFACE_ELEVATED,
+                    UiStyle.borderColor(),
+                    UiStyle.dp(activity, 1),
+                    UiStyle.dp(activity, 8)
+                )
+                setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
+                isClickable = true
+                isFocusable = true
+                addView(TextView(activity).apply {
+                    text = label
+                    textSize = 12f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                })
+                addView(TextView(activity).apply {
+                    text = desc
+                    textSize = 10.5f
+                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+                })
+                setOnClickListener {
+                    dialogRef?.dismiss()
+                    onClick()
+                }
+            }
+        }
+
+        list.addView(addActionRow("Refresh Metadata", "Trigger Jellyfin metadata and poster refresh") {
+            performMetadataRefresh(item)
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        list.addView(addActionRow("Change Poster", "Browse and apply alternative artwork from Jellyfin") {
+            openChangePosterDialog(item)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) })
+
+        list.addView(addActionRow("View Item Details", "Inspect video quality, format, codecs, audio, and subtitles") {
+            openItemDetailsDialog(item)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) })
+
+        val deleteLabel = if (item.type.equals("Series", ignoreCase = true) || fallbackType == "Series") {
+            "Delete TV Series"
+        } else {
+            "Delete Movie"
+        }
+        val deleteRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiStyle.borderedRoundedDrawable(
+                0xFF1B1214.toInt(),
+                0xFF3F1D24.toInt(),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 8)
+            )
+            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
+            isClickable = true
+            isFocusable = true
+            addView(TextView(activity).apply {
+                text = deleteLabel
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(0xFFF43F5E.toInt())
+            })
+            addView(TextView(activity).apply {
+                text = "Remove this item from Jellyfin library and storage"
+                textSize = 10.5f
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+            })
+            setOnClickListener {
+                dialogRef?.dismiss()
+                confirmAndDeleteLibraryItem(item, fallbackType)
+            }
+        }
+        list.addView(deleteRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) })
+
+        dialogRef = UiStyle.showOledDialog(
+            activity,
+            item.name,
+            subtitle,
+            list,
+            null,
+            0,
+            null,
+            "CLOSE",
+            null
+        )
+    }
+
+    private fun performMetadataRefresh(item: JellyfinApiClient.HomeMediaItem) {
+        if (!isServerReady()) {
+            Toast.makeText(activity, "Start the Jellyfin server to refresh metadata.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val progressDialog = UiStyle.showOledProgressDialog(
+            activity,
+            "Refreshing Metadata",
+            "Requesting Jellyfin metadata refresh for ${item.name}..."
+        )
+        uiApiExecutor.execute {
+            val res = JellyfinApiClient.refreshItemMetadata(activity, item.id, replaceAllImages = false)
+            if (!res.success) {
+                activity.runOnUiThread {
+                    progressDialog.dismiss()
+                    Toast.makeText(activity, "Metadata refresh failed: ${res.errorMessage}", Toast.LENGTH_LONG).show()
+                }
+                return@execute
+            }
+
+            try {
+                Thread.sleep(1200L)
+            } catch (_: InterruptedException) {}
+
+            HomeImageCache.invalidateItem(activity, item.id)
+            JellyfinApiClient.getItemDetails(activity, item.id)
+            activity.runOnUiThread {
+                progressDialog.dismiss()
+                Toast.makeText(activity, "Metadata refreshed for ${item.name}", Toast.LENGTH_SHORT).show()
+                onRequestLibraryRefresh()
+            }
+        }
+    }
+
+    private fun openChangePosterDialog(item: JellyfinApiClient.HomeMediaItem) {
+        if (!isServerReady()) {
+            Toast.makeText(activity, "Start the Jellyfin server to change poster.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+        }
+        val statusTv = TextView(activity).apply {
+            text = "Fetching available posters from Jellyfin..."
+            textSize = 11.5f
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 8))
+        }
+        content.addView(statusTv)
+
+        val pb = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+        }
+        content.addView(pb, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 4)))
+
+        val scroll = createBoundedScrollView((activity.resources.displayMetrics.heightPixels * 0.45).toInt())
+        val choicesContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(choicesContainer)
+        content.addView(scroll, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = UiStyle.dp(activity, 8)
+        })
+
+        val dialog = UiStyle.showOledDialog(
+            activity,
+            "Change Poster",
+            item.name,
+            content,
+            null,
+            0,
+            null,
+            "CANCEL",
+            null
+        )
+
+        uiApiExecutor.execute {
+            val remoteRes = JellyfinApiClient.getRemoteImages(activity, item.id, "Primary")
+            activity.runOnUiThread {
+                if (!dialog.isShowing) return@runOnUiThread
+                pb.visibility = View.GONE
+                if (!remoteRes.success) {
+                    statusTv.text = "Unable to retrieve artwork from Jellyfin: ${remoteRes.errorMessage}"
+                    return@runOnUiThread
+                }
+                val images = remoteRes.data.orEmpty()
+                if (images.isEmpty()) {
+                    statusTv.text = "No alternative posters returned by Jellyfin providers."
+                    return@runOnUiThread
+                }
+                statusTv.text = "Tap a poster below to apply it in Jellyfin:"
+                val limited = images.take(18)
+                limited.forEachIndexed { idx, img ->
+                    val optionRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = UiStyle.borderedRoundedDrawable(
+                            UiStyle.COLOR_SURFACE_ELEVATED,
+                            UiStyle.borderColor(),
+                            UiStyle.dp(activity, 1),
+                            UiStyle.dp(activity, 8)
+                        )
+                        setPadding(UiStyle.dp(activity, 10), UiStyle.dp(activity, 8), UiStyle.dp(activity, 10), UiStyle.dp(activity, 8))
+                        isClickable = true
+                        isFocusable = true
+                        layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                            if (idx > 0) topMargin = UiStyle.dp(activity, 8)
+                        }
+                    }
+
+                    val thumbW = UiStyle.dp(activity, 48)
+                    val thumbH = UiStyle.dp(activity, 72)
+                    val thumbIv = ImageView(activity).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        background = UiStyle.roundedDrawable(UiStyle.COLOR_BG, UiStyle.dp(activity, 6))
+                    }
+                    HomeImageCache.loadPreviewIntoView(
+                        context = activity,
+                        executor = bgExecutor,
+                        imageView = thumbIv,
+                        itemId = item.id,
+                        imageUrl = img.url,
+                        reqWidthPx = thumbW * 2,
+                        reqHeightPx = thumbH * 2
+                    )
+                    optionRow.addView(thumbIv, LinearLayout.LayoutParams(thumbW, thumbH).apply {
+                        rightMargin = UiStyle.dp(activity, 12)
+                    })
+
+                    val metaCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                    metaCol.addView(TextView(activity).apply {
+                        text = img.providerName ?: "Jellyfin Poster #${idx + 1}"
+                        textSize = 12.5f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                    })
+                    val dims = if (img.width != null && img.height != null && img.width > 0) "${img.width}x${img.height}" else null
+                    val lang = img.language?.uppercase(Locale.ROOT)
+                    val rating = img.communityRating?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f★", it) }
+                    val sub = listOfNotNull(dims, lang, rating).joinToString(" · ").ifEmpty { "Primary poster" }
+                    metaCol.addView(TextView(activity).apply {
+                        text = sub
+                        textSize = 11f
+                        setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                        setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+                    })
+                    optionRow.addView(metaCol, LinearLayout.LayoutParams(0, -2, 1.0f))
+
+                    optionRow.setOnClickListener {
+                        dialog.dismiss()
+                        applySelectedPoster(item, img)
+                    }
+                    choicesContainer.addView(optionRow)
+                }
+            }
+        }
+    }
+
+    private fun applySelectedPoster(item: JellyfinApiClient.HomeMediaItem, image: JellyfinApiClient.RemoteImageInfo) {
+        val progress = UiStyle.showOledProgressDialog(
+            activity,
+            "Updating Poster",
+            "Applying selected poster through Jellyfin..."
+        )
+        uiApiExecutor.execute {
+            val applyRes = JellyfinApiClient.applyRemoteImage(activity, item.id, image.url, "Primary")
+            if (applyRes.success) {
+                HomeImageCache.invalidateItem(activity, item.id)
+                try {
+                    Thread.sleep(500L)
+                } catch (_: InterruptedException) {}
+            }
+            activity.runOnUiThread {
+                progress.dismiss()
+                if (applyRes.success) {
+                    Toast.makeText(activity, "Poster updated for ${item.name}", Toast.LENGTH_SHORT).show()
+                    onRequestLibraryRefresh()
+                } else {
+                    Toast.makeText(activity, "Failed to update poster: ${applyRes.errorMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun openItemDetailsDialog(initialItem: JellyfinApiClient.HomeMediaItem) {
+        val bodyLayout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = createBoundedScrollView((activity.resources.displayMetrics.heightPixels * 0.52).toInt()).apply {
+            addView(bodyLayout)
+        }
+
+        fun addMiniSectionTitle(label: String) {
+            bodyLayout.addView(TextView(activity).apply {
+                text = label
+                textSize = 10f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                letterSpacing = 0.06f
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                setPadding(0, 0, 0, UiStyle.dp(activity, 4))
+            })
+        }
+
+        fun addDetailLine(textValue: String, muted: Boolean = false) {
+            bodyLayout.addView(TextView(activity).apply {
+                text = textValue
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(if (muted) UiStyle.COLOR_MUTED_TEXT else 0xFFE4E4E7.toInt())
+                setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 2))
+            })
+        }
+
+        fun renderDetails(item: JellyfinApiClient.HomeMediaItem, isLoading: Boolean, errorMsg: String? = null) {
+            bodyLayout.removeAllViews()
+            val primarySource = item.mediaSources.firstOrNull()
+            val streams = primarySource?.streams.orEmpty()
+            val videoStream = streams.firstOrNull { it.type.equals("Video", ignoreCase = true) }
+            val audioStreams = streams.filter { it.type.equals("Audio", ignoreCase = true) }
+            val subtitleStreams = streams.filter { it.type.equals("Subtitle", ignoreCase = true) }
+
+            if (item.type.equals("Series", ignoreCase = true)) {
+                item.childCount?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Seasons", it.toString())) }
+                item.recursiveItemCount?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Episodes", it.toString())) }
+                item.sampleEpisodeLabel?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Episode Sample", it)) }
+            }
+
+            val containerRaw = (primarySource?.container ?: item.container)?.uppercase(Locale.ROOT)
+            containerRaw?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Format / Container", it)) }
+
+            val qualityLabel = if (videoStream != null) {
+                HomeJellyfinFormatter.formatResolutionQuality(videoStream.width, videoStream.height)
+            } else {
+                null
+            }
+            qualityLabel?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Video Quality", it)) }
+
+            if (videoStream != null) {
+                bodyLayout.addView(
+                    UiStyle.createSpecRow(activity, "Video Codec", HomeJellyfinFormatter.formatVideoCodecSummary(videoStream))
+                )
+                val rateParts = listOfNotNull(
+                    HomeJellyfinFormatter.formatBitrate(videoStream.bitRate ?: primarySource?.bitrate),
+                    HomeJellyfinFormatter.formatFrameRate(videoStream.frameRate)
+                ).joinToString(" · ").takeIf { it.isNotEmpty() }
+                rateParts?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Stream Rate", it)) }
+            }
+
+            primarySource?.sizeBytes?.let { bytes ->
+                bodyLayout.addView(UiStyle.createSpecRow(activity, "File Size", UiStyle.formatBytes(bytes)))
+            }
+            HomeJellyfinFormatter.formatRuntimeShort(primarySource?.runTimeTicks ?: item.runTimeTicks)?.let { rt ->
+                bodyLayout.addView(UiStyle.createSpecRow(activity, "Duration", rt))
+            }
+
+            if (audioStreams.isNotEmpty()) {
+                bodyLayout.addView(UiStyle.createDivider(activity, 8))
+                addMiniSectionTitle("AUDIO CODECS (${audioStreams.size})")
+                audioStreams.forEachIndexed { idx, s ->
+                    addDetailLine(HomeJellyfinFormatter.formatAudioTrackSummary(s, idx))
+                }
+            } else if (!isLoading) {
+                bodyLayout.addView(UiStyle.createDivider(activity, 8))
+                addMiniSectionTitle("AUDIO CODECS")
+                addDetailLine("Unavailable", muted = true)
+            }
+
+            bodyLayout.addView(UiStyle.createDivider(activity, 8))
+            addMiniSectionTitle("SUBTITLE CODECS (${subtitleStreams.size})")
+            if (subtitleStreams.isEmpty()) {
+                addDetailLine(if (isLoading) "Loading..." else "None", muted = true)
+            } else {
+                subtitleStreams.forEachIndexed { idx, s ->
+                    addDetailLine(HomeJellyfinFormatter.formatSubtitleTrackSummary(s, idx))
+                }
+            }
+
+            val filePath = primarySource?.path ?: item.path
+            if (!filePath.isNullOrBlank()) {
+                bodyLayout.addView(UiStyle.createDivider(activity, 8))
+                addMiniSectionTitle("MEDIA FILE")
+                val fileName = filePath.substringAfterLast('/').substringAfterLast('\\')
+                if (fileName.isNotBlank() && fileName != filePath) {
+                    addDetailLine(fileName)
+                }
+                addDetailLine(filePath, muted = true)
+            }
+
+            if (isLoading && primarySource == null) {
+                bodyLayout.addView(UiStyle.createDivider(activity, 8))
+                addDetailLine("Loading codec and stream details...", muted = true)
+            } else if (!errorMsg.isNullOrBlank() && primarySource == null) {
+                bodyLayout.addView(UiStyle.createDivider(activity, 8))
+                addDetailLine(errorMsg, muted = true)
+            }
+        }
+
+        val serverOnline = isServerReady()
+        renderDetails(
+            initialItem,
+            isLoading = serverOnline && initialItem.mediaSources.isEmpty(),
+            errorMsg = if (!serverOnline && initialItem.mediaSources.isEmpty()) "Start the Jellyfin server to load stream details." else null
+        )
+
+        val subtitleText = buildString {
+            append(if (initialItem.type.equals("Series", ignoreCase = true)) "TV Series" else "Movie")
+            initialItem.productionYear?.takeIf { it > 0 }?.let { append(" · ").append(it) }
+            if (initialItem.played) append(" · Watched ✓")
+            append(" · Media Info")
+        }
+
+        val dialogHolder = arrayOfNulls<Dialog>(1)
+        val wrapper = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        wrapper.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        val btnDeleteInline = UiStyle.createActionButton(
+            activity,
+            "DELETE FROM LIBRARY",
+            0xFF3F1D24.toInt(),
+            0xFFF43F5E.toInt()
+        ).apply {
+            setOnClickListener {
+                dialogHolder[0]?.dismiss()
+                confirmAndDeleteLibraryItem(initialItem, initialItem.type)
+            }
+        }
+        wrapper.addView(btnDeleteInline, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 38)).apply {
+            topMargin = UiStyle.dp(activity, 10)
+        })
+
+        val dialog = UiStyle.showOledDialog(
+            activity,
+            initialItem.name,
+            subtitleText,
+            wrapper,
+            null,
+            0,
+            null,
+            "CLOSE",
+            null
+        )
+        dialogHolder[0] = dialog
+
+        if (serverOnline) {
+            uiApiExecutor.execute {
+                val fresh = JellyfinApiClient.getItemDetails(activity, initialItem.id)
+                activity.runOnUiThread {
+                    if (dialog.isShowing) {
+                        if (fresh.success && fresh.data != null) {
+                            renderDetails(fresh.data, isLoading = false)
+                        } else {
+                            renderDetails(
+                                initialItem,
+                                isLoading = false,
+                                errorMsg = fresh.errorMessage.takeIf { it.isNotBlank() }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun confirmAndDeleteLibraryItem(item: JellyfinApiClient.HomeMediaItem, fallbackType: String) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (!isServerReady()) {
+            Toast.makeText(activity, "Start the Jellyfin server to delete this item.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val typeName = if (item.type.equals("Series", ignoreCase = true) || fallbackType == "Series") "TV series" else "movie"
+        val msg = TextView(activity).apply {
+            text = "Delete $typeName \"${item.name}\" from Jellyfin library and remove its files from storage? This cannot be undone."
+            textSize = 12f
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
+        }
+        UiStyle.showOledDialog(
+            activity,
+            "Delete Item",
+            item.name,
+            msg,
+            "DELETE",
+            UiStyle.COLOR_DANGER,
+            Runnable {
+                val progress = UiStyle.showOledProgressDialog(
+                    activity,
+                    "Deleting Item",
+                    "Removing ${item.name} from Jellyfin..."
+                )
+                uiApiExecutor.execute {
+                    val res = JellyfinApiClient.deleteLibraryItem(activity, item.id)
+                    if (res.success) {
+                        HomeImageCache.invalidateItem(activity, item.id)
+                    }
+                    activity.runOnUiThread {
+                        progress.dismiss()
+                        if (res.success) {
+                            Toast.makeText(activity, "Deleted ${item.name}", Toast.LENGTH_SHORT).show()
+                            onRequestLibraryRefresh()
+                        } else {
+                            Toast.makeText(activity, "Delete failed: ${res.errorMessage}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            },
+            "CANCEL",
+            null
+        )
+    }
+
+    private fun openDeviceDetail(session: JellyfinApiClient.SessionInfo) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        try {
+            activity.startActivity(DeviceDetailActivity.createIntent(activity, session))
+        } catch (t: Throwable) {
+            Toast.makeText(activity, "Unable to open device details: ${t.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun createBoundedScrollView(maxHeightPx: Int): ScrollView {
+        return object : ScrollView(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val maxSpec = View.MeasureSpec.makeMeasureSpec(maxHeightPx, View.MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, maxSpec)
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+    }
+}

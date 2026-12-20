@@ -1,0 +1,782 @@
+package com.fishbowl.app;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Activity;
+import android.app.Application;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.TextView;
+
+import com.fishbowl.app.core.AppPaths;
+import com.fishbowl.app.importer.MovieImportJournal;
+import com.fishbowl.app.jellyfin.JellyfinApiClient;
+import com.fishbowl.app.ui.HomeImageCache;
+import com.fishbowl.app.ui.HomeJellyfinFormatter;
+import com.fishbowl.app.ui.HomeJellyfinSections;
+import com.fishbowl.app.ui.HomeLibrarySnapshotCache;
+import com.fishbowl.app.ui.HomeScreen;
+
+import kotlin.Unit;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Unit tests for Homepage UI Enhancement & Jellyfin Integration:
+ * - Library retrieval (Movies & TV Series) + poster refresh / remote image selection
+ * - Active session filtering, device/network classification, playback formatting (Video & Music)
+ * - Admin-only session termination guard & Jellyfin API calls
+ * - Image cache key construction, memory/disk invalidation, and external auth isolation
+ * - Dynamic HomeScreen dock/shortcut transitions & transient error preservation
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 33, application = Application.class)
+public class HomeJellyfinIntegrationTest {
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
+
+    private Application context;
+    private File testFilesDir;
+    private MiniServer mockServer;
+    private MiniServer externalImageServer;
+
+    @Before
+    public void setUp() throws Exception {
+        context = RuntimeEnvironment.getApplication();
+        testFilesDir = tempFolder.newFolder("app_files");
+        AppPaths.setFilesDirForTesting(testFilesDir);
+        JellyfinApiClient.resetForTesting();
+        JellyfinApiClient.setBypassProcessGuardForTesting(true);
+        JellyfinApiClient.clearCachedToken(context);
+        HomeImageCache.clearMemory();
+        context.getSharedPreferences(JellyfinApiClient.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        if (mockServer != null) {
+            mockServer.close();
+            mockServer = null;
+        }
+        if (externalImageServer != null) {
+            externalImageServer.close();
+            externalImageServer = null;
+        }
+        HomeImageCache.clearMemory();
+        JellyfinApiClient.resetForTesting();
+        AppPaths.resetForTesting();
+    }
+
+    @Test
+    public void testFormatterDeviceNetworkTimeAndMusicHelpers() {
+        assertEquals("Smart TV", HomeJellyfinFormatter.inferDeviceType("Jellyfin Tizen", "Samsung Q80 TV"));
+        assertEquals("TV", HomeJellyfinFormatter.inferDeviceType("Android TV", "Shield"));
+        assertEquals("Android", HomeJellyfinFormatter.inferDeviceType("Findroid", "Pixel 8"));
+        assertEquals("Web Browser", HomeJellyfinFormatter.inferDeviceType("Jellyfin Web", "Chrome"));
+
+        assertEquals("Local", HomeJellyfinFormatter.inferConnectionType("127.0.0.1:45122"));
+        assertEquals("LAN", HomeJellyfinFormatter.inferConnectionType("192.168.1.44:50000"));
+        assertEquals("LAN", HomeJellyfinFormatter.inferConnectionType("10.117.71.24"));
+        assertEquals("VPN", HomeJellyfinFormatter.inferConnectionType("100.88.12.9"));
+        assertEquals("Remote", HomeJellyfinFormatter.inferConnectionType("8.8.8.8:443"));
+        assertNull(HomeJellyfinFormatter.inferConnectionType("  "));
+
+        long posTicks = 4356L * HomeJellyfinFormatter.TICKS_PER_SECOND; // 01:12:36
+        long totalTicks = 10144L * HomeJellyfinFormatter.TICKS_PER_SECOND; // 02:49:04 -> rem 01:36:28
+        assertEquals("01:12:36", HomeJellyfinFormatter.formatTicksHms(posTicks));
+        assertEquals("-01:36:28", HomeJellyfinFormatter.formatRemainingTicksHms(posTicks, totalTicks));
+        assertEquals(429, HomeJellyfinFormatter.formatProgressPermille(posTicks, totalTicks));
+
+        JellyfinApiClient.NowPlayingInfo movie = new JellyfinApiClient.NowPlayingInfo(
+                "m1", "Interstellar", "Movie", 2014,
+                null, null, null, null, null, null,
+                Collections.emptyList(), null, totalTicks, "tag1", null, null
+        );
+        assertEquals("Interstellar (2014)", HomeJellyfinFormatter.formatNowPlayingTitle(movie));
+        assertNull(HomeJellyfinFormatter.formatNowPlayingMusicMeta(movie));
+        assertEquals("m1", movie.artworkTarget().getFirst());
+
+        JellyfinApiClient.NowPlayingInfo music = new JellyfinApiClient.NowPlayingInfo(
+                "tr1", "Time", "Audio", null,
+                null, null, null, null,
+                "alb1", "Inception OST",
+                Arrays.asList("Hans Zimmer"), "Hans Zimmer",
+                275L * HomeJellyfinFormatter.TICKS_PER_SECOND, "tTag", null, "albTag"
+        );
+        assertEquals("Time", HomeJellyfinFormatter.formatNowPlayingTitle(music));
+        assertEquals("Hans Zimmer · Inception OST", HomeJellyfinFormatter.formatNowPlayingMusicMeta(music));
+        assertEquals("alb1", music.artworkTarget().getFirst());
+        assertEquals("albTag", music.artworkTarget().getSecond());
+
+        assertEquals(4, HomeJellyfinFormatter.computeVisiblePosterCount(320));
+        assertEquals(5, HomeJellyfinFormatter.computeVisiblePosterCount(480));
+        assertEquals(6, HomeJellyfinFormatter.computeVisiblePosterCount(680));
+
+        assertEquals("4K UHD (3840x2160)", HomeJellyfinFormatter.formatResolutionQuality(3840, 2160));
+        assertEquals("1080p FHD (1920x1080)", HomeJellyfinFormatter.formatResolutionQuality(1920, 1080));
+        JellyfinApiClient.MediaStreamInfo vidStream = new JellyfinApiClient.MediaStreamInfo(
+                "Video", "hevc", "Main 10", null, null, null,
+                3840, 2160, 10, "HDR", "HDR10", 23.976, 18500000L,
+                null, null, null, true, false, false
+        );
+        assertEquals("HEVC (H.265) · Main 10 · 10-bit · HDR10", HomeJellyfinFormatter.formatVideoCodecSummary(vidStream));
+
+        JellyfinApiClient.MediaStreamInfo audStream = new JellyfinApiClient.MediaStreamInfo(
+                "Audio", "eac3", null, "eng", null, null,
+                null, null, null, null, null, null, 640000L,
+                6, "5.1", 48000, true, false, false
+        );
+        assertEquals("1. EAC3 (DD+) · 5.1 · ENG · 640 kbps · 48 kHz [Default]", HomeJellyfinFormatter.formatAudioTrackSummary(audStream, 0));
+
+        JellyfinApiClient.MediaStreamInfo subStream = new JellyfinApiClient.MediaStreamInfo(
+                "Subtitle", "subrip", null, "eng", null, null,
+                null, null, null, null, null, null, null,
+                null, null, null, false, false, true
+        );
+        assertEquals("1. SRT (SubRip) · ENG · External", HomeJellyfinFormatter.formatSubtitleTrackSummary(subStream, 0));
+    }
+
+    @Test
+    public void testFilterActiveSessionsExcludesDisconnectedStaleAndInternalClient() {
+        long now = 1_700_000_000_000L;
+
+        JellyfinApiClient.SessionInfo internalPoll = new JellyfinApiClient.SessionInfo(
+                "s0", JellyfinApiClient.FISHBOWL_DEVICE_ID, JellyfinApiClient.FISHBOWL_DEVICE_NAME,
+                JellyfinApiClient.FISHBOWL_APP_NAME, "1.4.11", null, null, "127.0.0.1",
+                true, null, now - 1000L, false, null, null, null, null
+        );
+        JellyfinApiClient.SessionInfo disconnected = new JellyfinApiClient.SessionInfo(
+                "s1", "tv-1", "Living Room TV", "Tizen", "1.0", "u1", "suz", "192.168.1.50",
+                false, null, now - 5000L, false, null, null, null, null
+        );
+        JellyfinApiClient.SessionInfo staleIdle = new JellyfinApiClient.SessionInfo(
+                "s2", "ph-1", "Old Phone", "Android", "2.6", "u1", "suz", "192.168.1.51",
+                true, null, now - (15L * 60_000L), false, null, null, null, null
+        );
+        JellyfinApiClient.SessionInfo activeTv = new JellyfinApiClient.SessionInfo(
+                "s3", "tv-2", "Samsung Smart TV", "Jellyfin Tizen", "1.8", "u1", "suz", "192.168.1.80",
+                true, null, now - 4000L, true,
+                new JellyfinApiClient.NowPlayingInfo(
+                        "m1", "Interstellar", "Movie", 2014,
+                        null, null, null, null, null, null,
+                        Collections.emptyList(), null, 100_000_000L, "p1", null, null
+                ),
+                new JellyfinApiClient.PlayStateInfo(false, 25_000_000L, "DirectPlay", false),
+                null, null
+        );
+
+        List<JellyfinApiClient.SessionInfo> filtered = HomeJellyfinFormatter.filterActiveSessions(
+                Arrays.asList(internalPoll, disconnected, staleIdle, activeTv),
+                now
+        );
+        assertEquals(1, filtered.size());
+        assertEquals("s3", filtered.get(0).getId());
+    }
+
+    @Test
+    public void testJellyfinApiLibraryPosterRefreshSessionsAndTerminate() throws Exception {
+        List<String> calls = new CopyOnWriteArrayList<>();
+        List<String> externalHeaders = new CopyOnWriteArrayList<>();
+
+        externalImageServer = new MiniServer((method, path, query, headers, body) -> {
+            if (headers.containsKey("x-emby-token") || headers.containsKey("authorization")) {
+                externalHeaders.add("LEAKED");
+            }
+            return new MiniServer.Response(200, "image/png", createTinyPngBytes());
+        });
+
+        mockServer = new MiniServer((method, path, query, headers, body) -> {
+            calls.add(method + " " + path + (query.isEmpty() ? "" : "?" + query));
+            if ("GET".equals(method) && "/Users".equals(path)) {
+                JSONArray arr = new JSONArray();
+                arr.put(new JSONObject().put("Id", "u_admin").put("Name", "suz")
+                        .put("Policy", new JSONObject().put("IsAdministrator", true)));
+                arr.put(new JSONObject().put("Id", "u_guest").put("Name", "guest")
+                        .put("Policy", new JSONObject().put("IsAdministrator", false)));
+                return new MiniServer.Response(200, "application/json", arr.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if ("GET".equals(method) && path.endsWith("/Items")) {
+                String type = query.contains("Series") ? "Series" : "Movie";
+                JSONArray itemsArr = new JSONArray();
+                if ("Movie".equals(type)) {
+                    itemsArr.put(new JSONObject()
+                            .put("Id", "mov_watched")
+                            .put("Name", "Watched Classic")
+                            .put("Type", "Movie")
+                            .put("ProductionYear", 2001)
+                            .put("UserData", new JSONObject().put("Played", true)));
+                    itemsArr.put(new JSONObject()
+                            .put("Id", "mov_1")
+                            .put("Name", "Interstellar")
+                            .put("Type", "Movie")
+                            .put("ProductionYear", 2014)
+                            .put("PrimaryImageAspectRatio", 0.6667)
+                            .put("ImageTags", new JSONObject().put("Primary", "tag_orig"))
+                            .put("UserData", new JSONObject().put("Played", false)));
+                } else {
+                    itemsArr.put(new JSONObject()
+                            .put("Id", "ser_1")
+                            .put("Name", "Dark")
+                            .put("Type", "Series")
+                            .put("ProductionYear", 2017)
+                            .put("PrimaryImageAspectRatio", 0.6667)
+                            .put("ImageTags", new JSONObject().put("Primary", "tag_orig")));
+                }
+                JSONObject root = new JSONObject().put("Items", itemsArr);
+                return new MiniServer.Response(200, "application/json", root.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if ("DELETE".equals(method) && "/Items/mov_1".equals(path)) {
+                return new MiniServer.Response(204, "application/json", new byte[0]);
+            }
+            if ("GET".equals(method) && path.endsWith("/Items/mov_1")) {
+                JSONArray streams = new JSONArray()
+                        .put(new JSONObject().put("Type", "Video").put("Codec", "hevc").put("Profile", "Main 10")
+                                .put("Width", 1920).put("Height", 1080).put("BitDepth", 10)
+                                .put("VideoRangeType", "HDR10").put("AverageFrameRate", 24.0).put("BitRate", 8400000L))
+                        .put(new JSONObject().put("Type", "Audio").put("Codec", "aac").put("Channels", 6)
+                                .put("Language", "eng").put("BitRate", 384000L).put("SampleRate", 48000).put("IsDefault", true))
+                        .put(new JSONObject().put("Type", "Subtitle").put("Codec", "subrip").put("Language", "eng")
+                                .put("IsDefault", true).put("IsExternal", false));
+                JSONObject src = new JSONObject()
+                        .put("Container", "mkv")
+                        .put("Path", "/sdcard/FishbowlMedia/Movies/Interstellar (2014)/Interstellar.mkv")
+                        .put("Size", 3221225472L)
+                        .put("MediaStreams", streams);
+                JSONObject detail = new JSONObject()
+                        .put("Id", "mov_1")
+                        .put("Name", "Interstellar")
+                        .put("Type", "Movie")
+                        .put("ProductionYear", 2014)
+                        .put("Container", "mkv")
+                        .put("MediaSources", new JSONArray().put(src));
+                return new MiniServer.Response(200, "application/json", detail.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if ("POST".equals(method) && "/Items/mov_1/Refresh".equals(path)) {
+                assertTrue(query.contains("ReplaceAllImages=false"));
+                return new MiniServer.Response(204, "application/json", new byte[0]);
+            }
+            if ("GET".equals(method) && "/Items/mov_1/RemoteImages".equals(path)) {
+                JSONArray imgs = new JSONArray()
+                        .put(new JSONObject().put("Url", "http://127.0.0.1:" + externalImageServer.getPort() + "/posterA.jpg")
+                                .put("ProviderName", "TMDb").put("Width", 1000).put("Height", 1500))
+                        .put(new JSONObject().put("Url", "http://127.0.0.1:" + externalImageServer.getPort() + "/posterA.jpg")
+                                .put("ProviderName", "Duplicate"));
+                return new MiniServer.Response(200, "application/json",
+                        new JSONObject().put("Images", imgs).toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if ("POST".equals(method) && "/Items/mov_1/RemoteImages/Download".equals(path)) {
+                return new MiniServer.Response(204, "application/json", new byte[0]);
+            }
+            if ("GET".equals(method) && "/Sessions".equals(path)) {
+                JSONObject np = new JSONObject()
+                        .put("Id", "track_9").put("Name", "Cornfield Chase").put("Type", "Audio")
+                        .put("AlbumId", "alb_9").put("Album", "Interstellar OST")
+                        .put("AlbumArtist", "Hans Zimmer")
+                        .put("Artists", new JSONArray().put("Hans Zimmer"))
+                        .put("RunTimeTicks", 1260000000L)
+                        .put("AlbumPrimaryImageTag", "alb_tag");
+                JSONObject ps = new JSONObject()
+                        .put("IsPaused", false).put("PositionTicks", 420000000L).put("PlayMethod", "DirectPlay");
+                JSONObject s = new JSONObject()
+                        .put("Id", "sess_tv").put("DeviceId", "dev_tv").put("DeviceName", "Samsung Smart TV")
+                        .put("Client", "Jellyfin Tizen").put("UserName", "suz")
+                        .put("RemoteEndPoint", "192.168.1.99").put("IsActive", true)
+                        .put("LastActivityDate", "2026-12-17T10:30:00Z")
+                        .put("NowPlayingItem", np).put("PlayState", ps);
+                return new MiniServer.Response(200, "application/json",
+                        new JSONArray().put(s).toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if ("POST".equals(method) && "/Sessions/sess_tv/Playing/Stop".equals(path)) {
+                return new MiniServer.Response(204, "application/json", new byte[0]);
+            }
+            if ("DELETE".equals(method) && "/Devices".equals(path)) {
+                return new MiniServer.Response(204, "application/json", new byte[0]);
+            }
+            return new MiniServer.Response(404, "text/plain", new byte[0]);
+        });
+
+        JellyfinApiClient.setBaseUrlForTesting("http://127.0.0.1:" + mockServer.getPort());
+        context.getSharedPreferences(JellyfinApiClient.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("api_token", "test-admin-token")
+                .putString("last_user_id", "u_admin")
+                .putString("last_username", "suz")
+                .commit();
+
+        JellyfinApiClient.ApiResult<List<JellyfinApiClient.HomeMediaItem>> movies =
+                JellyfinApiClient.getHomeLibraryItems(context, "Movie", 24);
+        assertTrue(movies.getSuccess());
+        assertEquals(2, movies.getData().size());
+        assertTrue(movies.getData().get(0).getPlayed());
+        assertFalse(movies.getData().get(1).getPlayed());
+        List<JellyfinApiClient.HomeMediaItem> ordered = HomeJellyfinFormatter.sortUnwatchedFirst(movies.getData());
+        assertEquals("Interstellar", ordered.get(0).getName());
+        assertEquals("Watched Classic", ordered.get(1).getName());
+
+        JellyfinApiClient.ApiResult<List<JellyfinApiClient.HomeMediaItem>> series =
+                JellyfinApiClient.getHomeLibraryItems(context, "Series", 24);
+        assertTrue(series.getSuccess());
+        assertEquals("Dark", series.getData().get(0).getName());
+
+        JellyfinApiClient.ApiResult<JellyfinApiClient.HomeMediaItem> details =
+                JellyfinApiClient.getItemDetails(context, "mov_1");
+        assertTrue(details.getSuccess());
+        assertEquals("mkv", details.getData().getContainer());
+        assertEquals(1, details.getData().getMediaSources().size());
+        assertEquals(3, details.getData().getMediaSources().get(0).getStreams().size());
+        assertEquals("hevc", details.getData().getMediaSources().get(0).getStreams().get(0).getCodec());
+
+        JellyfinApiClient.ApiResult<Boolean> refresh = JellyfinApiClient.refreshItemMetadata(context, "mov_1");
+        assertTrue(refresh.getSuccess());
+
+        JellyfinApiClient.ApiResult<List<JellyfinApiClient.RemoteImageInfo>> remotes =
+                JellyfinApiClient.getRemoteImages(context, "mov_1");
+        assertTrue(remotes.getSuccess());
+        assertEquals(1, remotes.getData().size());
+
+        // Ensure external CDN image downloads never leak Jellyfin auth tokens
+        JellyfinApiClient.ApiResult<byte[]> extBytes =
+                JellyfinApiClient.downloadImageBytes(context, remotes.getData().get(0).getUrl());
+        assertTrue(extBytes.getSuccess());
+        assertTrue("External download must not receive Jellyfin tokens", externalHeaders.isEmpty());
+
+        assertTrue(JellyfinApiClient.applyRemoteImage(context, "mov_1", remotes.getData().get(0).getUrl()).getSuccess());
+
+        JellyfinApiClient.ApiResult<List<JellyfinApiClient.SessionInfo>> sessions = JellyfinApiClient.getSessions(context);
+        assertTrue(sessions.getSuccess());
+        assertEquals(1, sessions.getData().size());
+        assertEquals("Audio", sessions.getData().get(0).getNowPlaying().getType());
+
+        assertTrue(JellyfinApiClient.terminateSession(context, "sess_tv", "dev_tv", true).getSuccess());
+        assertTrue(calls.stream().anyMatch(c -> c.startsWith("DELETE /Devices?id=dev_tv")));
+
+        assertTrue(JellyfinApiClient.deleteLibraryItem(context, "mov_1").getSuccess());
+        assertTrue(calls.stream().anyMatch(c -> c.equals("DELETE /Items/mov_1")));
+
+        // Non-admin user must be refused session termination & delete cleanly
+        context.getSharedPreferences(JellyfinApiClient.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("last_user_id", "u_guest")
+                .putString("last_username", "guest")
+                .commit();
+        JellyfinApiClient.ApiResult<Boolean> denied = JellyfinApiClient.terminateSession(context, "sess_tv", "dev_tv", false);
+        assertFalse(denied.getSuccess());
+        assertEquals(403, denied.getStatusCode());
+
+        JellyfinApiClient.ApiResult<Boolean> delDenied = JellyfinApiClient.deleteLibraryItem(context, "mov_1");
+        assertFalse(delDenied.getSuccess());
+        assertEquals(403, delDenied.getStatusCode());
+    }
+
+    @Test
+    public void testImageCacheInvalidationClearsDiskEntriesForItem() throws Exception {
+        File cacheDir = new File(context.getCacheDir(), "home_posters");
+        cacheDir.mkdirs();
+        File itemFile = new File(cacheDir, "mov123_abc.img");
+        File otherFile = new File(cacheDir, "mov999_xyz.img");
+        try (FileOutputStream fos = new FileOutputStream(itemFile)) {
+            fos.write(new byte[]{1, 2, 3});
+        }
+        try (FileOutputStream fos = new FileOutputStream(otherFile)) {
+            fos.write(new byte[]{4, 5, 6});
+        }
+
+        HomeImageCache.invalidateItem(context, "mov123");
+        assertFalse(itemFile.exists());
+        assertTrue(otherFile.exists());
+        otherFile.delete();
+    }
+
+    @Test
+    public void testHomeScreenDockButtonsAndDynamicLibraryVisibility() {
+        Activity activity = Robolectric.buildActivity(Activity.class).create().get();
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        try {
+            JellyfinController ctrl = JellyfinController.getInstance();
+            HomeScreen screen = new HomeScreen(
+                    activity,
+                    ctrl,
+                    exec,
+                    action -> {},
+                    () -> {},
+                    () -> {},
+                    () -> {}
+            );
+            View root = screen.buildView();
+            screen.renderState();
+
+            List<Button> buttons = collectViews(root, Button.class);
+            Button primary = findButtonByText(buttons, "START SERVER");
+            if (primary == null) {
+                primary = findButtonByText(buttons, "SETUP / RETRY INSTALL");
+            }
+            Button scanBtn = findButtonByText(buttons, "SCAN LIBRARY");
+            Button stopBtn = findButtonByText(buttons, "STOP");
+            Button openJf = findButtonByText(buttons, "OPEN JELLYFIN");
+
+            assertNotNull("Primary server button should exist", primary);
+            assertNotNull("SCAN LIBRARY secondary button must exist", scanBtn);
+            assertNotNull("STOP secondary button must exist", stopBtn);
+            assertNotNull("OPEN JELLYFIN shortcut button must exist", openJf);
+            assertFalse("SCAN LIBRARY must be disabled when server is stopped", scanBtn.isEnabled());
+            assertFalse("OPEN JELLYFIN must be disabled when server is stopped", openJf.isEnabled());
+            assertNull("RESTART SERVER must NOT be displayed simultaneously with START SERVER",
+                    findButtonByText(buttons, "RESTART SERVER"));
+
+            // Endpoint rows must have no dot_* indicators and no copy ImageView icons, with right-aligned values
+            assertNull("Endpoint dot_default must be removed", root.findViewWithTag("dot_default"));
+            assertNull("Endpoint dot_lan must be removed", root.findViewWithTag("dot_lan"));
+            assertNull("Endpoint dot_account must be removed", root.findViewWithTag("dot_account"));
+            assertTrue("HomeScreen endpoint rows must not keep copy ImageView icons",
+                    collectViews(root, android.widget.ImageView.class).isEmpty());
+            boolean hasRightAlignedDefault = collectViews(root, TextView.class).stream()
+                    .anyMatch(tv -> tv.getText() != null && tv.getText().toString().endsWith(":8096")
+                            && (tv.getGravity() & android.view.Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK) == android.view.Gravity.END);
+            assertTrue("Endpoint values must be right-aligned", hasRightAlignedDefault);
+
+            // Verify section dynamic visibility & transient error preservation
+            HomeJellyfinSections sections = new HomeJellyfinSections(activity, exec, () -> Unit.INSTANCE, () -> Unit.INSTANCE);
+            android.widget.LinearLayout parent = new android.widget.LinearLayout(activity);
+            sections.attachSections(parent);
+            View moviesSection = parent.getChildAt(0);
+            View seriesSection = parent.getChildAt(1);
+            View devicesSection = parent.getChildAt(2);
+            View nowPlayingSection = parent.getChildAt(3);
+            assertEquals(View.GONE, moviesSection.getVisibility());
+            assertEquals(View.GONE, seriesSection.getVisibility());
+            assertEquals("CONNECTED DEVICES must be hidden until connected", View.GONE, devicesSection.getVisibility());
+            assertEquals("NOW PLAYING must be hidden until playing", View.GONE, nowPlayingSection.getVisibility());
+
+            // Idle session reveals CONNECTED DEVICES but keeps NOW PLAYING hidden
+            JellyfinApiClient.SessionInfo idleSession = new JellyfinApiClient.SessionInfo(
+                    "s_idle", "d1", "Chrome", "Jellyfin Web", "12.4", "u1", "suz", "192.168.1.5",
+                    true, null, System.currentTimeMillis(), false, null, null, null, null
+            );
+            sections.updateSessions(Collections.singletonList(idleSession));
+            assertEquals(View.VISIBLE, devicesSection.getVisibility());
+            assertEquals(View.GONE, nowPlayingSection.getVisibility());
+
+            // Playing session reveals both CONNECTED DEVICES and NOW PLAYING
+            JellyfinApiClient.SessionInfo playingSession = new JellyfinApiClient.SessionInfo(
+                    "s_play", "d2", "Samsung TV", "Jellyfin Tizen", "1.8", "u1", "suz", "192.168.1.8",
+                    true, null, System.currentTimeMillis(), true,
+                    new JellyfinApiClient.NowPlayingInfo(
+                            "m1", "Dune", "Movie", 2021, null, null, null, null, null, null,
+                            Collections.emptyList(), null, 9_000_000_000L, "t1", null, null
+                    ),
+                    new JellyfinApiClient.PlayStateInfo(false, 1_000_000_000L, "DirectPlay", false),
+                    null, null
+            );
+            sections.updateSessions(Collections.singletonList(playingSession));
+            assertEquals(View.VISIBLE, devicesSection.getVisibility());
+            assertEquals(View.VISIBLE, nowPlayingSection.getVisibility());
+
+            // Clearing live runtime sessions hides both sections again
+            sections.clearLiveRuntimeSessions();
+            assertEquals(View.GONE, devicesSection.getVisibility());
+            assertEquals(View.GONE, nowPlayingSection.getVisibility());
+
+            sections.updateMovies(Arrays.asList(
+                    new JellyfinApiClient.HomeMediaItem(
+                            "m_watched", "Old Watched", "Movie", 2019,
+                            null, null, null, null,
+                            Collections.emptyList(), null, null, null, null, null, null,
+                            null, Collections.emptyList(), null, true
+                    ),
+                    new JellyfinApiClient.HomeMediaItem(
+                            "m1", "Dune", "Movie", 2021,
+                            null, null, null, null,
+                            Collections.emptyList(), null, null, null, null, null, null,
+                            null, Collections.emptyList(), null, false
+                    )
+            ));
+            assertEquals(View.VISIBLE, moviesSection.getVisibility());
+            boolean foundTick = collectViews(moviesSection, TextView.class).stream()
+                    .anyMatch(tv -> tv.getText() != null && "✓".equals(tv.getText().toString()));
+            assertTrue("Watched movie poster must render marked tick", foundTick);
+
+            // Transient API failure must NOT hide populated movies section
+            sections.onMediaRefreshError();
+            assertEquals(View.VISIBLE, moviesSection.getVisibility());
+
+            // Empty library from successful sync MUST hide movies section
+            sections.updateMovies(Collections.emptyList());
+            assertEquals(View.GONE, moviesSection.getVisibility());
+
+            sections.cancelTimers();
+            screen.cancelTimers();
+        } finally {
+            exec.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testImporterSessionHistoryAutoClearPreservesDuplicateGuard() {
+        MovieImportJournal journal = MovieImportJournal.getInstance(context);
+        journal.clearHistory();
+
+        MovieImportJournal.ImportRecord r = new MovieImportJournal.ImportRecord();
+        r.id = "sess-item-1";
+        r.sourceFilename = "Show.S01E01.1080p.mkv";
+        r.sourceUriString = "content://downloads/1";
+        r.sourcePath = "/storage/emulated/0/Download/Show.S01E01.1080p.mkv";
+        r.destinationPath = "/storage/emulated/0/FishbowlMedia/TV/Show/Season 01/Show - S01E01.mkv";
+        r.mediaType = "TV_SHOW";
+        r.movieTitle = "Show";
+        r.seasonNumber = 1;
+        r.episodeNumber = 1;
+        r.status = "COMPLETED";
+
+        journal.addRecord(r);
+        assertEquals(1, journal.getSessionHistory(20).size());
+        assertTrue(journal.isAlreadyImported(r.sourceFilename, r.sourceUriString, r.sourcePath));
+
+        journal.clearSessionHistory();
+        assertEquals(0, journal.getSessionHistory(20).size());
+        assertTrue("Clearing current session display must not lose persistent duplicate-import tracking",
+                journal.isAlreadyImported(r.sourceFilename, r.sourceUriString, r.sourcePath));
+
+        journal.clearHistory();
+    }
+
+    @Test
+    public void testOfflineLibrarySnapshotCacheRoundTripAndPartialPreserve() {
+        HomeLibrarySnapshotCache.clear(context);
+        HomeLibrarySnapshotCache.Snapshot empty = HomeLibrarySnapshotCache.load(context);
+        assertFalse(empty.getHasMovies());
+        assertFalse(empty.getHasSeries());
+
+        JellyfinApiClient.MediaStreamInfo vid = new JellyfinApiClient.MediaStreamInfo(
+                "Video", "h264", "High", null, null, null,
+                1920, 804, 8, "SDR", "SDR", 24.0, 6_000_000L,
+                null, null, null, true, false, false
+        );
+        JellyfinApiClient.MediaSourceInfo src = new JellyfinApiClient.MediaSourceInfo(
+                "mkv", "/storage/emulated/0/FishbowlMedia/Movies/Baththa (2026)/Baththa (2026).mkv",
+                2_147_483_648L, 6_200_000L, 90_000_000_000L, Collections.singletonList(vid)
+        );
+        JellyfinApiClient.HomeMediaItem movie = new JellyfinApiClient.HomeMediaItem(
+                "mov_b", "Baththa", "Movie", 2026, 90_000_000_000L,
+                null, null, null, Collections.emptyList(), src.getPath(),
+                "tag_b", 0.6667, null, null, null, "mkv",
+                Collections.singletonList(src), null, true
+        );
+        JellyfinApiClient.HomeMediaItem show = new JellyfinApiClient.HomeMediaItem(
+                "ser_d", "Dark", "Series", 2017, null,
+                null, null, null, Collections.emptyList(), null,
+                "tag_d", 0.6667, null, 3, 26, null,
+                Collections.emptyList(), null, false
+        );
+
+        HomeLibrarySnapshotCache.savePartial(context, Collections.singletonList(movie), Collections.singletonList(show));
+        HomeLibrarySnapshotCache.Snapshot loaded = HomeLibrarySnapshotCache.load(context);
+        assertTrue(loaded.getHasMovies());
+        assertTrue(loaded.getHasSeries());
+        assertEquals(1, loaded.getMovies().size());
+        assertEquals("Baththa", loaded.getMovies().get(0).getName());
+        assertTrue(loaded.getMovies().get(0).getPlayed());
+        assertEquals("mkv", loaded.getMovies().get(0).getContainer());
+        assertEquals("h264", loaded.getMovies().get(0).getMediaSources().get(0).getStreams().get(0).getCodec());
+        assertEquals(1, loaded.getSeries().size());
+        assertEquals("Dark", loaded.getSeries().get(0).getName());
+
+        // Partial movie refresh must preserve previously cached series
+        HomeLibrarySnapshotCache.savePartial(context, Collections.emptyList(), null);
+        HomeLibrarySnapshotCache.Snapshot afterPartial = HomeLibrarySnapshotCache.load(context);
+        assertTrue(afterPartial.getHasMovies());
+        assertEquals(0, afterPartial.getMovies().size());
+        assertTrue(afterPartial.getHasSeries());
+        assertEquals(1, afterPartial.getSeries().size());
+
+        HomeLibrarySnapshotCache.clear(context);
+    }
+
+    private static <T extends View> List<T> collectViews(View root, Class<T> clazz) {
+        List<T> result = new ArrayList<>();
+        if (clazz.isInstance(root)) {
+            result.add(clazz.cast(root));
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                result.addAll(collectViews(vg.getChildAt(i), clazz));
+            }
+        }
+        return result;
+    }
+
+    private static Button findButtonByText(List<Button> buttons, String expected) {
+        for (Button b : buttons) {
+            if (b.getText() != null && b.getText().toString().equalsIgnoreCase(expected)) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    private static byte[] createTinyPngBytes() {
+        Bitmap bmp = Bitmap.createBitmap(4, 6, Bitmap.Config.ARGB_8888);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, bos);
+        bmp.recycle();
+        return bos.toByteArray();
+    }
+
+    private static final class MiniServer implements Closeable {
+        interface Handler {
+            Response handle(String method, String path, String query, Map<String, String> headers, String body) throws Exception;
+        }
+
+        static final class Response {
+            final int statusCode;
+            final String contentType;
+            final byte[] body;
+
+            Response(int statusCode, String contentType, byte[] body) {
+                this.statusCode = statusCode;
+                this.contentType = contentType;
+                this.body = body;
+            }
+        }
+
+        private final ServerSocket serverSocket;
+        private final ExecutorService executor = Executors.newCachedThreadPool();
+        private volatile boolean closed = false;
+
+        MiniServer(Handler handler) throws IOException {
+            this.serverSocket = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+            Thread acceptThread = new Thread(() -> {
+                while (!closed && !serverSocket.isClosed()) {
+                    try {
+                        Socket client = serverSocket.accept();
+                        executor.execute(() -> handleClient(client, handler));
+                    } catch (IOException ignored) {
+                        if (closed) break;
+                    }
+                }
+            }, "mini-home-test-accept");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+        }
+
+        int getPort() {
+            return serverSocket.getLocalPort();
+        }
+
+        private void handleClient(Socket client, Handler handler) {
+            try (Socket s = client) {
+                BufferedInputStream in = new BufferedInputStream(s.getInputStream());
+                String requestLine = readLine(in);
+                if (requestLine == null || requestLine.isEmpty()) return;
+                String[] parts = requestLine.split(" ");
+                String method = parts.length > 0 ? parts[0] : "GET";
+                String fullTarget = parts.length > 1 ? parts[1] : "/";
+                int qIdx = fullTarget.indexOf('?');
+                String path = qIdx >= 0 ? fullTarget.substring(0, qIdx) : fullTarget;
+                String query = qIdx >= 0 ? fullTarget.substring(qIdx + 1) : "";
+
+                Map<String, String> headers = new LinkedHashMap<>();
+                int contentLength = 0;
+                String line;
+                while ((line = readLine(in)) != null && !line.isEmpty()) {
+                    int colon = line.indexOf(':');
+                    if (colon > 0) {
+                        String k = line.substring(0, colon).trim().toLowerCase(Locale.US);
+                        String v = line.substring(colon + 1).trim();
+                        headers.put(k, v);
+                        if ("content-length".equals(k)) {
+                            try {
+                                contentLength = Integer.parseInt(v);
+                            } catch (NumberFormatException ignored) {}
+                        }
+                    }
+                }
+
+                String body = "";
+                if (contentLength > 0) {
+                    byte[] rawBody = new byte[contentLength];
+                    int offset = 0;
+                    while (offset < contentLength) {
+                        int read = in.read(rawBody, offset, contentLength - offset);
+                        if (read == -1) break;
+                        offset += read;
+                    }
+                    body = new String(rawBody, 0, offset, StandardCharsets.UTF_8);
+                }
+
+                Response resp = handler.handle(method, path, query, headers, body);
+                OutputStream out = s.getOutputStream();
+                StringBuilder hdr = new StringBuilder();
+                hdr.append("HTTP/1.1 ").append(resp.statusCode).append(" OK\r\n");
+                hdr.append("Content-Type: ").append(resp.contentType).append("\r\n");
+                hdr.append("Content-Length: ").append(resp.body.length).append("\r\n");
+                hdr.append("Connection: close\r\n\r\n");
+                out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
+                if (resp.body.length > 0) {
+                    out.write(resp.body);
+                }
+                out.flush();
+            } catch (Throwable ignored) {}
+        }
+
+        private static String readLine(InputStream in) throws IOException {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            int b;
+            while ((b = in.read()) != -1) {
+                if (b == '\n') break;
+                if (b != '\r') bos.write(b);
+            }
+            if (b == -1 && bos.size() == 0) return null;
+            return bos.toString("UTF-8");
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            serverSocket.close();
+            executor.shutdownNow();
+        }
+    }
+}

@@ -352,10 +352,11 @@ public final class MovieImportManager {
                         record.destinationPath = finalDestFile.getAbsolutePath();
                         record.errorMessage = "File already exists at destination (Skipped).";
                         journal.updateRecord(record);
+                        activeStagingFile = null;
+                        isRunning = false;
                         mainHandler.post(() -> {
                             if (listener != null) listener.onSuccess(record, false);
                         });
-                        isRunning = false;
                         return;
                     } else if (conflictStrategy == ConflictStrategy.KEEP_BOTH) {
                         finalDestFile = getUniqueConflictFile(destFolder, finalDestFile.getName());
@@ -395,11 +396,11 @@ public final class MovieImportManager {
                             record.status = "CANCELLED";
                             record.errorMessage = "User cancelled import.";
                             journal.updateRecord(record);
+                            activeStagingFile = null;
+                            isRunning = false;
                             mainHandler.post(() -> {
                                 if (listener != null) listener.onCancelled(record);
                             });
-                            isRunning = false;
-                            activeStagingFile = null;
                             return;
                         }
 
@@ -489,6 +490,8 @@ public final class MovieImportManager {
                 // 9. Jellyfin Integration: Trigger Authenticated Targeted Media Update
                 boolean jellyfinRefreshed = triggerJellyfinScan(record.destinationPath);
 
+                activeStagingFile = null;
+                isRunning = false;
                 mainHandler.post(() -> {
                     if (listener != null) listener.onSuccess(record, jellyfinRefreshed);
                 });
@@ -505,6 +508,8 @@ public final class MovieImportManager {
                 record.errorMessage = t.getMessage() != null ? t.getMessage() : "Unknown I/O Error";
                 journal.updateRecord(record);
 
+                activeStagingFile = null;
+                isRunning = false;
                 mainHandler.post(() -> {
                     if (listener != null) listener.onError(record, record.errorMessage);
                 });

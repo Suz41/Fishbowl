@@ -87,6 +87,24 @@
             android:label="Fishbowl Web"
             android:theme="@style/Theme.Fishbowl.NoActionBar"
             android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection" />
+        <activity
+            android:name="com.fishbowl.app.repair.MkvRepairActivity"
+            android:exported="false"
+            android:label="MKV Repair"
+            android:theme="@style/Theme.Fishbowl.NoActionBar"
+            android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection" />
+        <activity
+            android:name="com.fishbowl.app.devices.DeviceDetailActivity"
+            android:exported="false"
+            android:label="Device Capabilities"
+            android:theme="@style/Theme.Fishbowl.NoActionBar"
+            android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection" />
+        <activity
+            android:name="com.fishbowl.app.devices.DisplayProbeActivity"
+            android:exported="false"
+            android:label="Display Probe"
+            android:theme="@style/Theme.Fishbowl.NoActionBar"
+            android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection" />
 
 
         <provider

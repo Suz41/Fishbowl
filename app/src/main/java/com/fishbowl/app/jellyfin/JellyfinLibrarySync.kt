@@ -32,6 +32,7 @@ object JellyfinLibrarySync {
     private const val TAG = "JellyfinLibrarySync"
     private const val SNAPSHOT_PREFS = "fishbowl_library_sync_cache"
     private const val KEY_SNAPSHOT_JSON = "snapshot_v1"
+    private const val KEY_STALE_NOTIFIED = "stale_notified_v1"
     private const val UPDATE_BATCH_SIZE = 50
 
     private val NON_VIDEO_MEDIA_EXTENSIONS = setOf(
@@ -41,6 +42,7 @@ object JellyfinLibrarySync {
     )
 
     private val IGNORED_DIR_NAMES = setOf(
+        MediaStorageManager.QUARANTINE_DIR_NAME,
         ".fishbowl_quarantine",
         ".thumbnails",
         ".staging",
@@ -369,6 +371,20 @@ object JellyfinLibrarySync {
             }
         }
 
+        // Also reconcile DB rows missing on disk under mounted accessible roots even if they predated Fishbowl's local snapshot.
+        // Track previously notified missing DB paths so consecutive no-change Quick Scans never re-notify identically.
+        val missingDbBeforeNotify = findMissingDbItems(context, walk.accessibleRoots)
+        val previouslyNotifiedStale = loadStaleNotifiedPaths(context)
+        val currentStaleNorm = missingDbBeforeNotify.mapTo(HashSet()) { normalizeForPathMatch(it) }
+        val scheduledPaths = updates.mapTo(HashSet()) { normalizeForPathMatch(it.path) }
+        for (stalePath in missingDbBeforeNotify) {
+            val norm = normalizeForPathMatch(stalePath)
+            if (!previouslyNotifiedStale.contains(norm) && scheduledPaths.add(norm)) {
+                removedCount++
+                updates.add(JellyfinApiClient.MediaUpdateItem(stalePath, "Deleted"))
+            }
+        }
+
         val overrideClean = targetPathOverride?.trim()?.takeIf { it.isNotEmpty() }
         if (overrideClean != null && updates.none { it.path == overrideClean }) {
             val f = File(overrideClean)
@@ -418,9 +434,10 @@ object JellyfinLibrarySync {
         }
 
         saveSnapshot(context, walk.currentFiles)
+        saveStaleNotifiedPaths(context, currentStaleNorm)
 
         emit(listener, ScanProgress(ScanMode.QUICK, ScanState.RECONCILING, 90, "Checking database paths..."))
-        val staleDb = findMissingDbItems(context, walk.accessibleRoots)
+        val staleDb = missingDbBeforeNotify
 
         if (changedTargetPaths.isNotEmpty()) {
             dispatchPostScanSync(context, changedTargetPaths)
@@ -610,6 +627,7 @@ object JellyfinLibrarySync {
             )
         )
         val staleDb = findMissingDbItems(context, walk.accessibleRoots)
+        saveStaleNotifiedPaths(context, staleDb.mapTo(HashSet()) { normalizeForPathMatch(it) })
 
         dispatchPostScanSync(context, walk.currentFiles.keys.toList())
 
@@ -1104,6 +1122,28 @@ object JellyfinLibrarySync {
         } catch (t: Throwable) {
             Log.w(TAG, "Failed persisting sync snapshot: ${t.message}")
         }
+    }
+
+    private fun loadStaleNotifiedPaths(context: Context): Set<String> {
+        return try {
+            context.applicationContext
+                .getSharedPreferences(SNAPSHOT_PREFS, Context.MODE_PRIVATE)
+                .getStringSet(KEY_STALE_NOTIFIED, emptySet())
+                ?.toSet()
+                ?: emptySet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+    }
+
+    private fun saveStaleNotifiedPaths(context: Context, staleNormPaths: Set<String>) {
+        try {
+            context.applicationContext
+                .getSharedPreferences(SNAPSHOT_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putStringSet(KEY_STALE_NOTIFIED, staleNormPaths)
+                .apply()
+        } catch (_: Throwable) {}
     }
 
     private fun buildOfflineWarningMessage(preflight: PreflightAudit): String {

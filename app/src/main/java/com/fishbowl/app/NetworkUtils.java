@@ -55,14 +55,14 @@ public class NetworkUtils {
                 boolean isTun = name.startsWith("tun");
 
                 String label;
-                if (name.startsWith("wlan")) {
+                if (name.startsWith("ap") || name.startsWith("softap") || name.startsWith("swlan") || name.startsWith("tether")) {
+                    label = "Hotspot";
+                } else if (name.startsWith("wlan")) {
                     label = "Wi-Fi";
                 } else if (name.startsWith("rndis") || name.startsWith("usb")) {
                     label = "USB Tether";
                 } else if (name.startsWith("eth")) {
                     label = "Ethernet";
-                } else if (name.startsWith("ap") || name.startsWith("softap")) {
-                    label = "Hotspot";
                 } else if (name.startsWith("tailscale")) {
                     label = "Tailscale";
                 } else {
