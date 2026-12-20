@@ -18,7 +18,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL%20v3.0-F1C40F?style=flat-square" alt="License GPL v3.0" /></a>
 </p>
 
-> **Branch & Release Notice:** This README describes branch [`release/v1.4.11-beta.1`](https://github.com/Suz41/Fishbowl/tree/release/v1.4.11-beta.1). The latest published GitHub release tag is [`v1.4.10-beta.2`](https://github.com/Suz41/Fishbowl/releases/tag/v1.4.10-beta.2), and `app/build.gradle` on this branch still specifies `versionName "1.4.10-beta.2"` (`versionCode 101418`).
+> **Branch & Release Notice:** This README describes branch [`release/v1.4.11-beta.1`](https://github.com/Suz41/Fishbowl/tree/release/v1.4.11-beta.1) (`versionName "1.4.11-beta.1"`, `versionCode 101418` in `app/build.gradle`). The latest published GitHub release tag remains [`v1.4.10-beta.2`](https://github.com/Suz41/Fishbowl/releases/tag/v1.4.10-beta.2).
 
 ---
 
@@ -123,7 +123,7 @@ Branch `release/v1.4.11-beta.1` has not been published as a GitHub release tag. 
 ## First-Time Setup
 
 1. Install the APK and launch Fishbowl (`FishbowlActivity`).
-2. `SetupScreen` guides runtime extraction from the bundled `jellyfin-bootstrap.tar.xz` parts into app-private storage, validates required binaries (`dotnet`, `jellyfin.dll`, `ffmpeg`), and runs the single-pass `12.4.0` version patcher.
+2. `SetupScreen` displays a logo-first intro, animates runtime extraction from the bundled `jellyfin-bootstrap.tar.xz` parts into app-private storage, validates required binaries (`dotnet`, `jellyfin.dll`, `ffmpeg`), runs the single-pass `12.4.0` version patcher, shows all four permission rows directly in the dock, and transitions to an `INSTALLED` logo view when ready.
 3. If an existing backup archive is detected under `/storage/emulated/0/FishbowlMedia/Backups/`, `BackupDiscovery` offers automatic recovery during setup.
 4. Grant **All-Files Access** (`MANAGE_EXTERNAL_STORAGE` on Android 11+), **Notifications** (`POST_NOTIFICATIONS` on Android 13+), and set battery usage to **Unrestricted**.
 5. Tap **Start Server** to launch Jellyfin on port `8096`.
@@ -136,8 +136,8 @@ Branch `release/v1.4.11-beta.1` has not been published as a GitHub release tag. 
 Fishbowl uses a three-tab bottom navigation layout (`FishbowlActivity`):
 
 - **Home (Tab 0):** Server status (`SERVER RUNNING` / `SERVER STOPPED`, uptime), right-aligned streaming endpoint rows (`DEFAULT`, LAN / USB Tether / Tailscale when available) and active `ACCOUNT` row (tap row to copy), shortcut buttons (`MOVIE IMPORTER`, `MEDIA STORAGE`, `OPEN JELLYFIN`), Movies and TV Series strips, conditional `CONNECTED DEVICES` and `NOW PLAYING` sections, and a bottom control dock with a dynamic primary button (`START SERVER` / `RESTART SERVER`), `SCAN LIBRARY`, and `STOP`.
-- **Logs (Tab 2):** Live Jellyfin log stream (`LogsScreen`) with `AUTO: ON` / `AUTO: OFF` auto-scroll toggle, copy action, and diagnostics via `BugReportHelper`.
-- **Settings (Tab 3):** Collapsible sections covering General & Startup (`Start on App Launch`, Quick Settings Tile shortcut), Storage breakdown (`StorageScreen`), Permissions & battery management, Security / Jellyfin Accounts (admin list, PBKDF2-SHA512 password reset/clear written directly into `jellyfin.db`), Playback & Codecs reference, App/Runtime Updates (`UpdateManager`), Backup & Restore (`BackupScreen`), Movie Importer preferences, and About (`AboutScreen`).
+- **Logs (Tab 2):** Minimal live current-session Jellyfin log stream (`LogsScreen`, does not load old disk logs on launch) with `ALL`, `ERR`, `WRN`, and `INF` filters, `AUTO` / `MANUAL` auto-scroll toggle, `COPY`, and `CLEAR`.
+- **Settings (Tab 3):** Grouped into `GENERAL` (`Start on App Launch`, Quick Settings Tile shortcut), `SYSTEM` (Storage breakdown via `StorageScreen`, Permissions & Survival, Accounts & Passwords with PBKDF2-SHA512 writes into `jellyfin.db`, Backup & Restore via `BackupScreen`), `MEDIA & PLAYBACK` (Playback & Codecs reference, Movie & TV Importer preferences), and `APP` (Updates via `UpdateManager`, About via `AboutScreen`).
 
 Additional controls:
 
@@ -361,7 +361,7 @@ In CI, `app/build.gradle` refuses to fall back silently to `testkey_untrusted.jk
 
 ## Known Limitations
 
-- **Branch vs. Version Metadata:** Branch `release/v1.4.11-beta.1` still carries `versionName "1.4.10-beta.2"` and `versionCode 101418` in `app/build.gradle`.
+- **Unpublished Beta Branch:** `app/build.gradle` on `release/v1.4.11-beta.1` specifies `versionName "1.4.11-beta.1"` (`versionCode 101418`), while the latest published GitHub release tag remains `v1.4.10-beta.2`.
 - **ABI Support:** Only `arm64-v8a` is packaged and supported.
 - **Target SDK 28:** `targetSdkVersion` is intentionally pinned at `28` (Android 9) for executing bundled binaries inside app-private storage.
 - **FFmpeg Hardware Acceleration:** Although the Settings screen's static reference row displays `MediaCodec / ARM64 NEON`, `TranscodingDiagnostics` inspects `ffmpeg -hwaccels` dynamically and notes that native MediaCodec hardware acceleration may not be compiled into the upstream bundled FFmpeg build.
