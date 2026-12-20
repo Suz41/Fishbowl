@@ -9,7 +9,7 @@ import java.util.Locale
  *
  * Extracts Jellyfin client metadata, active media details, playback method, actual output
  * resolution, transcoding reasons, and progress strictly from Jellyfin /Sessions and item
- * stream telemetry. Never inspects physical hardware and never writes into [NativeHardwareInfo].
+ * stream telemetry. Never inspects physical hardware or device codec catalogs.
  */
 object JellyfinPlaybackDetector {
 
@@ -106,11 +106,15 @@ object JellyfinPlaybackDetector {
         }
 
         val actualOutputRes = when {
+            ti?.isVideoDirect == true && srcVideo?.width != null && srcVideo.height != null ->
+                "${srcVideo.width}x${srcVideo.height} (Direct)"
+            ti?.isVideoDirect == true && ti.width != null && ti.height != null ->
+                "${ti.width}x${ti.height} (Direct)"
             ti?.width != null && ti.height != null && ti.isVideoDirect == false ->
                 "${ti.width}x${ti.height} (Transcoded)"
             ti?.width != null && ti.height != null && pmLower == "transcode" ->
                 "${ti.width}x${ti.height} (Transcoded)"
-            (pmLower == "directplay" || pmLower == "directstream" || ti?.isVideoDirect == true) &&
+            (pmLower == "directplay" || pmLower == "directstream") &&
                 srcVideo?.width != null && srcVideo.height != null ->
                 "${srcVideo.width}x${srcVideo.height} (Direct)"
             else -> "Not exposed by device API"

@@ -22,13 +22,14 @@
 
 ## Overview
 
-Fishbowl hosts Jellyfin Server 12.4.0 directly on ARM64 Android hardware using Microsoft .NET 10.0 and Android Bionic libc. It provides an unprivileged, offline-first media server environment alongside automated companion daemons, hardware diagnostics, and crash-resilient storage management.
+Fishbowl hosts Jellyfin Server 12.4.0 directly on ARM64 Android hardware using Microsoft .NET 10.0 and Android Bionic libc. It provides an unprivileged, offline-first media server environment alongside automated companion daemons, connected-device playback and transcoding diagnostics, and crash-resilient storage management.
 
 - **Unprivileged Execution:** Runs entirely in standard user space without requiring root or unlocked bootloaders.
 - **Native .NET 10 Engine:** Optimized ARM64 JIT compilation tailored for Android Bionic runtime environments.
 - **Integrated Automation Stack:** Modular lifecycle management for Radarr, Sonarr, Prowlarr, Jackett, Transmission, Bazarr, Seerr, and Lidarr.
 - **Hardware-Backed Protection:** Authenticated AES-256-GCM credential encryption via AndroidKeyStore.
 - **Crash-Resilient Storage:** Safe atomic transactions, non-destructive quarantine with 7-day retention, and PRAGMA integrity-validated backups.
+- **Connected Device Playback & Transcoding:** Focused session view showing basic client info, active media codecs, direct vs. transcoded output resolution, transcoding pipelines, reasons, progress, and hardware acceleration directly from Jellyfin `/Sessions` (with cached playback fallback on temporary connection errors).
 - **Zero Cloud Reliance:** 100% offline, local-network operational, with zero telemetry or tracking.
 
 ---
@@ -48,6 +49,17 @@ All daemons bind to loopback and the active local LAN interface:
 | **Bazarr** | `6767` | Python 3.14 | Subtitle downloader and synchronizer |
 | **Seerr** | `5055` | Node.js LTS | Media discovery and requests portal |
 | **Lidarr** | `8686` | .NET 10.0 ARM64 | Music library automation |
+
+---
+
+## Connected Device & Playback Telemetry
+
+Selecting any active Jellyfin client from **Connected Devices** on the home screen opens a focused OLED view backed strictly by Jellyfin `/Sessions` (and item stream metadata when needed):
+
+- **Device Info:** Device name, client app and version, username, connection type, IP address, status, and last activity.
+- **Playback & Transcoding:** Active title and playback state (`Playing`, `Paused`, or `Nothing Playing`), progress bar, playback method, container, video codec, source resolution, output resolution (`Direct` vs. `Transcoded`), video bitrate, frame rate, bit depth/HDR, audio codec/channels/bitrate, selected subtitle track and format, stream verdict, video/audio/subtitle pipelines, hardware acceleration, transcoding progress, transcode output summary, and transcoding reason(s).
+- **Session Controls:** Manual refresh with last-saved playback fallback when `/Sessions` is temporarily unreachable, plus admin-only session termination.
+- **Design Scope:** Host OS hardware probing, remote capability receiver endpoints, and guessed client codec catalogs are intentionally excluded so reported playback telemetry reflects only what Jellyfin actually reports for the active stream.
 
 ---
 

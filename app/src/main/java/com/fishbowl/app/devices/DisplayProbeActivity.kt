@@ -88,17 +88,6 @@ class DisplayProbeActivity : AppCompatActivity() {
             setPadding(dp(20), dp(14), dp(20), dp(36))
         }
 
-        // Local Host Full Hardware Inspector (Android APIs + OSHI 7.9.0)
-        val localHostBtn = UiStyle.createActionButton(
-            this,
-            "THIS DEVICE DETAILS (ANDROID + OSHI)",
-            UiStyle.COLOR_SURFACE_ELEVATED,
-            UiStyle.COLOR_PRIMARY_TEXT
-        ).apply {
-            setOnClickListener { startActivity(DeviceDetailActivity.createLocalHostIntent(this@DisplayProbeActivity)) }
-        }
-        content.addView(localHostBtn, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(14) })
-
         // Card 1: Attached / Wireless Displays + Audio Sinks + Local Decoders
         val localCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
