@@ -17,6 +17,9 @@ object DeviceCapabilityStore {
     private const val KEY_PREFIX_USER_SPECS = "manual_specs_"
     private const val KEY_PREFIX_OBSERVED = "observed_caps_"
     private const val KEY_PREFIX_LAN_PROBE = "lan_probe_"
+    private const val KEY_PREFIX_REMOTE_NATIVE = "remote_native_"
+    private const val KEY_PREFIX_LAST_NATIVE_HW = "native_hw_"
+    private const val KEY_PREFIX_LAST_JF_PB = "jf_pb_"
     private const val MAX_CACHED_REPORTS = 24
     private const val CACHE_TTL_MS = 5L * 60L * 1000L
 
@@ -426,6 +429,269 @@ object DeviceCapabilityStore {
             out[k] = st
         }
         return out
+    }
+
+    @JvmStatic
+    fun saveRemoteNativeReport(context: Context?, report: RemoteNativeDeviceReport): Boolean {
+        if (context == null || report.deviceId.isBlank()) return false
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val sid = report.sessionId?.takeIf { it.isNotBlank() }
+            if (sid != null) {
+                val existingBySession = loadRemoteNativeReport(context, sid)
+                if (existingBySession != null &&
+                    !existingBySession.deviceId.equals(report.deviceId, ignoreCase = true)
+                ) {
+                    // Prevent one device's report from overwriting another device's session record.
+                    return false
+                }
+            }
+            val json = RemoteCapabilityReceiver.serializeReportJson(report)
+            val editor = prefs.edit().putString(KEY_PREFIX_REMOTE_NATIVE + sanitizeKey(report.deviceId), json)
+            if (sid != null) {
+                editor.putString(KEY_PREFIX_REMOTE_NATIVE + sanitizeKey(sid), json)
+            }
+            editor.apply()
+            invalidateDevice(report.deviceId.trim().lowercase(Locale.ROOT))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic
+    fun loadRemoteNativeReport(context: Context?, deviceOrSessionId: String): RemoteNativeDeviceReport? {
+        if (context == null || deviceOrSessionId.isBlank()) return null
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_PREFIX_REMOTE_NATIVE + sanitizeKey(deviceOrSessionId), null) ?: return null
+            val obj = JSONObject(raw)
+            val parsed = RemoteCapabilityReceiver.parseAndValidateReportJson(raw, obj.optLong("reportedAtMs", 0L))
+            parsed
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @JvmStatic
+    fun saveLastNativeHardwareInfo(context: Context?, deviceId: String, info: NativeHardwareInfo): Boolean {
+        if (context == null || deviceId.isBlank()) return false
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putString(KEY_PREFIX_LAST_NATIVE_HW + sanitizeKey(deviceId), serializeNativeHw(info)).apply()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic
+    fun loadLastNativeHardwareInfo(context: Context?, deviceId: String): NativeHardwareInfo? {
+        if (context == null || deviceId.isBlank()) return null
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_PREFIX_LAST_NATIVE_HW + sanitizeKey(deviceId), null) ?: return null
+            parseNativeHwJson(deviceId, raw)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @JvmStatic
+    fun saveLastJellyfinPlaybackInfo(context: Context?, deviceId: String, info: JellyfinPlaybackInfo): Boolean {
+        if (context == null || deviceId.isBlank()) return false
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putString(KEY_PREFIX_LAST_JF_PB + sanitizeKey(deviceId), serializeJellyfinPlayback(info)).apply()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic
+    fun loadLastJellyfinPlaybackInfo(context: Context?, deviceId: String): JellyfinPlaybackInfo? {
+        if (context == null || deviceId.isBlank()) return null
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_PREFIX_LAST_JF_PB + sanitizeKey(deviceId), null) ?: return null
+            parseJellyfinPlaybackJson(deviceId, raw)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun serializeNativeHw(info: NativeHardwareInfo): String {
+        val obj = JSONObject()
+        obj.put("deviceId", info.deviceId)
+        obj.put("detectedAtMs", info.detectedAtMs)
+        obj.put("isLocalHost", info.isLocalHost)
+        obj.put("source", info.source.name)
+        obj.put("sourceDetail", info.sourceDetail)
+        obj.put("manufacturer", info.manufacturer)
+        obj.put("model", info.model)
+        obj.put("osName", info.osName)
+        obj.put("osVersion", info.osVersion)
+        obj.put("physicalDisplayResolution", info.physicalDisplayResolution)
+        obj.put("currentDisplayResolution", info.currentDisplayResolution)
+        obj.put("supportedRefreshRates", info.supportedRefreshRates)
+        obj.put("hdrSupported", info.hdrSupported.name)
+        obj.put("hdr10", info.hdr10.name)
+        obj.put("hdr10Plus", info.hdr10Plus.name)
+        obj.put("dolbyVision", info.dolbyVision.name)
+        obj.put("hlg", info.hlg.name)
+        obj.put("displayColourModes", info.displayColourModes)
+        obj.put("colourDepth", info.colourDepth)
+        obj.put("wideColorGamut", info.wideColorGamut.name)
+        obj.put("hardwareVideoDecoders", encodeDecoders(info.hardwareVideoDecoders))
+        obj.put("hardwareAudioDecoders", encodeDecoders(info.hardwareAudioDecoders))
+        obj.put("audioOutputCapabilities", info.audioOutputCapabilities)
+        info.firmwareVersion?.let { obj.put("firmwareVersion", it) }
+        info.panelTypeLabel?.let { obj.put("panelTypeLabel", it) }
+        info.notes?.let { obj.put("notes", it) }
+        return obj.toString()
+    }
+
+    private fun parseNativeHwJson(deviceId: String, raw: String): NativeHardwareInfo? {
+        return try {
+            val obj = JSONObject(raw)
+            val src = CapabilitySource.values().firstOrNull { it.name == obj.optString("source") } ?: CapabilitySource.NOT_EXPOSED
+            fun parseSup(k: String) = VerifiedSupport.values().firstOrNull { it.name == obj.optString(k) } ?: VerifiedSupport.NOT_EXPOSED
+            NativeHardwareInfo(
+                deviceId = obj.optString("deviceId", deviceId),
+                detectedAtMs = obj.optLong("detectedAtMs", 0L),
+                isLocalHost = obj.optBoolean("isLocalHost", false),
+                source = src,
+                sourceDetail = obj.optString("sourceDetail", NativeDeviceDetector.NOT_EXPOSED),
+                manufacturer = obj.optString("manufacturer", NativeDeviceDetector.NOT_EXPOSED),
+                model = obj.optString("model", NativeDeviceDetector.NOT_EXPOSED),
+                osName = obj.optString("osName", NativeDeviceDetector.NOT_EXPOSED),
+                osVersion = obj.optString("osVersion", NativeDeviceDetector.NOT_EXPOSED),
+                physicalDisplayResolution = obj.optString("physicalDisplayResolution", NativeDeviceDetector.NOT_EXPOSED),
+                currentDisplayResolution = obj.optString("currentDisplayResolution", NativeDeviceDetector.NOT_EXPOSED),
+                supportedRefreshRates = obj.optString("supportedRefreshRates", NativeDeviceDetector.NOT_EXPOSED),
+                hdrSupported = parseSup("hdrSupported"),
+                hdr10 = parseSup("hdr10"),
+                hdr10Plus = parseSup("hdr10Plus"),
+                dolbyVision = parseSup("dolbyVision"),
+                hlg = parseSup("hlg"),
+                displayColourModes = obj.optString("displayColourModes", NativeDeviceDetector.NOT_EXPOSED),
+                colourDepth = obj.optString("colourDepth", NativeDeviceDetector.NOT_EXPOSED),
+                wideColorGamut = parseSup("wideColorGamut"),
+                hardwareVideoDecoders = decodeDecoders(obj.optJSONArray("hardwareVideoDecoders")),
+                hardwareAudioDecoders = decodeDecoders(obj.optJSONArray("hardwareAudioDecoders")),
+                audioOutputCapabilities = obj.optString("audioOutputCapabilities", NativeDeviceDetector.NOT_EXPOSED),
+                firmwareVersion = obj.optString("firmwareVersion", "").takeIf { it.isNotEmpty() },
+                panelTypeLabel = obj.optString("panelTypeLabel", "").takeIf { it.isNotEmpty() },
+                notes = obj.optString("notes", "").takeIf { it.isNotEmpty() }
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun encodeDecoders(list: List<HardwareDecoderInfo>): org.json.JSONArray {
+        val arr = org.json.JSONArray()
+        for (d in list) {
+            val o = JSONObject()
+            o.put("canonicalKey", d.canonicalKey)
+            o.put("mimeType", d.mimeType)
+            o.put("isHardware", d.isHardware)
+            d.maxProfile?.let { o.put("maxProfile", it) }
+            d.maxBitDepth?.let { o.put("maxBitDepth", it) }
+            d.maxWidth?.let { o.put("maxWidth", it) }
+            d.maxHeight?.let { o.put("maxHeight", it) }
+            d.maxFrameRate?.let { o.put("maxFrameRate", it) }
+            arr.put(o)
+        }
+        return arr
+    }
+
+    private fun decodeDecoders(arr: org.json.JSONArray?): List<HardwareDecoderInfo> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<HardwareDecoderInfo>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                HardwareDecoderInfo(
+                    canonicalKey = o.optString("canonicalKey", ""),
+                    mimeType = o.optString("mimeType", ""),
+                    isHardware = o.optBoolean("isHardware", true),
+                    maxProfile = o.optString("maxProfile", "").takeIf { it.isNotEmpty() },
+                    maxBitDepth = if (o.has("maxBitDepth") && !o.isNull("maxBitDepth")) o.optInt("maxBitDepth") else null,
+                    maxWidth = if (o.has("maxWidth") && !o.isNull("maxWidth")) o.optInt("maxWidth") else null,
+                    maxHeight = if (o.has("maxHeight") && !o.isNull("maxHeight")) o.optInt("maxHeight") else null,
+                    maxFrameRate = if (o.has("maxFrameRate") && !o.isNull("maxFrameRate")) o.optDouble("maxFrameRate") else null
+                )
+            )
+        }
+        return out
+    }
+
+    private fun serializeJellyfinPlayback(info: JellyfinPlaybackInfo): String {
+        val obj = JSONObject()
+        obj.put("deviceId", info.deviceId)
+        obj.put("sessionId", info.sessionId)
+        obj.put("fetchedAtMs", info.fetchedAtMs)
+        obj.put("clientDeviceName", info.clientDeviceName)
+        obj.put("clientAppName", info.clientAppName)
+        obj.put("clientAppVersion", info.clientAppVersion)
+        obj.put("connectedUsername", info.connectedUsername)
+        obj.put("hasActivePlayback", info.hasActivePlayback)
+        obj.put("playbackState", info.playbackState)
+        obj.put("mediaTitle", info.mediaTitle)
+        obj.put("sourceVideoResolution", info.sourceVideoResolution)
+        obj.put("videoCodec", info.videoCodec)
+        obj.put("mediaHdrFormat", info.mediaHdrFormat)
+        obj.put("audioCodecAndChannels", info.audioCodecAndChannels)
+        obj.put("subtitleFormat", info.subtitleFormat)
+        obj.put("selectedSubtitleTrack", info.selectedSubtitleTrack)
+        obj.put("playMethod", info.playMethod)
+        obj.put("actualOutputResolution", info.actualOutputResolution)
+        obj.put("transcodingReason", info.transcodingReason)
+        info.transcodingProgress?.let { obj.put("transcodingProgress", it) }
+        obj.put("playbackPosition", info.playbackPosition)
+        obj.put("playbackDuration", info.playbackDuration)
+        obj.put("progressPermille", info.progressPermille)
+        obj.put("sourceContainer", info.sourceContainer)
+        info.advertisedProfileSummary?.let { obj.put("advertisedProfileSummary", it) }
+        return obj.toString()
+    }
+
+    private fun parseJellyfinPlaybackJson(deviceId: String, raw: String): JellyfinPlaybackInfo? {
+        return try {
+            val obj = JSONObject(raw)
+            JellyfinPlaybackInfo(
+                deviceId = obj.optString("deviceId", deviceId),
+                sessionId = obj.optString("sessionId", ""),
+                fetchedAtMs = obj.optLong("fetchedAtMs", 0L),
+                clientDeviceName = obj.optString("clientDeviceName", "Unknown"),
+                clientAppName = obj.optString("clientAppName", "Unknown"),
+                clientAppVersion = obj.optString("clientAppVersion", "Unknown"),
+                connectedUsername = obj.optString("connectedUsername", "Unknown"),
+                hasActivePlayback = obj.optBoolean("hasActivePlayback", false),
+                playbackState = obj.optString("playbackState", "Unknown"),
+                mediaTitle = obj.optString("mediaTitle", "Nothing Playing"),
+                sourceVideoResolution = obj.optString("sourceVideoResolution", "Unknown"),
+                videoCodec = obj.optString("videoCodec", "Unknown"),
+                mediaHdrFormat = obj.optString("mediaHdrFormat", NativeDeviceDetector.NOT_EXPOSED),
+                audioCodecAndChannels = obj.optString("audioCodecAndChannels", "Unknown"),
+                subtitleFormat = obj.optString("subtitleFormat", "None"),
+                selectedSubtitleTrack = obj.optString("selectedSubtitleTrack", "None"),
+                playMethod = obj.optString("playMethod", "Unknown"),
+                actualOutputResolution = obj.optString("actualOutputResolution", NativeDeviceDetector.NOT_EXPOSED),
+                transcodingReason = obj.optString("transcodingReason", "None"),
+                transcodingProgress = obj.optString("transcodingProgress", "").takeIf { it.isNotEmpty() },
+                playbackPosition = obj.optString("playbackPosition", "00:00:00"),
+                playbackDuration = obj.optString("playbackDuration", "Unknown"),
+                progressPermille = obj.optInt("progressPermille", 0),
+                sourceContainer = obj.optString("sourceContainer", "Unknown"),
+                advertisedProfileSummary = obj.optString("advertisedProfileSummary", "").takeIf { it.isNotEmpty() },
+                staleFromCache = true
+            )
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun sanitizeKey(raw: String): String {
