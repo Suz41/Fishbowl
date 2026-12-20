@@ -253,4 +253,35 @@ public class OshiHardwareInspectorTest {
         assertFalse(pb.getHasActivePlayback());
         assertEquals("Idle", pb.getPlaybackState());
     }
+
+    @Test
+    public void unknownOsPairAndSilentlyDeniedSysPaths_classifiedHonestly() {
+        OshiHardwareInspector.CollectorBackend backend = new OshiHardwareInspector.CollectorBackend() {
+            @Override public OshiHardwareInspector.CpuRaw readCpu() {
+                return new OshiHardwareInspector.CpuRaw("ARM", "Cortex-A78", "aarch64", "ARMv8", 8, 8, 2_210_000_000L, new long[0]);
+            }
+            @Override public OshiHardwareInspector.MemoryRaw readMemory() {
+                return new OshiHardwareInspector.MemoryRaw(0L, 0L);
+            }
+            @Override public OshiHardwareInspector.OsRaw readOs() {
+                return new OshiHardwareInspector.OsRaw("Unknown", "Unknown", "unknown", "5.10.0", "aarch64", 0L);
+            }
+            @Override public List<OshiHardwareInspector.DiskRaw> readDisks() { return Collections.emptyList(); }
+            @Override public List<OshiHardwareInspector.FileStoreRaw> readFileStores() { return Collections.emptyList(); }
+            @Override public List<OshiHardwareInspector.NetIfRaw> readNetworkIfs() { return Collections.emptyList(); }
+            @Override public List<OshiHardwareInspector.UsbRaw> readUsbDevices() { return Collections.emptyList(); }
+            @Override public List<OshiHardwareInspector.GraphicsRaw> readGraphicsCards() { return Collections.emptyList(); }
+        };
+
+        OshiHardwareSnapshot snap = OshiHardwareInspector.collectWithBackend(backend, 7000L, p -> true);
+        assertEquals(HardwareFieldStatus.NOT_EXPOSED, snap.getOsNameAndVersion().getStatus());
+        assertEquals(HardwareFieldStatus.PERMISSION_DENIED, snap.getPhysicalDisks().getStatus());
+        assertEquals(HardwareFieldStatus.PERMISSION_DENIED, snap.getNetworkInterfaces().getStatus());
+        assertEquals(HardwareFieldStatus.PERMISSION_DENIED, snap.getMacAddresses().getStatus());
+        assertEquals(HardwareFieldStatus.PERMISSION_DENIED, snap.getLinkSpeeds().getStatus());
+        assertEquals(HardwareFieldStatus.PERMISSION_DENIED, snap.getUsbDevices().getStatus());
+        assertEquals(HardwareFieldStatus.PERMISSION_DENIED, snap.getGraphicsAndDisplay().getStatus());
+        assertEquals("aarch64", snap.getCpuArchitecture().getValue());
+        assertTrue(snap.getErrors().size() >= 4);
+    }
 }

@@ -121,7 +121,7 @@ object OshiHardwareInspector {
                     reason = "OSHI Linux NIO collectors require Android 8.0+ (API 26); running API $sdkInt."
                 )
             } else {
-                collectWithBackend(RealOshiBackend(), nowMs)
+                collectWithBackend(RealOshiBackend(), nowMs, ::isSystemPathDenied)
             }
             if (result.available || cachedSnapshot == null) {
                 cachedSnapshot = result
@@ -134,7 +134,8 @@ object OshiHardwareInspector {
     @JvmOverloads
     fun collectWithBackend(
         backend: CollectorBackend,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        pathDeniedChecker: (String) -> Boolean = { false }
     ): OshiHardwareSnapshot {
         val errors = ArrayList<String>()
 
@@ -204,10 +205,9 @@ object OshiHardwareInspector {
         // Operating System
         val (os, osStatus) = safeCollect("Operating System") { backend.readOs() }
         val kernelEntry = fieldOrMissing("os_kernel", "Linux Kernel Version", os?.kernelVersion, osStatus)
-        val osNameVerStr = listOfNotNull(
-            os?.family?.takeIf { it.isNotBlank() },
-            os?.version?.takeIf { it.isNotBlank() }
-        ).joinToString(" ").ifBlank { null }
+        val cleanFamily = cleanUnknown(os?.family)
+        val cleanVersion = cleanUnknown(os?.version)
+        val osNameVerStr = listOfNotNull(cleanFamily, cleanVersion).joinToString(" ").ifBlank { null }
         val osNameEntry = fieldOrMissing("os_name", "OS Name & Version", osNameVerStr, osStatus)
         val osArchEntry = fieldOrMissing("os_arch", "OS Architecture", os?.architecture, osStatus)
         val uptimeEntry = when {
@@ -229,7 +229,13 @@ object OshiHardwareInspector {
                 }
                 detected("storage_disks", "Physical Disks", summary)
             }
-            else -> missingEntry("storage_disks", "Physical Disks", HardwareFieldStatus.NOT_EXPOSED)
+            else -> {
+                val st = if (pathDeniedChecker("/sys/block")) {
+                    errors.add("Disks: Permission denied (/sys/block)")
+                    HardwareFieldStatus.PERMISSION_DENIED
+                } else HardwareFieldStatus.NOT_EXPOSED
+                missingEntry("storage_disks", "Physical Disks", st)
+            }
         }
 
         val (stores, fsStatus) = safeCollect("Filesystems") { backend.readFileStores() }
@@ -265,13 +271,16 @@ object OshiHardwareInspector {
         // Network
         val (nets, netStatus) = safeCollect("Network") { backend.readNetworkIfs() }
         val activeNets = nets?.filter { !it.name.isNullOrBlank() && it.name != "lo" }.orEmpty()
+        val netDenied = nets != null && activeNets.isEmpty() && pathDeniedChecker("/sys/class/net")
+        if (netDenied) errors.add("Network: Permission denied (/sys/class/net)")
+        val netEmptyStatus = if (netDenied) HardwareFieldStatus.PERMISSION_DENIED else HardwareFieldStatus.NOT_EXPOSED
         val netIfEntry = when {
             nets == null -> missingEntry("net_ifaces", "Network Interfaces", netStatus)
             activeNets.isNotEmpty() -> {
                 val names = activeNets.take(8).joinToString(", ") { it.name!! }
                 detected("net_ifaces", "Network Interfaces", names)
             }
-            else -> missingEntry("net_ifaces", "Network Interfaces", HardwareFieldStatus.NOT_EXPOSED)
+            else -> missingEntry("net_ifaces", "Network Interfaces", netEmptyStatus)
         }
         val macList = activeNets.mapNotNull { n ->
             val mac = n.macAddress?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", true) && it != "00:00:00:00:00:00" && it != "02:00:00:00:00:00" }
@@ -280,7 +289,7 @@ object OshiHardwareInspector {
         val macEntry = when {
             nets == null -> missingEntry("net_mac", "MAC Addresses", netStatus)
             macList.isNotEmpty() -> detected("net_mac", "MAC Addresses", macList.take(4).joinToString(", "))
-            else -> missingEntry("net_mac", "MAC Addresses", HardwareFieldStatus.NOT_EXPOSED)
+            else -> missingEntry("net_mac", "MAC Addresses", netEmptyStatus)
         }
         val speedList = activeNets.mapNotNull { n ->
             n.speedBps.takeIf { it > 0L }?.let { "${n.name}: ${formatLinkSpeed(it)}" }
@@ -288,7 +297,7 @@ object OshiHardwareInspector {
         val speedEntry = when {
             nets == null -> missingEntry("net_speed", "Link Speeds", netStatus)
             speedList.isNotEmpty() -> detected("net_speed", "Link Speeds", speedList.take(4).joinToString(", "))
-            else -> missingEntry("net_speed", "Link Speeds", HardwareFieldStatus.NOT_EXPOSED)
+            else -> missingEntry("net_speed", "Link Speeds", netEmptyStatus)
         }
 
         // USB & Graphics
@@ -304,7 +313,13 @@ object OshiHardwareInspector {
                 }
                 detected("hw_usb", "USB Devices", summary)
             }
-            else -> missingEntry("hw_usb", "USB Devices", HardwareFieldStatus.NOT_EXPOSED)
+            else -> {
+                val st = if (pathDeniedChecker("/sys/bus/usb/devices")) {
+                    errors.add("USB: Permission denied (/sys/bus/usb/devices)")
+                    HardwareFieldStatus.PERMISSION_DENIED
+                } else HardwareFieldStatus.NOT_EXPOSED
+                missingEntry("hw_usb", "USB Devices", st)
+            }
         }
 
         val (gpus, gpuStatus) = safeCollect("Graphics") { backend.readGraphicsCards() }
@@ -319,7 +334,13 @@ object OshiHardwareInspector {
                 }
                 detected("hw_gpu", "Graphics / Display Devices", summary)
             }
-            else -> missingEntry("hw_gpu", "Graphics / Display Devices", HardwareFieldStatus.NOT_EXPOSED)
+            else -> {
+                val st = if (pathDeniedChecker("/sys/class/drm")) {
+                    errors.add("Graphics: Permission denied (/sys/class/drm)")
+                    HardwareFieldStatus.PERMISSION_DENIED
+                } else HardwareFieldStatus.NOT_EXPOSED
+                missingEntry("hw_gpu", "Graphics / Display Devices", st)
+            }
         }
 
         val snapshot = OshiHardwareSnapshot(
@@ -412,13 +433,26 @@ object OshiHardwareInspector {
     private fun missingEntry(key: String, label: String, status: HardwareFieldStatus) =
         HardwareFieldEntry(key, label, status.label, status, PROVIDER_LABEL)
 
+    private fun cleanUnknown(raw: String?): String? {
+        return raw?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+    }
+
+    private fun isSystemPathDenied(path: String): Boolean {
+        return try {
+            val f = java.io.File(path)
+            f.exists() && (!f.canRead() || (f.isDirectory && f.list() == null))
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
     private fun fieldOrMissing(
         key: String,
         label: String,
         value: String?,
         sectionStatus: HardwareFieldStatus
     ): HardwareFieldEntry {
-        val clean = value?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+        val clean = cleanUnknown(value)
         return if (clean != null) {
             detected(key, label, clean)
         } else {
@@ -487,10 +521,17 @@ object OshiHardwareInspector {
         override fun readCpu(): CpuRaw {
             val p: CentralProcessor = hal.processor
             val id = p.processorIdentifier
+            val isa = cleanUnknown(System.getProperty("os.arch"))
+            val micro = cleanUnknown(id.microarchitecture)?.takeIf { !it.equals(id.name, ignoreCase = true) }
+            val archLabel = when {
+                isa != null && micro != null && !isa.equals(micro, ignoreCase = true) -> "$isa ($micro)"
+                isa != null -> isa
+                else -> micro
+            }
             return CpuRaw(
                 vendor = id.vendor,
                 name = id.name,
-                microarchitectureOrArch = id.microarchitecture?.takeIf { it.isNotBlank() } ?: System.getProperty("os.arch"),
+                microarchitectureOrArch = archLabel,
                 identifier = id.identifier,
                 physicalCores = p.physicalProcessorCount,
                 logicalCores = p.logicalProcessorCount,
@@ -506,7 +547,7 @@ object OshiHardwareInspector {
 
         override fun readOs(): OsRaw {
             val v = os.versionInfo
-            val verStr = listOfNotNull(v?.version?.takeIf { it.isNotBlank() }, v?.buildNumber?.takeIf { it.isNotBlank() })
+            val verStr = listOfNotNull(cleanUnknown(v?.version), cleanUnknown(v?.buildNumber))
                 .joinToString(" ")
                 .ifBlank { null }
             return OsRaw(

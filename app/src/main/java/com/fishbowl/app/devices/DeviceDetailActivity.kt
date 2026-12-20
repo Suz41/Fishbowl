@@ -44,6 +44,7 @@ class DeviceDetailActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SESSION_JSON = "extra_session_json"
+        const val EXTRA_LOCAL_HOST = "extra_local_host"
 
         @JvmStatic
         fun createIntent(context: Context, session: JellyfinApiClient.SessionInfo): Intent {
@@ -51,12 +52,43 @@ class DeviceDetailActivity : AppCompatActivity() {
                 putExtra(EXTRA_SESSION_JSON, JellyfinApiClient.serializeSessionInfoNonSensitive(session))
             }
         }
+
+        @JvmStatic
+        fun createLocalHostIntent(context: Context): Intent {
+            val hostSession = JellyfinApiClient.SessionInfo(
+                id = "local-android-host",
+                deviceId = JellyfinApiClient.FISHBOWL_DEVICE_ID,
+                deviceName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "This Device",
+                client = "Fishbowl Android",
+                applicationVersion = com.fishbowl.app.BuildConfig.VERSION_NAME,
+                userId = null,
+                userName = "Local Host",
+                remoteEndPoint = "127.0.0.1:8096",
+                isActive = true,
+                lastActivityDate = null,
+                lastActivityEpochMs = System.currentTimeMillis(),
+                supportsRemoteControl = false,
+                nowPlaying = null,
+                playState = null,
+                transcodingVideoCodec = null,
+                transcodingAudioCodec = null
+            )
+            return Intent(context, DeviceDetailActivity::class.java).apply {
+                putExtra(EXTRA_LOCAL_HOST, true)
+                putExtra(EXTRA_SESSION_JSON, JellyfinApiClient.serializeSessionInfoNonSensitive(hostSession))
+            }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val detailExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "fishbowl-device-detail").apply { isDaemon = true }
+    private val nativeExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "fishbowl-device-native").apply { isDaemon = true }
     }
+    private val playbackExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "fishbowl-device-playback").apply { isDaemon = true }
+    }
+
+    private var isLocalHostMode = false
 
     private var currentSession: JellyfinApiClient.SessionInfo? = null
     private var currentNativeInfo: NativeHardwareInfo? = null
@@ -73,6 +105,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         configureSystemBars()
 
+        isLocalHostMode = intent.getBooleanExtra(EXTRA_LOCAL_HOST, false)
         val initialJson = intent.getStringExtra(EXTRA_SESSION_JSON)
         currentSession = JellyfinApiClient.parseSessionInfoJsonString(initialJson)
 
@@ -211,7 +244,7 @@ class DeviceDetailActivity : AppCompatActivity() {
      */
     private fun refreshNativeHardware(baseSession: JellyfinApiClient.SessionInfo, forceProbeLan: Boolean) {
         nativeStatusTv?.text = if (forceProbeLan) "Scanning native OS / LAN sources..." else "Checking native hardware..."
-        detailExecutor.execute {
+        nativeExecutor.execute {
             val detected = NativeDeviceDetector.detectForSession(
                 context = this,
                 session = baseSession,
@@ -231,9 +264,15 @@ class DeviceDetailActivity : AppCompatActivity() {
      * detection when Jellyfin /Sessions fails temporarily.
      */
     private fun refreshJellyfinPlayback(baseSession: JellyfinApiClient.SessionInfo) {
+        if (isLocalHostMode) {
+            val localPlayback = JellyfinPlaybackDetector.detectFromSession(baseSession)
+            currentPlaybackInfo = localPlayback
+            renderPlaybackSection(localPlayback)
+            return
+        }
         playbackStatusTv?.text = "Refreshing Jellyfin session..."
         val deviceId = baseSession.deviceId.ifBlank { DeviceCapabilityAnalyzer.buildIdentityKey(baseSession) }
-        detailExecutor.execute {
+        playbackExecutor.execute {
             val admin = try {
                 JellyfinApiClient.isCurrentUserAdmin(this)
             } catch (_: Throwable) {
@@ -626,7 +665,7 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         playbackSectionContainer.addView(panel)
 
-        if (isAdminUser && currentSession != null && !clientDisconnected) {
+        if (isAdminUser && !isLocalHostMode && currentSession != null && !clientDisconnected) {
             val termBtn = UiStyle.createActionButton(
                 this,
                 "TERMINATE SESSION",
@@ -707,7 +746,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             "TERMINATE",
             UiStyle.COLOR_DANGER,
             Runnable {
-                detailExecutor.execute {
+                playbackExecutor.execute {
                     val res = JellyfinApiClient.terminateSession(
                         context = this,
                         sessionId = session.id,
@@ -748,6 +787,7 @@ class DeviceDetailActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        detailExecutor.shutdownNow()
+        nativeExecutor.shutdownNow()
+        playbackExecutor.shutdownNow()
     }
 }

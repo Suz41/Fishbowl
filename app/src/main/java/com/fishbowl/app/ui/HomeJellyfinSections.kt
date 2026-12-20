@@ -498,6 +498,59 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
             container.addView(row)
         }
+
+        // Always expose this Android host inside Connected Devices so Android + OSHI hardware info
+        // is accessible without ever mixing host specs into remote client rows.
+        container.addView(UiStyle.createHairlineDivider(activity))
+        val hostRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiStyle.dp(activity, 4), UiStyle.dp(activity, 9), UiStyle.dp(activity, 4), UiStyle.dp(activity, 9))
+            isClickable = true
+            isFocusable = true
+            UiStyle.rowRippleDrawable(activity)?.let { background = it }
+            setOnClickListener {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    activity.startActivity(DeviceDetailActivity.createLocalHostIntent(activity))
+                }
+            }
+        }
+        val hostTop = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        hostTop.addView(View(activity).apply {
+            background = UiStyle.circleDrawable(UiStyle.COLOR_SUCCESS)
+        }, LinearLayout.LayoutParams(UiStyle.dp(activity, 6), UiStyle.dp(activity, 6)).apply {
+            rightMargin = UiStyle.dp(activity, 10)
+        })
+        hostTop.addView(TextView(activity).apply {
+            val hostModel = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android Device"
+            text = "$hostModel (This Device)"
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(0xFFE4E4E7.toInt())
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
+        hostTop.addView(TextView(activity).apply {
+            text = "HOST"
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            letterSpacing = 0.05f
+            setTextColor(UiStyle.COLOR_SUCCESS)
+        })
+        hostRow.addView(hostTop)
+        hostRow.addView(TextView(activity).apply {
+            text = "Native Android APIs · OSHI Linux Hardware"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(UiStyle.dp(activity, 16), UiStyle.dp(activity, 3), 0, 0)
+        })
+        container.addView(hostRow)
     }
 
     private fun renderNowPlaying(sessions: List<JellyfinApiClient.SessionInfo>) {
