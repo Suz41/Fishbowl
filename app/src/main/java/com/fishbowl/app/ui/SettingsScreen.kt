@@ -3,6 +3,7 @@ package com.fishbowl.app.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -28,9 +29,9 @@ import com.fishbowl.app.security.FishbowlSecurityManager
 import java.util.concurrent.ExecutorService
 
 /**
- * Modular Kotlin UI coordinator assembling Tab 3 (Settings):
- * General & Startup, Storage, Permissions, Security, Playback & Codecs,
- * Software Updates, Backup & Restore, Movie Importer, and About Fishbowl.
+ * Modular Kotlin UI coordinator assembling Tab 3 (Settings), aligned with Fishbowl's
+ * pure-black OLED Home aesthetic: hairline-bordered #0C0D10 cards, solid white primary CTAs,
+ * monochrome secondary controls, plain status text, and clean typography.
  */
 class SettingsScreen(
     private val activity: Activity,
@@ -43,15 +44,12 @@ class SettingsScreen(
     private val onAccountsUpdated: Runnable
 ) {
     private var securityUsersContainer: LinearLayout? = null
-    private var permStorageBadge: TextView? = null
-    private var permStorageAction: TextView? = null
-    private var permBatteryBadge: TextView? = null
-    private var permBatteryAction: TextView? = null
-    private var permNotifBadge: TextView? = null
-    private var permNotifAction: TextView? = null
+    private var permStorageStatus: TextView? = null
+    private var permBatteryStatus: TextView? = null
+    private var permNotifStatus: TextView? = null
     private var btnGrantAllPermissions: Button? = null
 
-    private var updateChannelBadge: TextView? = null
+    private var updateChannelSubtitle: TextView? = null
     private var btnChannelStable: Button? = null
     private var btnChannelBeta: Button? = null
     private var updateStatusText: TextView? = null
@@ -75,31 +73,33 @@ class SettingsScreen(
 
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 14))
+            setPadding(0, 0, 0, UiStyle.dp(activity, 14))
             addView(TextView(activity).apply {
                 text = "SETTINGS"
-                textSize = 18f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-            })
-            addView(TextView(activity).apply {
-                text = "System configuration, storage breakdown, and preferences."
-                textSize = 11f
-                setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+                textSize = 14f
+                letterSpacing = 0.12f
+                typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                setTextColor(Color.WHITE)
             })
         }
         layout.addView(header)
 
+        layout.addView(buildGroupLabel("GENERAL", topMarginDp = 0))
         layout.addView(buildGeneralSection())
+
+        layout.addView(buildGroupLabel("SYSTEM", topMarginDp = 12))
         layout.addView(storageScreen.buildSection())
-        layout.addView(buildPermissionsSection())
-        layout.addView(buildSecuritySection())
-        layout.addView(buildStreamingSection())
-        layout.addView(buildUpdatesSection())
-        layout.addView(backupScreen.buildSection())
-        layout.addView(buildMovieImporterSection())
-        layout.addView(aboutScreen.buildSection())
+        layout.addView(styleCard(buildPermissionsSection(), bottomMarginDp = 10))
+        layout.addView(styleCard(buildSecuritySection(), bottomMarginDp = 10))
+        layout.addView(styleCard(backupScreen.buildSection(), bottomMarginDp = 0))
+
+        layout.addView(buildGroupLabel("MEDIA & PLAYBACK", topMarginDp = 18))
+        layout.addView(styleCard(buildStreamingSection(), bottomMarginDp = 10))
+        layout.addView(styleCard(buildMovieImporterSection(), bottomMarginDp = 0))
+
+        layout.addView(buildGroupLabel("APP", topMarginDp = 18))
+        layout.addView(styleCard(buildUpdatesSection(), bottomMarginDp = 10))
+        layout.addView(styleCard(aboutScreen.buildSection(), bottomMarginDp = 14))
 
         val communityRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -109,8 +109,7 @@ class SettingsScreen(
                 bottomMargin = UiStyle.dp(activity, 14)
             }
         }
-        val btnGithub = UiStyle.createActionButton(activity, "GITHUB", UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.COLOR_PRIMARY_TEXT).apply {
-            textSize = 10f
+        val btnGithub = createSecondaryButton("GITHUB", UiStyle.COLOR_PRIMARY_TEXT).apply {
             setOnClickListener {
                 try {
                     activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Suz41/Fishbowl")))
@@ -122,8 +121,8 @@ class SettingsScreen(
         communityRow.addView(btnGithub, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 38), 1.0f))
         communityRow.addView(View(activity), LinearLayout.LayoutParams(UiStyle.dp(activity, 8), 1))
 
-        val btnBug = UiStyle.createActionButton(activity, "REPORT A BUG", UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.COLOR_DANGER).apply {
-            textSize = 10f
+        val btnBug = createSecondaryButton("REPORT BUG", UiStyle.COLOR_DANGER).apply {
+            UiStyle.styleDestructiveButton(activity, this, "REPORT BUG")
             setOnClickListener { BugReportHelper.openBugReportFlow(activity, null, controller?.logs) }
         }
         communityRow.addView(btnBug, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 38), 1.0f))
@@ -145,27 +144,22 @@ class SettingsScreen(
     }
 
     fun refreshPermissions(status: AppPermissionManager.PermissionStatus) {
-        updateBadgeRow(permStorageBadge, permStorageAction, status.storageGranted, "GRANTED", "Storage access granted", "Tap to grant storage access", UiStyle.COLOR_SUCCESS, UiStyle.COLOR_DANGER)
-        updateBadgeRow(permBatteryBadge, permBatteryAction, status.batteryExempted, "EXEMPT", "Unrestricted background execution", "Tap to disable battery restrictions", UiStyle.COLOR_SUCCESS, UiStyle.COLOR_WARNING)
-        updateBadgeRow(permNotifBadge, permNotifAction, status.notificationGranted, "GRANTED", "Foreground notifications active", "Tap to enable notifications", UiStyle.COLOR_SUCCESS, UiStyle.COLOR_DANGER)
+        updatePermText(permStorageStatus, status.storageGranted, "Granted", UiStyle.COLOR_PRIMARY_TEXT, UiStyle.COLOR_DANGER)
+        updatePermText(permBatteryStatus, status.batteryExempted, "Exempt", UiStyle.COLOR_PRIMARY_TEXT, UiStyle.COLOR_WARNING)
+        updatePermText(permNotifStatus, status.notificationGranted, "Granted", UiStyle.COLOR_PRIMARY_TEXT, UiStyle.COLOR_DANGER)
 
         val nextMissingLabel = when {
             !status.storageGranted -> "GRANT STORAGE ACCESS"
-            !status.notificationGranted -> "GRANT FOREGROUND NOTIFICATIONS"
-            else -> "DISABLE BATTERY RESTRICTIONS"
+            !status.notificationGranted -> "GRANT NOTIFICATIONS"
+            else -> "ALLOW UNRESTRICTED BATTERY"
         }
         btnGrantAllPermissions?.let { btn ->
-            btn.visibility = View.VISIBLE
             if (status.allEssentialGranted) {
-                btn.isEnabled = false
-                btn.text = "ALL PERMISSIONS GRANTED ✓"
-                btn.background = UiStyle.borderedRoundedDrawable(0xFF142A1E.toInt(), 0xFF10B981.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 10))
-                btn.setTextColor(0xFF10B981.toInt())
+                btn.visibility = View.GONE
             } else {
+                btn.visibility = View.VISIBLE
                 btn.isEnabled = true
-                btn.text = nextMissingLabel
-                btn.background = UiStyle.borderedRoundedDrawable(UiStyle.COLOR_ACCENT, Color.argb(45, 255, 255, 255), UiStyle.dp(activity, 1), UiStyle.dp(activity, 10))
-                btn.setTextColor(Color.WHITE)
+                UiStyle.applySolidButtonStyle(activity, btn, nextMissingLabel, Color.WHITE, Color.BLACK, true)
             }
         }
     }
@@ -178,16 +172,13 @@ class SettingsScreen(
         val currentCode = manager.getCurrentVersionCode(activity)
         val currentName = manager.getCurrentVersionName(activity)
         val channel = manager.updateChannel
-        val channelLabel = if (UpdateManager.CHANNEL_BETA == channel) "Beta Channel" else "Stable Channel"
+        val channelLabel = if (UpdateManager.CHANNEL_BETA == channel) "Beta" else "Stable"
 
-        val verInfo = buildString {
-            append("- Installed Build: v").append(currentName).append(" (Build ").append(currentCode).append(")\n")
-            append("- Update Channel: ").append(channelLabel).append("\n")
+        val header = buildString {
+            append("Installed: v").append(currentName).append(" (").append(currentCode).append(") · ").append(channelLabel)
             if (manager.latestVersionCode > 0) {
-                append("- Latest on GitHub: v").append(manager.latestVersionName)
-                    .append(" (Build ").append(manager.latestVersionCode).append(")\n")
+                append("\nLatest on GitHub: v").append(manager.latestVersionName).append(" (").append(manager.latestVersionCode).append(")")
             }
-            append("\n")
         }
 
         updateChannelSelectionUI()
@@ -195,327 +186,255 @@ class SettingsScreen(
 
         when (state) {
             UpdateManager.State.IDLE -> {
-                statusTv.text = verInfo + "Status: Ready to check GitHub for updates."
-                actionBtn.text = "Check for updates"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.setOnClickListener { manager.checkForUpdates(activity, true) }
+                statusTv.text = "$header\nReady to check for updates."
+                showPrimaryUpdateAction(actionBtn, "CHECK FOR UPDATES") { manager.checkForUpdates(activity, true) }
             }
             UpdateManager.State.CHECKING -> {
-                statusTv.text = verInfo + "Checking GitHub releases for $channelLabel..."
+                statusTv.text = "$header\nChecking GitHub releases..."
                 actionBtn.visibility = View.GONE
             }
             UpdateManager.State.UP_TO_DATE -> {
-                statusTv.text = when {
+                val msg = when {
                     manager.latestVersionCode > 0 && currentCode > manager.latestVersionCode ->
-                        verInfo + "Status: Running a newer local build (Build $currentCode) than GitHub release (Build ${manager.latestVersionCode})."
-                    manager.latestVersionCode > 0 && currentCode == manager.latestVersionCode ->
-                        verInfo + "Status: Running the latest release for $channelLabel. Fishbowl and Jellyfin are up to date."
-                    else ->
-                        verInfo + "Status: Your app and Jellyfin runtime are up to date."
+                        "Running a newer local build."
+                    else -> "Up to date."
                 }
-                actionBtn.text = "Check for updates"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.setOnClickListener { manager.checkForUpdates(activity, true) }
+                statusTv.text = "$header\n$msg"
+                showPrimaryUpdateAction(actionBtn, "CHECK FOR UPDATES") { manager.checkForUpdates(activity, true) }
                 val forceBtn = updateForceDownloadBtn
-                if (forceBtn != null && !manager.apkUrl.isEmpty()) {
+                if (forceBtn != null && manager.apkUrl.isNotEmpty()) {
                     forceBtn.visibility = View.VISIBLE
-                    forceBtn.text = "Force Re-download (v${manager.latestVersionName})"
+                    forceBtn.text = "FORCE RE-DOWNLOAD (v${manager.latestVersionName})"
                     forceBtn.setOnClickListener { manager.startDownload(activity) }
                 }
             }
             UpdateManager.State.UPDATE_AVAILABLE -> {
-                statusTv.text = verInfo + "Status: Update Available! (v${manager.latestVersionName})\n\nWhat's new:\n${manager.latestReleaseNotes}"
-                actionBtn.text = "Download update"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.setOnClickListener { manager.startDownload(activity) }
+                statusTv.text = "$header\nUpdate available: v${manager.latestVersionName}\n${manager.latestReleaseNotes}"
+                showPrimaryUpdateAction(actionBtn, "DOWNLOAD UPDATE") { manager.startDownload(activity) }
             }
             UpdateManager.State.DOWNLOADING -> {
-                statusTv.text = verInfo + "Status: Downloading update..."
+                statusTv.text = "$header\nDownloading update..."
                 actionBtn.visibility = View.GONE
             }
             UpdateManager.State.DOWNLOAD_COMPLETE -> {
-                statusTv.text = verInfo + "Status: Update downloaded successfully."
-                actionBtn.text = "Verify and install"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.setOnClickListener { manager.installUpdate(activity) }
+                statusTv.text = "$header\nDownload complete."
+                showPrimaryUpdateAction(actionBtn, "VERIFY & INSTALL") { manager.installUpdate(activity) }
             }
             UpdateManager.State.VERIFYING -> {
-                statusTv.text = verInfo + "Status: Verifying SHA-256 package checksum..."
+                statusTv.text = "$header\nVerifying package checksum..."
                 actionBtn.visibility = View.GONE
             }
             UpdateManager.State.VERIFICATION_SUCCESSFUL -> {
-                statusTv.text = verInfo + "Status: Package verified and integrity confirmed."
-                actionBtn.text = "Install update"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.setOnClickListener { manager.installUpdate(activity) }
+                statusTv.text = "$header\nPackage verified."
+                showPrimaryUpdateAction(actionBtn, "INSTALL UPDATE") { manager.installUpdate(activity) }
             }
             UpdateManager.State.VERIFICATION_FAILED -> {
-                statusTv.text = verInfo + "Status: Update verification failed (corrupt file)."
-                actionBtn.text = "Retry download"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.setOnClickListener { manager.startDownload(activity) }
+                statusTv.text = "$header\nVerification failed."
+                showPrimaryUpdateAction(actionBtn, "RETRY DOWNLOAD") { manager.startDownload(activity) }
             }
             UpdateManager.State.PERMISSION_REQUIRED -> {
-                statusTv.text = verInfo + "Status: Permission to install unknown apps is required."
-                actionBtn.text = "Open settings"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.setOnClickListener { manager.openInstallPermissionSettings(activity) }
+                statusTv.text = "$header\nAllow installing unknown apps to continue."
+                showPrimaryUpdateAction(actionBtn, "OPEN SETTINGS") { manager.openInstallPermissionSettings(activity) }
             }
             UpdateManager.State.DOWNLOAD_FAILED -> {
-                statusTv.text = verInfo + "Status: Update download failed. Check network connection."
-                actionBtn.text = "Retry download"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.setOnClickListener { manager.startDownload(activity) }
+                statusTv.text = "$header\nDownload failed. Check connection."
+                showPrimaryUpdateAction(actionBtn, "RETRY DOWNLOAD") { manager.startDownload(activity) }
             }
             UpdateManager.State.NETWORK_UNAVAILABLE -> {
-                statusTv.text = verInfo + "Status: Unable to reach GitHub or rate limit exceeded. Please check connection."
-                actionBtn.text = "Check for updates"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.setOnClickListener { manager.checkForUpdates(activity, true) }
+                statusTv.text = "$header\nGitHub unreachable or rate-limited."
+                showPrimaryUpdateAction(actionBtn, "CHECK FOR UPDATES") { manager.checkForUpdates(activity, true) }
             }
             UpdateManager.State.RELEASE_UNAVAILABLE -> {
-                statusTv.text = verInfo + "Status: No releases currently available for $channelLabel."
-                actionBtn.text = "Check for updates"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.setOnClickListener { manager.checkForUpdates(activity, true) }
+                statusTv.text = "$header\nNo releases found for $channelLabel channel."
+                showPrimaryUpdateAction(actionBtn, "CHECK FOR UPDATES") { manager.checkForUpdates(activity, true) }
             }
         }
+    }
+
+    private fun showPrimaryUpdateAction(btn: Button, label: String, onClick: () -> Unit) {
+        btn.visibility = View.VISIBLE
+        UiStyle.applySolidButtonStyle(activity, btn, label, Color.WHITE, Color.BLACK, true)
+        btn.setOnClickListener { onClick() }
     }
 
     fun refreshUpdateProgress(downloaded: Long, total: Long) {
         val tv = updateStatusText ?: return
         val manager = UpdateManager.getInstance(activity)
-        val currentName = manager.getCurrentVersionName(activity)
-        val currentCode = manager.getCurrentVersionCode(activity)
-        val channelLabel = if (UpdateManager.CHANNEL_BETA == manager.updateChannel) "Beta Channel" else "Stable Channel"
         val downloadedMb = downloaded / (1024 * 1024)
         val totalMb = total / (1024 * 1024)
         val percent = if (total > 0) ((downloaded * 100) / total).toInt() else 0
-        tv.text = "- Installed: v$currentName ($currentCode) - $channelLabel\n\n" +
-            "Downloading update: Fishbowl v${manager.latestVersionName}\n$percent%\nProgress: $downloadedMb MB / $totalMb MB"
+        tv.text = "Downloading v${manager.latestVersionName} · $percent%\n$downloadedMb MB / $totalMb MB"
     }
 
     private fun updateChannelSelectionUI() {
         val stable = btnChannelStable ?: return
         val beta = btnChannelBeta ?: return
         val isBeta = UpdateManager.CHANNEL_BETA == UpdateManager.getInstance(activity).updateChannel
-        if (!isBeta) {
-            stable.background = UiStyle.roundedDrawable(UiStyle.COLOR_ACCENT, UiStyle.dp(activity, 6))
-            stable.setTextColor(Color.WHITE)
-            beta.background = null
-            beta.setTextColor(UiStyle.COLOR_MUTED_TEXT)
-        } else {
-            beta.background = UiStyle.roundedDrawable(0xFFF59E0B.toInt(), UiStyle.dp(activity, 6))
-            beta.setTextColor(Color.WHITE)
-            stable.background = null
-            stable.setTextColor(UiStyle.COLOR_MUTED_TEXT)
-        }
-        updateChannelBadge?.apply {
-            text = if (isBeta) "Beta preview and bleeding-edge builds" else "Official stable releases (Recommended)"
+        UiStyle.styleToggleButton(activity, stable, !isBeta)
+        UiStyle.styleToggleButton(activity, beta, isBeta)
+        updateChannelSubtitle?.text = if (isBeta) "Preview builds" else "Stable releases"
+    }
+
+    private fun buildGroupLabel(text: String, topMarginDp: Int): TextView {
+        return TextView(activity).apply {
+            this.text = text
+            textSize = 10f
+            letterSpacing = 0.12f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
             setTextColor(UiStyle.COLOR_MUTED_TEXT)
-            background = null
-            setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+            setPadding(UiStyle.dp(activity, 2), UiStyle.dp(activity, topMarginDp), 0, UiStyle.dp(activity, 8))
         }
     }
 
     private fun buildGeneralSection(): View {
-        val section = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        section.addView(UiStyle.createSettingsSectionHeader(activity, "GENERAL & STARTUP"))
-        val card = UiStyle.createSettingsSectionCard(activity)
-
-        val autoStartRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 4))
-            addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(TextView(activity).apply {
-                    text = "Start on App Launch"
-                    textSize = 13.5f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-                })
-                addView(TextView(activity).apply {
-                    text = "Automatically start Jellyfin server when opening Fishbowl"
-                    textSize = 11f
-                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
-                })
-            }, LinearLayout.LayoutParams(0, -2, 1.0f))
-
-            val prefs = activity.getSharedPreferences("fishbowl", Context.MODE_PRIVATE)
-            val appLaunchDefault = prefs.getBoolean("auto_start_app", prefs.getBoolean("auto_start", false))
-            addView(Switch(activity).apply {
-                isChecked = appLaunchDefault
-                setOnCheckedChangeListener { _, checked ->
-                    prefs.edit().putBoolean("auto_start_app", checked).putBoolean("auto_start", checked).apply()
-                    if (checked) onAutoStartEnabled.run()
-                }
-            })
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.COLOR_CARD,
+                UiStyle.borderColor(),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 12)
+            )
+            setPadding(UiStyle.dp(activity, 16), UiStyle.dp(activity, 10), UiStyle.dp(activity, 16), UiStyle.dp(activity, 10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
         }
-        card.addView(autoStartRow)
-        card.addView(UiStyle.createDivider(activity))
+
+        val prefs = activity.getSharedPreferences("fishbowl", Context.MODE_PRIVATE)
+        val appLaunchDefault = prefs.getBoolean("auto_start_app", prefs.getBoolean("auto_start", false))
+        card.addView(buildSwitchRow("Start on App Launch", "Start Jellyfin when Fishbowl opens", appLaunchDefault) { checked ->
+            prefs.edit().putBoolean("auto_start_app", checked).putBoolean("auto_start", checked).apply()
+            if (checked) onAutoStartEnabled.run()
+        })
+        card.addView(UiStyle.createHairlineDivider(activity))
 
         val qsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 4))
+            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 8))
             addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(activity).apply {
                     text = "Quick Settings Tile"
-                    textSize = 13.5f
+                    textSize = 13f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
                 })
                 addView(TextView(activity).apply {
-                    text = "Toggle Jellyfin server and check live status from notification shade"
+                    text = "Toggle server from notification shade"
                     textSize = 11f
                     setTextColor(UiStyle.COLOR_MUTED_TEXT)
                     setPadding(0, UiStyle.dp(activity, 2), 0, 0)
                 })
-            }, LinearLayout.LayoutParams(0, -2, 1.0f))
+            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 10) })
 
-            val btnAddTile = UiStyle.createActionButton(activity, "ADD TILE", Color.argb(25, 56, 189, 248), UiStyle.COLOR_ACCENT).apply {
-                textSize = 10f
-                setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+            val btnAddTile = createSecondaryButton("ADD", UiStyle.COLOR_PRIMARY_TEXT).apply {
                 setOnClickListener {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         FishbowlQuickSettingsTileService.requestAddTile(
                             activity,
-                            { Toast.makeText(activity, "Fishbowl Quick Settings tile added!", Toast.LENGTH_SHORT).show() },
-                            { Toast.makeText(activity, "Quick Settings tile request cancelled or already present.", Toast.LENGTH_SHORT).show() }
+                            { Toast.makeText(activity, "Quick Settings tile added", Toast.LENGTH_SHORT).show() },
+                            { Toast.makeText(activity, "Tile cancelled or already added.", Toast.LENGTH_SHORT).show() }
                         )
                     } else {
                         Toast.makeText(
                             activity,
-                            "To add the Fishbowl tile: swipe down twice from the top of your screen, tap Edit, and drag Fishbowl into active tiles.",
+                            "Swipe down twice, tap Edit, and drag Fishbowl into active tiles.",
                             Toast.LENGTH_LONG
                         ).show()
                     }
                 }
             }
-            addView(btnAddTile, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 32)))
+            addView(btnAddTile, LinearLayout.LayoutParams(UiStyle.dp(activity, 60), UiStyle.dp(activity, 32)))
         }
         card.addView(qsRow)
-        section.addView(card)
-        return section
+        return card
     }
 
     private fun buildPermissionsSection(): View {
-        val card = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        card.addView(TextView(activity).apply {
-            text = "Verify critical Android permissions for uninterrupted streaming and multitasking survival."
-            textSize = 12f
-            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            setPadding(0, 0, 0, UiStyle.dp(activity, 10))
-        })
+        val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
-        btnGrantAllPermissions = UiStyle.createActionButton(activity, "GRANT ALL PERMISSIONS", UiStyle.COLOR_ACCENT, Color.WHITE).apply {
-            textSize = 10.5f
+        btnGrantAllPermissions = UiStyle.createActionButton(activity, "GRANT STORAGE ACCESS", Color.WHITE, Color.BLACK).apply {
             setOnClickListener { AppPermissionManager.grantNextUngrantedPermission(activity) }
         }
-        card.addView(btnGrantAllPermissions, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)).apply {
-            bottomMargin = UiStyle.dp(activity, 12)
+        content.addView(btnGrantAllPermissions, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 38)).apply {
+            bottomMargin = UiStyle.dp(activity, 8)
         })
 
-        val rowStorage = buildPermissionItem(
-            "All Files & Media Storage",
-            "Grants Jellyfin read access to movies, music, and shows on internal and external drives."
-        ) {
+        permStorageStatus = TextView(activity)
+        content.addView(buildPermRow("All Files Access", "Media library read/write", permStorageStatus!!) {
             if (AppPermissionManager.isStorageGranted(activity)) {
-                Toast.makeText(activity, "Storage access is already granted.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "Storage access already granted.", Toast.LENGTH_SHORT).show()
             } else {
                 AppPermissionManager.requestStorage(activity)
             }
-        }
-        permStorageBadge = rowStorage.findViewWithTag("badge")
-        permStorageAction = rowStorage.findViewWithTag("action_text")
-        card.addView(rowStorage)
-
-        val btnSaf = UiStyle.createOutlineButton(activity, "CONFIGURE MEDIA DRIVES & STORAGE", UiStyle.COLOR_ACCENT, UiStyle.COLOR_ACCENT).apply {
-            textSize = 9.5f
-            setOnClickListener { StorageScreen.openStorageHub(activity) }
-        }
-        card.addView(btnSaf, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 32)).apply {
-            topMargin = UiStyle.dp(activity, 6)
-            bottomMargin = UiStyle.dp(activity, 4)
         })
-        card.addView(UiStyle.createDivider(activity, 8))
+        content.addView(UiStyle.createHairlineDivider(activity))
 
-        val rowBattery = buildPermissionItem(
-            "Battery Optimization Exemption",
-            "Prevents Android OS from pausing or terminating background playback services."
-        ) {
+        permBatteryStatus = TextView(activity)
+        content.addView(buildPermRow("Battery Exemption", "Keep server alive with screen off", permBatteryStatus!!) {
             if (AppPermissionManager.isBatteryOptimizationExempted(activity)) {
-                Toast.makeText(activity, "Battery optimization exemption is already active.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "Battery exemption already active.", Toast.LENGTH_SHORT).show()
             } else {
                 AppPermissionManager.requestBatteryOptimizationExemption(activity)
             }
-        }
-        permBatteryBadge = rowBattery.findViewWithTag("badge")
-        permBatteryAction = rowBattery.findViewWithTag("action_text")
-        card.addView(rowBattery)
-        card.addView(UiStyle.createDivider(activity, 8))
+        })
+        content.addView(UiStyle.createHairlineDivider(activity))
 
-        val rowNotif = buildPermissionItem(
-            "Foreground Service Notifications",
-            "Maintains persistent media server notification to protect background execution."
-        ) {
+        permNotifStatus = TextView(activity)
+        content.addView(buildPermRow("Notifications", "Foreground service status", permNotifStatus!!) {
             if (AppPermissionManager.isNotificationGranted(activity)) {
-                Toast.makeText(activity, "Notification permission is already granted.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "Notifications already enabled.", Toast.LENGTH_SHORT).show()
             } else {
                 AppPermissionManager.requestNotification(activity)
             }
-        }
-        permNotifBadge = rowNotif.findViewWithTag("badge")
-        permNotifAction = rowNotif.findViewWithTag("action_text")
-        card.addView(rowNotif)
-        card.addView(UiStyle.createDivider(activity, 8))
+        })
+        content.addView(UiStyle.createHairlineDivider(activity))
 
-        val rowOem = buildPermissionItem(
-            "Background Survival & Auto-Start",
-            "Configure system battery management, autostart, and background execution for 24/7 media streaming."
-        ) {
+        val oemStatus = TextView(activity).apply {
+            text = "Open"
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+        }
+        content.addView(buildPermRow("OEM Autostart", "Device power manager settings", oemStatus) {
             AppPermissionManager.openOemBackgroundSettings(activity)
-        }
-        rowOem.findViewWithTag<TextView>("badge")?.apply {
-            text = "CONFIGURE"
-            setTextColor(0xFFFFB74D.toInt())
-            background = UiStyle.roundedDrawable(0xFF3A2E1A.toInt(), UiStyle.dp(activity, 8))
-        }
-        rowOem.findViewWithTag<TextView>("action_text")?.apply {
-            text = "Tap to open system power & autostart manager"
-            setTextColor(0xFFFFB74D.toInt())
-        }
-        card.addView(rowOem)
+        })
+
+        content.addView(UiStyle.createHairlineDivider(activity))
+        content.addView(UiStyle.createNavRow(
+            activity,
+            "Media Storage & Drives",
+            "Select folders, run scans, and check displays",
+            View.OnClickListener { StorageScreen.openStorageHub(activity) }
+        ).apply {
+            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 2))
+        })
 
         refreshPermissions(AppPermissionManager.getStatus(activity))
 
         return UiStyle.buildCollapsibleCard(
             activity,
-            "Permissions & Background Survival",
-            "Storage access • Battery optimization • Autostart",
-            card,
+            "Permissions & Survival",
+            "",
+            content,
             false,
             Runnable { refreshPermissions(AppPermissionManager.getStatus(activity)) }
         )
     }
 
-    private fun buildPermissionItem(name: String, desc: String, onClick: View.OnClickListener): LinearLayout {
+    private fun buildPermRow(title: String, desc: String, statusTv: TextView, onClick: View.OnClickListener): LinearLayout {
         return LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 6))
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
+            setPadding(0, UiStyle.dp(activity, 9), 0, UiStyle.dp(activity, 9))
             isClickable = true
             isFocusable = true
+            background = UiStyle.rowRippleDrawable(activity)
             setOnClickListener(onClick)
 
             val col = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(activity).apply {
-                    text = name
+                    text = title
                     textSize = 13f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
@@ -523,87 +442,61 @@ class SettingsScreen(
                 addView(TextView(activity).apply {
                     text = desc
                     textSize = 11f
-                    setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-                    setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 2))
-                })
-                addView(TextView(activity).apply {
-                    textSize = 11f
-                    tag = "action_text"
+                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                    setPadding(0, UiStyle.dp(activity, 1), 0, 0)
                 })
             }
-            addView(col, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 12) })
+            addView(col, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 10) })
 
-            addView(TextView(activity).apply {
-                textSize = 11f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                tag = "badge"
-                setPadding(UiStyle.dp(activity, 10), UiStyle.dp(activity, 4), UiStyle.dp(activity, 10), UiStyle.dp(activity, 4))
-            }, LinearLayout.LayoutParams(-2, -2))
+            statusTv.textSize = 11.5f
+            statusTv.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            addView(statusTv, LinearLayout.LayoutParams(-2, -2))
         }
     }
 
-    private fun updateBadgeRow(
-        badge: TextView?,
-        action: TextView?,
-        granted: Boolean,
-        okLabel: String,
-        okText: String,
-        missingText: String,
-        okColor: Int,
-        missingColor: Int
-    ) {
-        badge ?: return
-        val color = if (granted) okColor else missingColor
-        badge.text = if (granted) okLabel else "REQUIRED"
-        badge.setTextColor(color)
-        badge.background = UiStyle.borderedRoundedDrawable(
-            UiStyle.colorWithAlpha(color, 45),
-            UiStyle.colorWithAlpha(color, 120),
-            UiStyle.dp(activity, 1),
-            UiStyle.dp(activity, 8)
-        )
-        action?.apply {
-            text = if (granted) okText else missingText
-            setTextColor(color)
-        }
+    private fun updatePermText(statusTv: TextView?, granted: Boolean, okLabel: String, okColor: Int, missingColor: Int) {
+        statusTv ?: return
+        statusTv.text = if (granted) okLabel else "Required"
+        statusTv.setTextColor(if (granted) okColor else missingColor)
     }
 
     private fun buildSecuritySection(): View {
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val card = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
         val hdr = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 6))
+            setPadding(0, 0, 0, UiStyle.dp(activity, 6))
             addView(TextView(activity).apply {
-                text = "JELLYFIN ACCOUNTS"
-                textSize = 11f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(Color.WHITE)
+                text = "ACCOUNTS"
+                textSize = 10f
+                letterSpacing = 0.1f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
             }, LinearLayout.LayoutParams(0, -2, 1.0f))
 
             addView(TextView(activity).apply {
                 text = "REFRESH"
                 textSize = 10f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(UiStyle.COLOR_ACCENT)
-                setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 2), UiStyle.dp(activity, 6), UiStyle.dp(activity, 2))
+                letterSpacing = 0.08f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                setPadding(UiStyle.dp(activity, 8), UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 4))
                 setOnClickListener { refreshSecurityUsersUI() }
             })
         }
-        card.addView(hdr)
+        content.addView(hdr)
 
         securityUsersContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        card.addView(securityUsersContainer)
+        content.addView(securityUsersContainer)
         refreshSecurityUsersUI()
-
-        content.addView(card)
 
         return UiStyle.buildCollapsibleCard(
             activity,
-            "Security & Identity",
-            "Jellyfin user credentials & password management",
+            "Accounts & Passwords",
+            "",
             content,
             false,
             Runnable { refreshSecurityUsersUI() }
@@ -611,7 +504,6 @@ class SettingsScreen(
     }
 
     private fun refreshSecurityUsersUI() {
-        val container = securityUsersContainer ?: return
         bgExecutor.execute {
             val users = FishbowlSecurityManager.getRegisteredUsers(activity)
             activity.runOnUiThread {
@@ -619,19 +511,18 @@ class SettingsScreen(
                 target.removeAllViews()
                 if (users.isEmpty()) {
                     target.addView(TextView(activity).apply {
-                        text = "No Jellyfin users configured in jellyfin.db yet. Complete onboarding in Jellyfin Web client."
-                        textSize = 11f
+                        text = "No Jellyfin users yet. Complete setup in the Jellyfin web client."
+                        textSize = 11.5f
                         setTextColor(UiStyle.COLOR_MUTED_TEXT)
                         setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 4))
                     })
                     return@runOnUiThread
                 }
-                for (u in users) {
+                users.forEachIndexed { idx, u ->
+                    if (idx > 0) target.addView(UiStyle.createHairlineDivider(activity))
                     val uRow = LinearLayout(activity).apply {
                         orientation = LinearLayout.VERTICAL
-                        setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
-                        background = UiStyle.borderedRoundedDrawable(0xFF0E1015.toInt(), 0xFF27272A.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
-                        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiStyle.dp(activity, 8) }
+                        setPadding(0, UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10))
                     }
 
                     val topRow = LinearLayout(activity).apply {
@@ -641,47 +532,31 @@ class SettingsScreen(
                             text = u.username
                             textSize = 13f
                             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                            setTextColor(Color.WHITE)
+                            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
                         }, LinearLayout.LayoutParams(0, -2, 1.0f))
 
-                        if (u.isAdmin) {
-                            addView(TextView(activity).apply {
-                                text = "ADMIN"
-                                textSize = 8.5f
-                                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                                setTextColor(0xFFA78BFA.toInt())
-                                setPadding(UiStyle.dp(activity, 5), UiStyle.dp(activity, 2), UiStyle.dp(activity, 5), UiStyle.dp(activity, 2))
-                                background = UiStyle.borderedRoundedDrawable(0xFF18181B.toInt(), 0xFF7C3AED.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 4))
-                            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = UiStyle.dp(activity, 6) })
+                        val meta = buildString {
+                            if (u.isAdmin) append("Admin · ")
+                            append(if (u.hasPassword) "Password set" else "No password")
                         }
-
-                        val hasPass = u.hasPassword
                         addView(TextView(activity).apply {
-                            text = if (hasPass) "PASSWORD SET" else "NO PASSWORD"
-                            textSize = 8.5f
-                            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                            setTextColor(if (hasPass) UiStyle.COLOR_SUCCESS else 0xFFF59E0B.toInt())
-                            setPadding(UiStyle.dp(activity, 5), UiStyle.dp(activity, 2), UiStyle.dp(activity, 5), UiStyle.dp(activity, 2))
-                            background = UiStyle.borderedRoundedDrawable(
-                                0xFF18181B.toInt(),
-                                if (hasPass) 0xFF059669.toInt() else 0xFFD97706.toInt(),
-                                UiStyle.dp(activity, 1),
-                                UiStyle.dp(activity, 4)
-                            )
+                            text = meta
+                            textSize = 11f
+                            setTextColor(if (u.hasPassword) UiStyle.COLOR_PRIMARY_TEXT else UiStyle.COLOR_WARNING)
                         })
                     }
                     uRow.addView(topRow)
 
                     val btnRow = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
-                        layoutParams = LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 30)).apply { topMargin = UiStyle.dp(activity, 8) }
-                        addView(UiStyle.createActionButton(activity, "SET PASSWORD", 0xFF1C1E24.toInt(), Color.WHITE).apply {
-                            textSize = 9f
+                        layoutParams = LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 34)).apply { topMargin = UiStyle.dp(activity, 8) }
+                        addView(createSecondaryButton("SET PASSWORD", UiStyle.COLOR_PRIMARY_TEXT).apply {
                             setOnClickListener { showSetPasswordDialog(u.username) }
                         }, LinearLayout.LayoutParams(0, -1, 1.0f))
                         addView(View(activity), LinearLayout.LayoutParams(UiStyle.dp(activity, 8), 1))
-                        addView(UiStyle.createActionButton(activity, "RESET TO BLANK", 0xFF18181B.toInt(), 0xFFEF4444.toInt()).apply {
-                            textSize = 9f
+                        addView(createSecondaryButton("RESET BLANK", UiStyle.COLOR_DANGER).apply {
+                            UiStyle.styleDestructiveButton(activity, this, "RESET BLANK")
+                            textSize = 10f
                             setOnClickListener { showResetPasswordConfirmation(u.username) }
                         }, LinearLayout.LayoutParams(0, -1, 1.0f))
                     }
@@ -695,42 +570,47 @@ class SettingsScreen(
     private fun showSetPasswordDialog(username: String) {
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         content.addView(TextView(activity).apply {
-            text = "Enter the new password for '$username'. It will be securely hashed with PBKDF2-SHA512 directly into jellyfin.db."
+            text = "Saved directly into jellyfin.db using PBKDF2-SHA512. Stop Jellyfin first."
             textSize = 11.5f
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            setPadding(0, 0, 0, UiStyle.dp(activity, 12))
+            setPadding(0, 0, 0, UiStyle.dp(activity, 10))
         })
         val input = EditText(activity).apply {
             isSingleLine = true
-            hint = "Enter new password"
+            hint = "New password"
             setHintTextColor(UiStyle.COLOR_MUTED_TEXT)
-            setTextColor(Color.WHITE)
-            background = UiStyle.borderedRoundedDrawable(0xFF18181B.toInt(), 0xFF3F3F46.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
-            setPadding(UiStyle.dp(activity, 14), UiStyle.dp(activity, 10), UiStyle.dp(activity, 14), UiStyle.dp(activity, 10))
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.COLOR_SURFACE_ELEVATED,
+                UiStyle.borderColor(),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 8)
+            )
+            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
             textSize = 13f
             typeface = Typeface.MONOSPACE
         }
         content.addView(input)
 
-        UiStyle.showOledDialog(activity, "Set Password", "User: $username", content, "SAVE PASSWORD", UiStyle.COLOR_ACCENT, Runnable {
+        UiStyle.showOledDialog(activity, "Set Password", "User: $username", content, "SAVE", 0xFF27272A.toInt(), Runnable {
             val newPass = input.text?.toString()?.trim().orEmpty()
             if (newPass.isEmpty()) {
-                Toast.makeText(activity, "Password cannot be empty. Use 'RESET TO BLANK' if you want no password.", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, "Password cannot be empty. Use Reset Blank instead.", Toast.LENGTH_LONG).show()
                 return@Runnable
             }
             if (controller?.isProcessActive == true) {
-                Toast.makeText(activity, "Stop Jellyfin server before modifying passwords directly in jellyfin.db.", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, "Stop Jellyfin before editing passwords.", Toast.LENGTH_LONG).show()
                 return@Runnable
             }
             bgExecutor.execute {
                 val ok = FishbowlSecurityManager.setPassword(activity, username, newPass)
                 activity.runOnUiThread {
                     if (ok) {
-                        Toast.makeText(activity, "Password for '$username' saved successfully.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(activity, "Password updated for $username.", Toast.LENGTH_LONG).show()
                         refreshSecurityUsersUI()
                         onAccountsUpdated.run()
                     } else {
-                        Toast.makeText(activity, "Failed to save password. Stop the server or verify database state.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(activity, "Failed to update password.", Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -739,25 +619,24 @@ class SettingsScreen(
 
     private fun showResetPasswordConfirmation(username: String) {
         val tv = TextView(activity).apply {
-            text = "Are you sure you want to clear the password for '$username'?\n\nThis writes directly into jellyfin.db. You will immediately be able to log in by leaving the password field blank."
-            textSize = 11.5f
+            text = "Clear the password for '$username' in jellyfin.db? You will be able to sign in with a blank password."
+            textSize = 12f
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
         }
-        UiStyle.showOledDialog(activity, "Reset Password to Blank?", "User: $username", tv, "RESET TO BLANK", UiStyle.COLOR_DANGER, Runnable {
+        UiStyle.showOledDialog(activity, "Reset Password?", "User: $username", tv, "RESET", UiStyle.COLOR_DANGER, Runnable {
             if (controller?.isProcessActive == true) {
-                Toast.makeText(activity, "Stop Jellyfin server before resetting passwords in jellyfin.db.", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, "Stop Jellyfin before resetting passwords.", Toast.LENGTH_LONG).show()
                 return@Runnable
             }
             bgExecutor.execute {
                 val ok = FishbowlSecurityManager.resetPasswordToBlank(activity, username)
                 activity.runOnUiThread {
                     if (ok) {
-                        Toast.makeText(activity, "Password for '$username' reset to blank.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(activity, "Password cleared for $username.", Toast.LENGTH_LONG).show()
                         refreshSecurityUsersUI()
                         onAccountsUpdated.run()
                     } else {
-                        Toast.makeText(activity, "Could not reset password. Stop the server or verify database state.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(activity, "Failed to reset password.", Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -767,20 +646,20 @@ class SettingsScreen(
     private fun buildStreamingSection(): View {
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val specs = listOf(
-            "Transcoding Engine" to "Inbuilt Auto (Direct Play / HW Fallback)",
-            "Supported Video Codecs" to "H.264, HEVC, AV1, VP9",
-            "Supported Audio Codecs" to "AAC, Opus, FLAC, MP3, AC3",
-            "Subtitle Renderer" to "Embedded Subtitles (libass)",
-            "Hardware Acceleration" to "MediaCodec / ARM64 NEON"
+            "Transcoding" to "Auto (Direct Play / Fallback)",
+            "Video Codecs" to "H.264, HEVC, AV1, VP9",
+            "Audio Codecs" to "AAC, Opus, FLAC, MP3, AC3",
+            "Subtitles" to "Embedded (libass)",
+            "FFmpeg Binary" to "7.1.4-Jellyfin ARM64"
         )
         specs.forEachIndexed { idx, (k, v) ->
             content.addView(UiStyle.createSpecRow(activity, k, v))
-            if (idx < specs.lastIndex) content.addView(UiStyle.createDivider(activity))
+            if (idx < specs.lastIndex) content.addView(UiStyle.createHairlineDivider(activity))
         }
         return UiStyle.buildCollapsibleCard(
             activity,
             "Playback & Codecs",
-            "Inbuilt automatic engine • H.264, HEVC, AV1, VP9",
+            "",
             content,
             false
         )
@@ -793,167 +672,157 @@ class SettingsScreen(
         val channelRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 6))
+            setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 10))
             addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(activity).apply {
-                    text = "Update Channel"
-                    textSize = 13.5f
+                    text = "Channel"
+                    textSize = 13f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
                 })
-                updateChannelBadge = TextView(activity).apply {
+                updateChannelSubtitle = TextView(activity).apply {
                     textSize = 11f
                     setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
                 }
-                addView(updateChannelBadge)
+                addView(updateChannelSubtitle)
             }, LinearLayout.LayoutParams(0, -2, 1.0f))
 
-            val pillContainer = LinearLayout(activity).apply {
+            val seg = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = UiStyle.borderedRoundedDrawable(0xFF18181B.toInt(), 0xFF27272A.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
+                background = UiStyle.borderedRoundedDrawable(
+                    UiStyle.COLOR_SURFACE_ELEVATED,
+                    UiStyle.borderColor(),
+                    UiStyle.dp(activity, 1),
+                    UiStyle.dp(activity, 8)
+                )
                 setPadding(UiStyle.dp(activity, 2), UiStyle.dp(activity, 2), UiStyle.dp(activity, 2), UiStyle.dp(activity, 2))
             }
 
-            btnChannelStable = Button(activity).apply {
-                text = "STABLE"
-                textSize = 10f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setPadding(UiStyle.dp(activity, 12), 0, UiStyle.dp(activity, 12), 0)
-                gravity = Gravity.CENTER
-                minHeight = 0
-                minimumHeight = 0
-                minWidth = 0
-                minimumWidth = 0
-                stateListAnimator = null
-                setOnClickListener {
-                    if (UpdateManager.CHANNEL_STABLE != manager.updateChannel) {
-                        manager.setUpdateChannel(UpdateManager.CHANNEL_STABLE)
-                        updateChannelSelectionUI()
-                        manager.checkForUpdates(activity, true)
-                    }
+            btnChannelStable = createSegmentButton("STABLE") {
+                if (UpdateManager.CHANNEL_STABLE != manager.updateChannel) {
+                    manager.setUpdateChannel(UpdateManager.CHANNEL_STABLE)
+                    updateChannelSelectionUI()
+                    manager.checkForUpdates(activity, true)
                 }
             }
-            pillContainer.addView(btnChannelStable, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)))
+            seg.addView(btnChannelStable, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)))
 
-            btnChannelBeta = Button(activity).apply {
-                text = "BETA"
-                textSize = 10f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setPadding(UiStyle.dp(activity, 12), 0, UiStyle.dp(activity, 12), 0)
-                gravity = Gravity.CENTER
-                minHeight = 0
-                minimumHeight = 0
-                minWidth = 0
-                minimumWidth = 0
-                stateListAnimator = null
-                setOnClickListener {
-                    if (UpdateManager.CHANNEL_BETA != manager.updateChannel) {
-                        manager.setUpdateChannel(UpdateManager.CHANNEL_BETA)
-                        updateChannelSelectionUI()
-                        manager.checkForUpdates(activity, true)
-                    }
+            btnChannelBeta = createSegmentButton("BETA") {
+                if (UpdateManager.CHANNEL_BETA != manager.updateChannel) {
+                    manager.setUpdateChannel(UpdateManager.CHANNEL_BETA)
+                    updateChannelSelectionUI()
+                    manager.checkForUpdates(activity, true)
                 }
             }
-            pillContainer.addView(btnChannelBeta, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)))
-            addView(pillContainer)
+            seg.addView(btnChannelBeta, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)))
+            addView(seg)
         }
         content.addView(channelRow)
         updateChannelSelectionUI()
-        content.addView(UiStyle.createDivider(activity))
+        content.addView(UiStyle.createHairlineDivider(activity))
 
-        val updateRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 4))
-            addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(TextView(activity).apply {
-                    text = "Check for Updates"
-                    textSize = 13.5f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-                })
-                updateStatusText = TextView(activity).apply {
-                    textSize = 11f
-                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
-                }
-                addView(updateStatusText)
-            }, LinearLayout.LayoutParams(0, -2, 1.0f))
-
-            updateActionBtn = UiStyle.createActionButton(activity, "CHECK FOR UPDATES", UiStyle.COLOR_ACCENT, Color.WHITE).apply { textSize = 10f }
-            addView(updateActionBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 34)))
+        updateStatusText = TextView(activity).apply {
+            textSize = 11.5f
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.2f)
+            setPadding(0, UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10))
         }
-        content.addView(updateRow)
+        content.addView(updateStatusText)
 
-        updateForceDownloadBtn = UiStyle.createActionButton(activity, "Force Re-download / Test OTA", UiStyle.COLOR_SURFACE_ELEVATED, 0xFF81C784.toInt()).apply {
+        updateActionBtn = UiStyle.createActionButton(activity, "CHECK FOR UPDATES", Color.WHITE, Color.BLACK)
+        content.addView(updateActionBtn, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 38)))
+
+        updateForceDownloadBtn = createSecondaryButton("FORCE RE-DOWNLOAD", UiStyle.COLOR_PRIMARY_TEXT).apply {
             visibility = View.GONE
         }
-        content.addView(updateForceDownloadBtn, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)).apply { topMargin = UiStyle.dp(activity, 6) })
-        content.addView(UiStyle.createDivider(activity))
+        content.addView(updateForceDownloadBtn, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 34)).apply {
+            topMargin = UiStyle.dp(activity, 8)
+        })
 
-        for (svc in manager.universalServiceVersionMatrix) {
+        content.addView(UiStyle.createHairlineDivider(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 1)).apply {
+                topMargin = UiStyle.dp(activity, 10)
+                bottomMargin = UiStyle.dp(activity, 6)
+            }
+        })
+
+        val matrix = manager.universalServiceVersionMatrix
+        matrix.forEachIndexed { idx, svc ->
+            if (idx > 0) content.addView(UiStyle.createHairlineDivider(activity))
             content.addView(buildEngineVersionRow(svc, manager))
         }
 
-        val isBeta = UpdateManager.CHANNEL_BETA == manager.updateChannel
         return UiStyle.buildCollapsibleCard(
             activity,
-            "Software Updates",
-            "Channel: ${if (isBeta) "Beta" else "Stable"} • OTA updates",
+            "Updates",
+            "",
             content,
             false
         )
     }
 
+    private fun createSegmentButton(label: String, onClick: () -> Unit): Button {
+        return Button(activity).apply {
+            text = label
+            textSize = 9.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(UiStyle.dp(activity, 12), 0, UiStyle.dp(activity, 12), 0)
+            gravity = Gravity.CENTER
+            minHeight = 0
+            minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
+            stateListAnimator = null
+            background = null
+            setOnClickListener { onClick() }
+        }
+    }
+
+
     private fun buildEngineVersionRow(svc: UpdateManager.ServiceVersionInfo, manager: UpdateManager): View {
         return LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 6))
+            setPadding(0, UiStyle.dp(activity, 7), 0, UiStyle.dp(activity, 7))
 
             addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(activity).apply {
                     text = svc.displayName
-                    textSize = 13f
+                    textSize = 12.5f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
                 })
                 addView(TextView(activity).apply {
-                    text = "v${svc.installedVersion} • ${svc.notes}"
-                    textSize = 11f
+                    text = "v${svc.installedVersion} · ${svc.notes}"
+                    textSize = 10.5f
                     setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
                 })
-            }, LinearLayout.LayoutParams(0, -2, 1.0f))
+            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
 
             addView(TextView(activity).apply {
-                text = "[v12.4 COMPATIBLE]"
-                setTextColor(UiStyle.COLOR_ACCENT)
-                background = UiStyle.borderedRoundedDrawable(0xFF0C2333.toInt(), 0xFF0369A1.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 6))
-                textSize = 10f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setPadding(UiStyle.dp(activity, 8), UiStyle.dp(activity, 3), UiStyle.dp(activity, 8), UiStyle.dp(activity, 3))
+                text = "v12.4 OK"
+                textSize = 10.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
             }, LinearLayout.LayoutParams(-2, -2))
 
             if ("jellyfin".equals(svc.serviceId, ignoreCase = true)) {
                 isClickable = true
                 isFocusable = true
+                background = UiStyle.rowRippleDrawable(activity)
                 setOnClickListener {
                     val report = manager.checkJellyfin124Compatibility(activity)
                     val tv = TextView(activity).apply {
                         text = report.summary
-                        textSize = 11.5f
+                        textSize = 11f
                         typeface = Typeface.MONOSPACE
-                        setTextColor(0xFFE4E4E7.toInt())
-                        setLineSpacing(UiStyle.dp(activity, 3).toFloat(), 1.2f)
-                        setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 8))
+                        setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                        setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
                     }
-                    UiStyle.showOledDialog(activity, "JELLYFIN v12.4 COMPATIBILITY", "System Requirements & Architecture Verification", tv, "CLOSE", UiStyle.COLOR_ACCENT, null, null, null)
+                    UiStyle.showOledDialog(activity, "Jellyfin v12.4 Compatibility", "Runtime Verification", tv, "CLOSE", 0xFF27272A.toInt(), null, null, null)
                 }
             }
         }
@@ -961,72 +830,54 @@ class SettingsScreen(
 
     private fun buildMovieImporterSection(): View {
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(TextView(activity).apply {
-            text = "Organize browser-downloaded video files into standard Jellyfin movie folder structures (e.g. Movie Title (Year)/Movie Title (Year).ext) with automatic metadata matching."
-            textSize = 12f
-            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            setLineSpacing(UiStyle.dp(activity, 3).toFloat(), 1.15f)
-            setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 10))
-        })
 
-        val btnOpenImporter = UiStyle.createActionButton(activity, "OPEN MOVIE IMPORTER", Color.WHITE, Color.BLACK).apply {
+        val btnOpenImporter = UiStyle.createActionButton(activity, "OPEN IMPORTER", Color.WHITE, Color.BLACK).apply {
+            UiStyle.applySolidButtonStyle(activity, this, "OPEN IMPORTER", Color.WHITE, Color.BLACK, true)
             setOnClickListener { activity.startActivity(Intent(activity, MovieImportActivity::class.java)) }
         }
-        content.addView(btnOpenImporter, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 42)).apply { bottomMargin = UiStyle.dp(activity, 12) })
+        content.addView(btnOpenImporter, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 40)).apply { bottomMargin = UiStyle.dp(activity, 10) })
 
         val dm = DownloadDetectionManager.getInstance(activity)
-        content.addView(buildSwitchRow("Detect New Downloads", "Alerts when browser downloads complete. Never auto-moves files.", dm.isDetectionEnabled) { checked ->
+        content.addView(buildSwitchRow("Detect New Downloads", "Alert when downloads finish", dm.isDetectionEnabled) { checked ->
             dm.setDetectionEnabled(checked)
-            Toast.makeText(activity, if (checked) "Download detection enabled" else "Download detection disabled", Toast.LENGTH_SHORT).show()
         })
-        content.addView(UiStyle.createDivider(activity))
+        content.addView(UiStyle.createHairlineDivider(activity))
 
-        content.addView(buildSwitchRow("Keep Screen Awake While Importing", "Prevents screen timeout and OS sleep while moving or copying media.", dm.isKeepScreenOnEnabled) { checked ->
+        content.addView(buildSwitchRow("Keep Screen Awake", "Prevent sleep while importing", dm.isKeepScreenOnEnabled) { checked ->
             dm.setKeepScreenOnEnabled(checked)
-            Toast.makeText(activity, if (checked) "Screen will stay awake during imports" else "Screen wake lock disabled", Toast.LENGTH_SHORT).show()
         })
-        content.addView(UiStyle.createDivider(activity))
+        content.addView(UiStyle.createHairlineDivider(activity))
 
         val tmdbRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 4))
+            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 4))
             addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(activity).apply {
-                    text = "Metadata Provider (TMDB)"
-                    textSize = 13.5f
+                    text = "TMDB API Key"
+                    textSize = 13f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
                 })
                 addView(TextView(activity).apply {
-                    text = "Optional TMDB API key for automatic posters and overviews."
+                    text = "Optional metadata lookup"
                     textSize = 11f
                     setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
                 })
             }, LinearLayout.LayoutParams(0, -2, 1.0f))
 
-            val btnKey = UiStyle.createActionButton(activity, "KEY", UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.COLOR_PRIMARY_TEXT).apply {
-                textSize = 10f
+            val btnKey = createSecondaryButton("EDIT", UiStyle.COLOR_PRIMARY_TEXT).apply {
                 setOnClickListener { showTmdbKeyDialog() }
             }
-            addView(btnKey, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 34)))
+            addView(btnKey, LinearLayout.LayoutParams(UiStyle.dp(activity, 60), UiStyle.dp(activity, 32)))
         }
         content.addView(tmdbRow)
-        content.addView(UiStyle.createDivider(activity))
-
-        content.addView(TextView(activity).apply {
-            text = "Default Naming: Movie Title (Year)/Movie Title (Year).ext\nConflict Policy: Keep Both (safe versioning) • Retain Original: Enabled"
-            textSize = 11f
-            setTextColor(UiStyle.COLOR_MUTED_TEXT)
-            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 4))
-        })
 
         return UiStyle.buildCollapsibleCard(
             activity,
-            "Movie Importer",
-            "Downloads organizer, metadata matcher & detection",
+            "Movie & TV Importer",
+            "",
             content,
             false
         )
@@ -1036,12 +887,12 @@ class SettingsScreen(
         return LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 4))
+            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 8))
             addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(activity).apply {
                     text = title
-                    textSize = 13.5f
+                    textSize = 13f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
                 })
@@ -1049,12 +900,13 @@ class SettingsScreen(
                     text = subtitle
                     textSize = 11f
                     setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+                    setPadding(0, UiStyle.dp(activity, 1), 0, 0)
                 })
-            }, LinearLayout.LayoutParams(0, -2, 1.0f))
+            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 10) })
 
             addView(Switch(activity).apply {
                 isChecked = checked
+                UiStyle.styleOledSwitch(this)
                 setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
             })
         }
@@ -1063,28 +915,53 @@ class SettingsScreen(
     private fun showTmdbKeyDialog() {
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         content.addView(TextView(activity).apply {
-            text = "Enter your personal TMDB API key to fetch movie posters and overviews during import.\n\nLeave blank to use filename heuristics."
+            text = "Optional TMDB v3 API key for posters and metadata during import."
             textSize = 11.5f
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            setPadding(0, 0, 0, UiStyle.dp(activity, 12))
+            setPadding(0, 0, 0, UiStyle.dp(activity, 10))
         })
         val input = EditText(activity).apply {
             setText(TmdbMetadataProvider.getApiKey(activity).orEmpty())
             isSingleLine = true
-            hint = "Enter TMDB v3 API Key (optional)"
+            hint = "TMDB v3 API Key"
             setHintTextColor(UiStyle.COLOR_MUTED_TEXT)
-            setTextColor(Color.WHITE)
-            background = UiStyle.borderedRoundedDrawable(0xFF18181B.toInt(), 0xFF3F3F46.toInt(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
-            setPadding(UiStyle.dp(activity, 14), UiStyle.dp(activity, 10), UiStyle.dp(activity, 14), UiStyle.dp(activity, 10))
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.COLOR_SURFACE_ELEVATED,
+                UiStyle.borderColor(),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 8)
+            )
+            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
             textSize = 13f
             typeface = Typeface.MONOSPACE
         }
         content.addView(input)
 
-        UiStyle.showOledDialog(activity, "TMDB API Configuration", "Movie Importer Metadata", content, "SAVE", UiStyle.COLOR_ACCENT, Runnable {
+        UiStyle.showOledDialog(activity, "TMDB API Key", "Movie & TV Importer", content, "SAVE", 0xFF27272A.toInt(), Runnable {
             val key = input.text.toString().trim()
             TmdbMetadataProvider.setApiKey(activity, key)
             Toast.makeText(activity, if (key.isEmpty()) "TMDB API key cleared" else "TMDB API key saved", Toast.LENGTH_SHORT).show()
         }, "CANCEL", null)
+    }
+
+    private fun styleCard(card: View, bottomMarginDp: Int): View {
+        card.background = UiStyle.borderedRoundedDrawable(
+            UiStyle.COLOR_CARD,
+            UiStyle.borderColor(),
+            UiStyle.dp(activity, 1),
+            UiStyle.dp(activity, 12)
+        )
+        val lp = (card.layoutParams as? LinearLayout.LayoutParams) ?: LinearLayout.LayoutParams(-1, -2)
+        lp.bottomMargin = UiStyle.dp(activity, bottomMarginDp)
+        card.layoutParams = lp
+        return card
+    }
+
+    private fun createSecondaryButton(label: String, textColor: Int): Button {
+        return Button(activity).apply {
+            UiStyle.styleSecondaryButton(activity, this, label)
+            setTextColor(textColor)
+        }
     }
 }

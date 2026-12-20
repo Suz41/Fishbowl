@@ -54,9 +54,9 @@ public class JellyfinController {
     private static final String TAG = "JellyfinController";
     private static final int MAX_LOG_CHARS      = 30_000;
     private static final int MAX_AUTO_RESTARTS  = 3;
-    private static final int HEALTH_INITIAL_DELAY_S = 2;
-    private static final int HEALTH_PERIOD_S        = 3;
-    private static final int STOP_TIMEOUT_S         = 15;
+    private static final int HEALTH_INITIAL_DELAY_MS = 500;
+    private static final int HEALTH_PERIOD_MS        = 600;
+    private static final int STOP_TIMEOUT_S          = 15;
     private static final int PORT_RELEASE_TIMEOUT_S = 10;
 
     private static JellyfinController instance;
@@ -713,6 +713,7 @@ public class JellyfinController {
                 setStateLocked(State.INITIALIZING);
                 appendLogLocked(startLog);
             }
+            JellyfinServerService.ensureForeground(appContext);
             boolean ok = task.run(appContext, (msg, pct) -> {
                 synchronized (JellyfinController.this) {
                     bootstrapProgressMessage = msg;
@@ -866,23 +867,20 @@ public class JellyfinController {
                 appendLogLocked("launchServer: Terminating previous deadlocked/stale Jellyfin process before launching new instance");
                 jellyfinProcess.destroyForcibly();
                 jellyfinProcess = null;
-            } else if (isHealthy()) {
+            } else if (isPortListening(8096)) {
                 appendLogLocked("launchServer: Port 8096 occupied by external or unmanaged process. Reclaiming port before launch...");
                 try {
-                    com.fishbowl.app.process.ProcessPortHelper.killProcessByPattern("jellyfin.dll");
+                    if (isHealthy()) {
+                        com.fishbowl.app.process.ProcessPortHelper.killProcessByPattern("jellyfin.dll");
+                    } else {
+                        com.fishbowl.app.process.ProcessPortHelper.reclaimJellyfinPort();
+                    }
                 } catch (Throwable ignored) {}
                 try {
-                    Thread.sleep(600);
+                    Thread.sleep(300);
                 } catch (InterruptedException ignored) {}
                 waitForPortRelease();
             }
-
-            // Reclaim port 8096 if still occupied by an orphaned Jellyfin process before launch
-            try {
-                if (com.fishbowl.app.process.ProcessPortHelper.isPortOccupied(8096)) {
-                    com.fishbowl.app.process.ProcessPortHelper.reclaimJellyfinPort();
-                }
-            } catch (Throwable ignored) {}
 
             // Pre-flight database integrity verification & auto-healing
             try {
@@ -912,6 +910,9 @@ public class JellyfinController {
             listeningStartTimeMs = 0;
             setStateLocked(State.STARTING);
             appendLogLocked("Launching Jellyfin server process");
+        }
+        if (ctx != null) {
+            JellyfinServerService.ensureForeground(ctx);
         }
         try {
             long freeStorageMb = getAvailableInternalStorageMb();
@@ -1026,6 +1027,8 @@ public class JellyfinController {
             env.put("DOTNET_DefaultStackSize", "200000"); // 0x200000 = 2MB (CoreCLR parses DWORD as hex)
             env.put("COMPlus_DefaultStackSize", "200000");
             env.put("DOTNET_EnableWriteXorExecute", "0");
+            env.put("DOTNET_TieredCompilation", "1");
+            env.put("DOTNET_TieredCompilation_QuickJit", "1");
             env.put("DOTNET_TieredPGO", "0");
 
             // §2: Merge stdout+stderr to prevent blocked pipe
@@ -1169,7 +1172,7 @@ public class JellyfinController {
         final Context ctx = appContext;
         healthCheckFuture = healthCheckExecutor.scheduleAtFixedRate(() -> {
             boolean ready = isReady();
-            boolean listening = isPortListening(8096);
+            boolean listening = ready || isPortListening(8096);
             int attempt = healthPollAttempt.incrementAndGet();
             boolean dispatchRecovery = false;
             synchronized (JellyfinController.this) {
@@ -1221,7 +1224,7 @@ public class JellyfinController {
                             setStateLocked(State.FAILED);
                             recordKillEvent(ctx, "HTTP Readiness Timeout (Hung Server)", -1, listeningElapsed / 1000);
                             dispatchRecovery = true;
-                        } else if (attempt % 4 == 0) {
+                        } else if (attempt % 10 == 0) {
                             appendLogLocked("Port 8096 listening — database migration & startup in progress ("
                                     + (listeningElapsed / 1000) + "s, log active: " + logProgressing + ")...");
                         }
@@ -1251,7 +1254,7 @@ public class JellyfinController {
             if (dispatchRecovery) {
                 dispatchCrashRecovery(generation, ctx);
             }
-        }, HEALTH_INITIAL_DELAY_S, HEALTH_PERIOD_S, TimeUnit.SECONDS);
+        }, HEALTH_INITIAL_DELAY_MS, HEALTH_PERIOD_MS, TimeUnit.MILLISECONDS);
     }
 
     // ── Stop (§1: kills process tree including child FFmpeg) ───────────────────
@@ -1458,7 +1461,7 @@ public class JellyfinController {
 
     public boolean isPortListening(int port) {
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 250);
             return true;
         } catch (Exception e) {
             return false;
@@ -1469,8 +1472,8 @@ public class JellyfinController {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL("http://127.0.0.1:8096/system/info/public").openConnection();
-            conn.setConnectTimeout(2000);
-            conn.setReadTimeout(2000);
+            conn.setConnectTimeout(800);
+            conn.setReadTimeout(800);
             conn.setRequestMethod("GET");
             if (conn.getResponseCode() == 200) {
                 String contentType = conn.getContentType();

@@ -22,8 +22,8 @@ public class ServiceLifecycleContractsTest {
 
     @Test
     public void testRuntimeConfigDefaults() {
-        RuntimeConfig config = new RuntimeConfig("1.4.10-beta.2", 101418, true, 8096, 3, 3000);
-        Assert.assertEquals("1.4.10-beta.2", config.getAppVersionName());
+        RuntimeConfig config = new RuntimeConfig("1.4.11-beta.1", 101418, true, 8096, 3, 3000);
+        Assert.assertEquals("1.4.11-beta.1", config.getAppVersionName());
         Assert.assertEquals(101418, config.getAppVersionCode());
         Assert.assertTrue(config.isArm64Supported());
         Assert.assertEquals(8096, config.getDefaultJellyfinPort());

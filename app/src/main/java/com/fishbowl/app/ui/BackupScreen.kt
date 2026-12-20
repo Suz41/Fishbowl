@@ -103,7 +103,7 @@ class BackupScreen @JvmOverloads constructor(
 
         backupPolicySummaryTv = TextView(activity).apply {
             textSize = 10.5f
-            setTextColor(UiStyle.COLOR_TEAL)
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
             setPadding(0, UiStyle.dp(activity, 3), 0, 0)
         }
         statusCard.addView(backupPolicySummaryTv)
@@ -134,6 +134,7 @@ class BackupScreen @JvmOverloads constructor(
 
             addView(Switch(activity).apply {
                 isChecked = BackupPreferences.isIncludePluginsAndMetadata(activity)
+                UiStyle.styleOledSwitch(this)
                 setOnCheckedChangeListener { _, isChecked ->
                     BackupPreferences.setIncludePluginsAndMetadata(activity, isChecked)
                 }
@@ -150,11 +151,7 @@ class BackupScreen @JvmOverloads constructor(
         }
 
         val btnExport = Button(activity).apply {
-            text = "EXPORT BACKUP"
-            textSize = 11f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(0xFF090A0F.toInt())
-            background = UiStyle.borderedRoundedDrawable(UiStyle.COLOR_TEAL, UiStyle.COLOR_TEAL, 0, UiStyle.dp(activity, 8))
+            UiStyle.stylePrimaryButton(activity, this, "EXPORT BACKUP")
             setOnClickListener { triggerExportBackup() }
         }
         actionsRow.addView(btnExport, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 38), 1.0f).apply {
@@ -162,16 +159,7 @@ class BackupScreen @JvmOverloads constructor(
         })
 
         val btnRestore = Button(activity).apply {
-            text = "RESTORE..."
-            textSize = 11f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-            background = UiStyle.borderedRoundedDrawable(
-                0xFF18181B.toInt(),
-                0xFF3F3F46.toInt(),
-                UiStyle.dp(activity, 1),
-                UiStyle.dp(activity, 8)
-            )
+            UiStyle.styleSecondaryButton(activity, this, "RESTORE")
             setOnClickListener { showRestoreOptionsDialog() }
         }
         actionsRow.addView(btnRestore, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 38), 1.0f).apply {
@@ -180,26 +168,17 @@ class BackupScreen @JvmOverloads constructor(
         content.addView(actionsRow)
 
         val btnBackupSettings = Button(activity).apply {
-            text = "SETTINGS / SCHEDULE"
-            textSize = 10.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            background = UiStyle.borderedRoundedDrawable(
-                Color.TRANSPARENT,
-                0xFF27272A.toInt(),
-                UiStyle.dp(activity, 1),
-                UiStyle.dp(activity, 8)
-            )
+            UiStyle.styleSecondaryButton(activity, this, "BACKUP SCHEDULE")
             setOnClickListener { showSettingsDialog() }
         }
-        content.addView(btnBackupSettings, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 34)).apply {
+        content.addView(btnBackupSettings, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)).apply {
             topMargin = UiStyle.dp(activity, 8)
         })
 
         return UiStyle.buildCollapsibleCard(
             activity,
             "Backup & Restore",
-            "Export / import configs, DB, plugins & auto-schedule",
+            "",
             content,
             false,
             Runnable { refreshStatusUI() }
@@ -297,7 +276,7 @@ class BackupScreen @JvmOverloads constructor(
 
         val scroll = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
-            background = UiStyle.borderedRoundedDrawable(Color.BLACK, UiStyle.COLOR_ACCENT, UiStyle.dp(activity, 1), UiStyle.dp(activity, 12))
+            background = UiStyle.borderedRoundedDrawable(Color.BLACK, UiStyle.borderColor(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 12))
         }
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -309,7 +288,7 @@ class BackupScreen @JvmOverloads constructor(
             text = "EXISTING BACKUP DETECTED"
             textSize = 14f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_TEAL)
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
         })
 
         box.addView(TextView(activity).apply {
@@ -326,7 +305,7 @@ class BackupScreen @JvmOverloads constructor(
             val partsSummary = if (newest.includedParts.isNotEmpty()) newest.includedParts.joinToString(", ") else "Full Core Backup"
             val recommendedCard = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                background = UiStyle.borderedRoundedDrawable(0xFF0E2326.toInt(), UiStyle.COLOR_TEAL, UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
+                background = UiStyle.borderedRoundedDrawable(UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.borderColor(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
                 setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiStyle.dp(activity, 10) }
             }
@@ -334,7 +313,7 @@ class BackupScreen @JvmOverloads constructor(
                 text = "NEWEST VALID BACKUP"
                 textSize = 10f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(UiStyle.COLOR_TEAL)
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
             })
             recommendedCard.addView(TextView(activity).apply {
                 text = "${newest.name}\nv${newest.appVersion} (fmt v${newest.formatVersion}) • ${fmt.format(Date(newest.createdAtMs))} • ${MediaStorageManager.formatBytes(newest.sizeBytes)}\nContents: $partsSummary"
@@ -349,7 +328,7 @@ class BackupScreen @JvmOverloads constructor(
                 textSize = 11f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 setTextColor(0xFF090A0F.toInt())
-                background = UiStyle.borderedRoundedDrawable(UiStyle.COLOR_TEAL, UiStyle.COLOR_TEAL, 0, UiStyle.dp(activity, 8))
+                background = UiStyle.borderedRoundedDrawable(Color.WHITE, Color.WHITE, 0, UiStyle.dp(activity, 8))
                 setOnClickListener {
                     d.dismiss()
                     confirmAndRestoreInspection(newest, true, onRecovered)
@@ -381,8 +360,8 @@ class BackupScreen @JvmOverloads constructor(
             text = "CHOOSE SAF BACKUP ARCHIVE..."
             textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_TEAL)
-            background = UiStyle.borderedRoundedDrawable(0xFF18181B.toInt(), UiStyle.COLOR_TEAL, UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            background = UiStyle.borderedRoundedDrawable(0xFF18181B.toInt(), UiStyle.borderColor(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
             setOnClickListener {
                 d.dismiss()
                 onPickRestoreFile.run()
@@ -607,7 +586,7 @@ class BackupScreen @JvmOverloads constructor(
             text = "BACKUP EXPORTED"
             textSize = 14f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_TEAL)
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
         })
 
         val sp = activity.getSharedPreferences(BackupPreferences.PREFS_NAME, Context.MODE_PRIVATE)
@@ -641,7 +620,7 @@ class BackupScreen @JvmOverloads constructor(
             textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(0xFF090A0F.toInt())
-            background = UiStyle.borderedRoundedDrawable(UiStyle.COLOR_TEAL, UiStyle.COLOR_TEAL, 0, UiStyle.dp(activity, 8))
+            background = UiStyle.borderedRoundedDrawable(Color.WHITE, Color.WHITE, 0, UiStyle.dp(activity, 8))
             setOnClickListener {
                 if (isLocal) {
                     BackupRestoreManager.shareBackupFile(activity, backupFile)
@@ -722,8 +701,8 @@ class BackupScreen @JvmOverloads constructor(
             text = "CHOOSE FROM FILES... (SAF)"
             textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_TEAL)
-            background = UiStyle.borderedRoundedDrawable(0xFF18181B.toInt(), UiStyle.COLOR_TEAL, UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            background = UiStyle.borderedRoundedDrawable(0xFF18181B.toInt(), UiStyle.borderColor(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
             setOnClickListener {
                 d.dismiss()
                 onPickRestoreFile.run()
@@ -810,7 +789,7 @@ class BackupScreen @JvmOverloads constructor(
         val badgeColor = when {
             !ins.isCompatible -> UiStyle.COLOR_DANGER
             isOlder -> UiStyle.COLOR_WARNING
-            else -> UiStyle.COLOR_TEAL
+            else -> UiStyle.COLOR_PRIMARY_TEXT
         }
 
         val topRow = LinearLayout(activity).apply {
@@ -990,7 +969,7 @@ class BackupScreen @JvmOverloads constructor(
             "Restore completed successfully",
             tv,
             "OK",
-            UiStyle.COLOR_TEAL,
+            0xFF27272A.toInt(),
             null,
             null,
             null

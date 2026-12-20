@@ -42,8 +42,28 @@ public class JellyfinServerService extends Service implements JellyfinController
     public  static final String ACTION_STOP           = "com.fishbowl.app.STOP";
     public  static final String ACTION_STOP_ALL       = "com.fishbowl.app.STOP_ALL";
     public  static final String ACTION_KEEP_ALIVE     = "com.fishbowl.app.KEEP_ALIVE";
-    public  static final String CHANNEL_ID            = "fishbowl_server_service";
+    public  static final String CHANNEL_ID            = "fishbowl_server_service_v2";
+    private static final String LEGACY_CHANNEL_ID     = "fishbowl_server_service";
     private static final int    NOTIFICATION_ID       = 1001;
+
+    /**
+     * Ensures the foreground service is running so status-bar and lock-screen notifications
+     * appear even when Jellyfin is started or reinstalled directly via JellyfinController.
+     */
+    public static void ensureForeground(android.content.Context context) {
+        if (context == null) return;
+        try {
+            Intent svc = new Intent(context.getApplicationContext(), JellyfinServerService.class);
+            svc.setAction(ACTION_KEEP_ALIVE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.getApplicationContext().startForegroundService(svc);
+            } else {
+                context.getApplicationContext().startService(svc);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not start foreground notification service: " + t.getMessage());
+        }
+    }
 
     private JellyfinController controller;
     private PowerManager.WakeLock wakeLock;
@@ -131,8 +151,10 @@ public class JellyfinServerService extends Service implements JellyfinController
                 controller.restart(getApplicationContext());
                 updateNotificationState();
             } else if (ACTION_KEEP_ALIVE.equals(action)) {
+                setStackActivePref(true);
                 hasStarted = true;
                 acquireLocks();
+                promoteToForeground(buildNotification("Jellyfin Server", "Starting...", false));
                 updateNotificationState();
             }
         } else {
@@ -471,7 +493,9 @@ public class JellyfinServerService extends Service implements JellyfinController
                 .setContentIntent(openPi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT);
 
         if (subText != null && !subText.isEmpty()) {
@@ -479,20 +503,30 @@ public class JellyfinServerService extends Service implements JellyfinController
         }
 
         if (isAnyRunning) {
-            builder.setColor(Color.parseColor("#10B981")); // Emerald green for active stack
+            builder.setColor(Color.WHITE);
             if (serviceStartTimeMs > 0) {
                 builder.setWhen(serviceStartTimeMs);
                 builder.setUsesChronometer(true);
             }
         } else if (isInitializing) {
-            builder.setColor(Color.parseColor("#38BDF8")); // Electric sky blue for setup
+            builder.setColor(0xFFF59E0B); // Amber while installing
             int pct = controller != null ? controller.getBootstrapProgressPercent() : 0;
             builder.setProgress(100, Math.max(5, pct), false);
         } else if (isFailed) {
-            builder.setColor(Color.parseColor("#EF4444")); // Crimson for error
+            builder.setColor(0xFFEF4444); // Crimson for error
         } else {
-            builder.setColor(Color.parseColor("#F59E0B")); // Amber for starting
+            builder.setColor(0xFFF59E0B); // Amber for starting
         }
+
+        // Explicit public version so strict OEM lock screens display title & status
+        Notification publicVersion = new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(shortText)
+                .setSmallIcon(iconRes != 0 ? iconRes : R.drawable.ic_notification_jellyfin)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .build();
+        builder.setPublicVersion(publicVersion);
 
         if (expandedText != null && !expandedText.isEmpty()) {
             builder.setStyle(new NotificationCompat.BigTextStyle()
@@ -530,6 +564,10 @@ public class JellyfinServerService extends Service implements JellyfinController
                 try {
                     nm.deleteNotificationChannel("jellyfin_server");
                 } catch (Throwable ignored) {}
+                try {
+                    // Replace old channel whose lockscreen visibility was cached as VISIBILITY_NO_OVERRIDE (-1000)
+                    nm.deleteNotificationChannel(LEGACY_CHANNEL_ID);
+                } catch (Throwable ignored) {}
             }
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
@@ -539,6 +577,7 @@ public class JellyfinServerService extends Service implements JellyfinController
             channel.setDescription("Jellyfin media server and background supervision");
             channel.setShowBadge(false);
             channel.enableVibration(false);
+            channel.enableLights(false);
             channel.setSound(null, null);
             channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             if (nm != null) nm.createNotificationChannel(channel);

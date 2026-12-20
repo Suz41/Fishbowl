@@ -269,6 +269,7 @@ public final class FishbowlActivity extends AppCompatActivity
                 this,
                 controller,
                 () -> {
+                    JellyfinServerService.ensureForeground(this);
                     if (controller != null) controller.reinstallRuntime(this);
                 },
                 () -> {
@@ -834,6 +835,7 @@ public final class FishbowlActivity extends AppCompatActivity
             if (headerStatusBanner != null) headerStatusBanner.setVisibility(View.GONE);
             if (bottomNavLayout != null) bottomNavLayout.setVisibility(View.GONE);
             if (navDivider != null) navDivider.setVisibility(View.GONE);
+            updateContentInsetsForTab();
         } else {
             if (bottomNavLayout != null) bottomNavLayout.setVisibility(View.VISIBLE);
             if (navDivider != null) navDivider.setVisibility(View.VISIBLE);
@@ -952,7 +954,8 @@ public final class FishbowlActivity extends AppCompatActivity
                 && (JellyfinServerService.ACTION_START.equals(action)
                 || JellyfinServerService.ACTION_START_JELLYFIN.equals(action)
                 || JellyfinServerService.ACTION_START_ALL.equals(action)
-                || JellyfinServerService.ACTION_RESTART_ALL.equals(action))) {
+                || JellyfinServerService.ACTION_RESTART_ALL.equals(action)
+                || JellyfinServerService.ACTION_KEEP_ALIVE.equals(action))) {
             startForegroundService(svc);
         } else {
             startService(svc);
@@ -1157,7 +1160,7 @@ public final class FishbowlActivity extends AppCompatActivity
 
     private void updateContentInsetsForTab() {
         if (contentContainer == null) return;
-        if (activeTab == 0) {
+        if (activeTab == 0 || (setupScreen != null && setupScreen.isVisible())) {
             contentContainer.setPadding(0, 0, 0, 0);
         } else {
             contentContainer.setPadding(0, statusBarInsetTop > 0 ? statusBarInsetTop : UiStyle.dp(this, 24), 0, 0);

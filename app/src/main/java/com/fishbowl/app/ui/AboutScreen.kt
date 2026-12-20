@@ -51,11 +51,12 @@ class AboutScreen(
 
         content.addView(TextView(activity).apply {
             text = "SYSTEM ARCHITECTURE & SPECS"
-            textSize = 10.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_ACCENT)
-            letterSpacing = 0.06f
-            setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 6))
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            letterSpacing = 0.1f
+            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 6))
         })
 
         val specs = listOf(
@@ -75,11 +76,12 @@ class AboutScreen(
 
         content.addView(TextView(activity).apply {
             text = "OPEN SOURCE LICENSING"
-            textSize = 10.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
             setTextColor(0xFF8B5CF6.toInt())
-            letterSpacing = 0.06f
-            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 6))
+            letterSpacing = 0.1f
+            setPadding(0, UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 6))
         })
 
         val licenses = listOf(
@@ -115,12 +117,8 @@ class AboutScreen(
             }
             addView(textCol, LinearLayout.LayoutParams(0, -2, 1.0f))
 
-            val btnViewLicenses = UiStyle.createActionButton(
-                activity,
-                "VIEW NOTICES",
-                UiStyle.COLOR_SURFACE_ELEVATED,
-                0xFF8B5CF6.toInt()
-            ).apply {
+            val btnViewLicenses = Button(activity).apply {
+                UiStyle.styleSecondaryButton(activity, this, "VIEW NOTICES")
                 textSize = 10f
                 setOnClickListener { showLicensesDialog() }
             }
@@ -131,7 +129,7 @@ class AboutScreen(
         return UiStyle.buildCollapsibleCard(
             activity,
             "About Fishbowl",
-            "v${BuildConfig.VERSION_NAME} • Architecture, Specs & Licenses",
+            "",
             content,
             false
         )
@@ -167,16 +165,18 @@ class AboutScreen(
         }
         item.addView(runtimeStatusText)
 
-        btnSettingsRetry = UiStyle.createActionButton(activity, "RETRY SETUP", UiStyle.COLOR_ACCENT, Color.WHITE).apply {
+        btnSettingsRetry = UiStyle.createActionButton(activity, "RETRY SETUP", Color.WHITE, Color.BLACK).apply {
             visibility = View.GONE
             setOnClickListener {
-                Toast.makeText(activity, "Retrying FishBowl setup...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "Retrying Fishbowl setup...", Toast.LENGTH_SHORT).show()
+                com.fishbowl.app.JellyfinServerService.ensureForeground(activity)
                 controller?.reinstallRuntime(activity)
             }
         }
         item.addView(btnSettingsRetry)
 
-        val btnViewSetup = UiStyle.createActionButton(activity, "VIEW SETUP OVERVIEW & LOGS", 0xFF18191E.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
+        val btnViewSetup = Button(activity).apply {
+            UiStyle.styleSecondaryButton(activity, this, "VIEW SETUP OVERVIEW & LOGS")
             textSize = 10f
             setOnClickListener { onShowSetupOverlay.run() }
         }
@@ -184,24 +184,19 @@ class AboutScreen(
             bottomMargin = UiStyle.dp(activity, 6)
         })
 
-        btnSettingsReinstall = UiStyle.createActionButton(activity, "REINSTALL RUNTIME", 0xFF455A64.toInt(), Color.WHITE).apply {
+        btnSettingsReinstall = Button(activity).apply {
+            UiStyle.styleSecondaryButton(activity, this, "REINSTALL RUNTIME")
+            textSize = 10f
             setOnClickListener { showReinstallConfirmation() }
         }
-        item.addView(btnSettingsReinstall)
+        item.addView(btnSettingsReinstall, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)))
 
-        val btnCheckRuntimeUpdate = UiStyle.createActionButton(activity, "CHECK RUNTIME UPDATE", 0xFF18191E.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
+        val btnCheckRuntimeUpdate = Button(activity).apply {
+            UiStyle.styleSecondaryButton(activity, this, "CHECK RUNTIME UPDATE")
             textSize = 10f
         }
         btnCheckRuntimeUpdate.setOnClickListener { checkForRuntimeUpdateAsync(btnCheckRuntimeUpdate) }
         item.addView(btnCheckRuntimeUpdate, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)).apply {
-            topMargin = UiStyle.dp(activity, 6)
-        })
-
-        val btnAddQsTile = UiStyle.createActionButton(activity, "ADD QUICK SETTINGS TILE", 0xFF18191E.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
-            textSize = 10f
-            setOnClickListener { requestQuickSettingsTile() }
-        }
-        item.addView(btnAddQsTile, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)).apply {
             topMargin = UiStyle.dp(activity, 6)
         })
 
@@ -242,7 +237,7 @@ class AboutScreen(
                     sb.append("\n")
                 }
                 sb.append("Runtime binaries are fully verified in application storage.")
-                statusTv.setTextColor(0xFF81C784.toInt())
+                statusTv.setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
             }
             else -> {
                 sb.append("STATUS: INSTALLATION FAILED / INCOMPLETE\n")
@@ -276,13 +271,14 @@ class AboutScreen(
         }
         UiStyle.showOledDialog(
             activity,
-            "Reinstall FishBowl Runtime?",
+            "Reinstall Fishbowl Runtime?",
             "Clean runtime re-extraction",
             tv,
             "REINSTALL",
-            UiStyle.COLOR_ACCENT,
+            0xFF27272A.toInt(),
             Runnable {
                 Toast.makeText(activity, "Beginning clean runtime extraction...", Toast.LENGTH_SHORT).show()
+                com.fishbowl.app.JellyfinServerService.ensureForeground(activity)
                 controller?.reinstallRuntime(activity)
             },
             "CANCEL",
@@ -316,7 +312,7 @@ class AboutScreen(
                             "Independent Runtime Updater",
                             tv,
                             "UPDATE RUNTIME",
-                            UiStyle.COLOR_ACCENT,
+                            0xFF27272A.toInt(),
                             Runnable {
                                 Toast.makeText(activity, "Downloading & staging runtime update...", Toast.LENGTH_SHORT).show()
                                 controller?.updateRuntime(activity, pkg)
@@ -396,7 +392,7 @@ class AboutScreen(
             "Third-party software components and legal notices",
             sc,
             "CLOSE",
-            UiStyle.COLOR_ACCENT,
+            0xFF27272A.toInt(),
             null,
             null,
             null

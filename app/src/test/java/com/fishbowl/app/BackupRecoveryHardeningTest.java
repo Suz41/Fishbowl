@@ -74,7 +74,7 @@ public class BackupRecoveryHardeningTest {
         JSONObject meta = new JSONObject()
                 .put("formatVersion", BackupRestoreManager.CURRENT_FORMAT_VERSION)
                 .put("app", "FishBowl")
-                .put("version", "1.4.10-beta.2")
+                .put("version", "1.4.11-beta.1")
                 .put("timestamp", ts)
                 .put("includedParts", parts)
                 .put("itemsCount", 2)
@@ -93,7 +93,7 @@ public class BackupRecoveryHardeningTest {
         assertTrue(ins.isValid());
         assertTrue(ins.isCompatible());
         assertEquals(4, ins.getFormatVersion());
-        assertEquals("1.4.10-beta.2", ins.getAppVersion());
+        assertEquals("1.4.11-beta.1", ins.getAppVersion());
         assertEquals(ts, ins.getCreatedAtMs());
         assertEquals(2, ins.getItemsCount());
         assertTrue(ins.getIncludedParts().contains(BackupPart.PLUGINS.name()));

@@ -255,7 +255,7 @@ object UiStyle {
 
         val shape = borderedRoundedDrawable(COLOR_SURFACE_ELEVATED, borderColor(), dp(context, 1), dp(context, 6))
         btn.background = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            RippleDrawable(ColorStateList.valueOf(colorWithAlpha(COLOR_ACCENT, 80)), shape, null)
+            RippleDrawable(ColorStateList.valueOf(colorWithAlpha(Color.WHITE, 45)), shape, null)
         } else {
             shape
         }
@@ -290,7 +290,7 @@ object UiStyle {
             val rippleColor = if (textColor == Color.WHITE || textColor == 0xFF090D12.toInt()) {
                 Color.argb(80, 255, 255, 255)
             } else {
-                colorWithAlpha(COLOR_ACCENT, 80)
+                colorWithAlpha(Color.WHITE, 45)
             }
             RippleDrawable(ColorStateList.valueOf(rippleColor), defaultShape, null)
         } else {
@@ -412,14 +412,98 @@ object UiStyle {
     }
 
     @JvmStatic
-    fun stylePillSelectorButton(context: Context, btn: Button, selected: Boolean) {
-        if (selected) {
-            btn.setTextColor(0xFF090A0F.toInt())
-            btn.background = borderedRoundedDrawable(COLOR_TEAL, COLOR_TEAL, 0, dp(context, 8))
+    fun stylePrimaryButton(context: Context, btn: Button, text: String? = null) {
+        applySolidButtonStyle(context, btn, text ?: btn.text.toString(), Color.WHITE, Color.BLACK, btn.isEnabled)
+    }
+
+    @JvmStatic
+    fun styleSecondaryButton(context: Context, btn: Button, text: String? = null) {
+        if (text != null) btn.text = text.uppercase(Locale.US)
+        btn.textSize = 11f
+        btn.letterSpacing = 0.05f
+        btn.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        btn.isAllCaps = true
+        btn.setTextColor(COLOR_PRIMARY_TEXT)
+        btn.minHeight = 0
+        btn.minimumHeight = 0
+        btn.minWidth = 0
+        btn.minimumWidth = 0
+        btn.setPadding(dp(context, 10), 0, dp(context, 10), 0)
+        btn.gravity = Gravity.CENTER
+        btn.includeFontPadding = false
+        btn.stateListAnimator = null
+        val shape = borderedRoundedDrawable(0xFF18181B.toInt(), borderColor(), dp(context, 1), dp(context, 10))
+        btn.background = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            RippleDrawable(ColorStateList.valueOf(Color.argb(32, 255, 255, 255)), shape, null)
         } else {
-            btn.setTextColor(0xFFD4D4D8.toInt())
-            btn.background = borderedRoundedDrawable(0xFF18181B.toInt(), 0xFF3F3F46.toInt(), dp(context, 1), dp(context, 8))
+            shape
         }
+    }
+
+    @JvmStatic
+    fun styleDestructiveButton(context: Context, btn: Button, text: String? = null) {
+        if (text != null) btn.text = text.uppercase(Locale.US)
+        btn.textSize = 11f
+        btn.letterSpacing = 0.05f
+        btn.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        btn.isAllCaps = true
+        btn.setTextColor(0xFFF43F5E.toInt())
+        btn.minHeight = 0
+        btn.minimumHeight = 0
+        btn.minWidth = 0
+        btn.minimumWidth = 0
+        btn.setPadding(dp(context, 10), 0, dp(context, 10), 0)
+        btn.gravity = Gravity.CENTER
+        btn.includeFontPadding = false
+        btn.stateListAnimator = null
+        val shape = borderedRoundedDrawable(0xFF231317.toInt(), 0xFF4C1D24.toInt(), dp(context, 1), dp(context, 10))
+        btn.background = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            RippleDrawable(ColorStateList.valueOf(Color.argb(32, 244, 63, 94)), shape, null)
+        } else {
+            shape
+        }
+    }
+
+    @JvmStatic
+    fun styleToggleButton(context: Context, btn: Button, active: Boolean) {
+        btn.textSize = 10f
+        btn.letterSpacing = 0.05f
+        btn.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        btn.isAllCaps = true
+        btn.minHeight = 0
+        btn.minimumHeight = 0
+        btn.minWidth = 0
+        btn.minimumWidth = 0
+        btn.setPadding(dp(context, 10), 0, dp(context, 10), 0)
+        btn.gravity = Gravity.CENTER
+        btn.includeFontPadding = false
+        btn.stateListAnimator = null
+        if (active) {
+            btn.setTextColor(Color.BLACK)
+            btn.background = borderedRoundedDrawable(Color.WHITE, Color.WHITE, dp(context, 1), dp(context, 8))
+        } else {
+            btn.setTextColor(COLOR_MUTED_TEXT)
+            btn.background = borderedRoundedDrawable(0xFF18181B.toInt(), borderColor(), dp(context, 1), dp(context, 8))
+        }
+    }
+
+    @JvmStatic
+    fun styleOledSwitch(sw: android.widget.Switch) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            sw.thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Color.WHITE, COLOR_SECONDARY_TEXT)
+            )
+            sw.trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Color.argb(128, 255, 255, 255), Color.argb(48, 255, 255, 255))
+            )
+        }
+    }
+
+    @JvmStatic
+    fun stylePillSelectorButton(context: Context, btn: Button, selected: Boolean) {
+        styleToggleButton(context, btn, selected)
     }
 
     @JvmStatic
@@ -461,12 +545,14 @@ object UiStyle {
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(COLOR_PRIMARY_TEXT)
                 })
-                addView(TextView(context).apply {
-                    text = subtitleText
-                    textSize = 10.5f
-                    setTextColor(COLOR_SECONDARY_TEXT)
-                    setPadding(0, dp(context, 2), 0, 0)
-                })
+                if (subtitleText.isNotEmpty()) {
+                    addView(TextView(context).apply {
+                        text = subtitleText
+                        textSize = 10.5f
+                        setTextColor(COLOR_SECONDARY_TEXT)
+                        setPadding(0, dp(context, 2), 0, 0)
+                    })
+                }
             }
             addView(titleCol, LinearLayout.LayoutParams(0, -2, 1.0f))
 

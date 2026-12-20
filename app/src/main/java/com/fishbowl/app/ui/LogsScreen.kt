@@ -9,11 +9,9 @@ import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
-import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -23,69 +21,89 @@ import com.fishbowl.app.JellyfinController
 import java.util.Locale
 
 /**
- * Modular Kotlin UI screen for Tab 2 (Jellyfin Server Logs Console).
+ * Clean, minimalist version of Fishbowl's classic Tab 2 console log viewer.
+ * Shows current session logs only (never loads old disk logs on launch), strips noisy
+ * duplicate timestamps and verbose .NET namespaces, and uses uniform OLED controls
+ * with sky-blue / amber / rose semantic colors (no green highlights).
  */
 class LogsScreen(
     private val activity: Activity,
     private val controller: JellyfinController?
 ) {
-    private var selectedLogService = "ALL"
     private var selectedLogLevel = "ALL"
     private var autoScrollEnabled = true
-    private var showingDiskLog = true
+    private var showingDiskLog = false
+    private var lastShownLineCount = 0
 
-    private var logServiceChipsContainer: LinearLayout? = null
     private var logLevelChipsContainer: LinearLayout? = null
+    private var autoBtn: Button? = null
     private var logsScrollView: ScrollView? = null
     private var logsOutputText: TextView? = null
     private var logsStatusSubtitle: TextView? = null
+
+    private val duplicatePrefixRegex = Regex("""^\d{2}:\d{2}:\d{2}\s+(?:\[[^\]]+]\s+)?(?:\[\d{2}:\d{2}:\d{2}(?:\.\d+)?]\s+)?""")
+    private val isoPrefixRegex = Regex("""^\[?\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:\s+[+-]\d{2}:\d{2})?]?\s*""")
+    private val bracketLevelThreadRegex = Regex("""^\[(?:INF|WRN|ERR|DBG|FTL|VRB)]\s*(?:\[\d+])?\s*""", RegexOption.IGNORE_CASE)
+    private val namespacePrefixRegex = Regex("""^(?:[A-Za-z0-9_]+\.)+([A-Za-z0-9_]+):\s*""")
 
     fun buildView(): View {
         val layout = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(UiStyle.COLOR_BG)
-            setPadding(UiStyle.dp(activity, 16), UiStyle.dp(activity, 10), UiStyle.dp(activity, 16), UiStyle.dp(activity, 8))
+            setPadding(UiStyle.dp(activity, 18), UiStyle.dp(activity, 12), UiStyle.dp(activity, 18), UiStyle.dp(activity, 8))
             clipToPadding = false
         }
 
-        val headerRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, UiStyle.dp(activity, 10))
+        // Minimal title row (no tagline) with Copy & Clear on the right
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(UiStyle.dp(activity, 2), 0, 0, UiStyle.dp(activity, 12))
+
             addView(TextView(activity).apply {
                 text = "JELLYFIN LOGS"
-                textSize = 13f
+                textSize = 13.5f
                 letterSpacing = 0.12f
                 typeface = Typeface.create("sans-serif", Typeface.BOLD)
                 setTextColor(Color.WHITE)
-            })
-            addView(TextView(activity).apply {
-                text = "Live server log stream"
-                textSize = 10.5f
-                typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-                setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                setPadding(0, UiStyle.dp(activity, 2), 0, 0)
-            })
-        }
-        layout.addView(headerRow)
+            }, LinearLayout.LayoutParams(0, -2, 1.0f))
 
-        val hScrollServices = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = UiStyle.dp(activity, 8)
+            val btnCopy = Button(activity).apply {
+                UiStyle.styleSecondaryButton(activity, this, "COPY")
+                textSize = 9.5f
+                setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+                setOnClickListener {
+                    val content = logsOutputText?.text?.toString().orEmpty()
+                    if (content.isNotBlank() && !content.startsWith("No ") && !content.startsWith("Start Jellyfin")) {
+                        val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Fishbowl Logs", content))
+                        Toast.makeText(activity, "Logs copied", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
-        }
-        logServiceChipsContainer = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        refreshServiceChips()
-        hScrollServices.addView(logServiceChipsContainer)
-        layout.addView(hScrollServices)
+            addView(btnCopy, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)).apply {
+                rightMargin = UiStyle.dp(activity, 6)
+            })
 
+            val btnClear = Button(activity).apply {
+                UiStyle.styleDestructiveButton(activity, this, "CLEAR")
+                textSize = 9.5f
+                setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+                setOnClickListener {
+                    controller?.clearDisplayedLogs()
+                    refreshDisplay()
+                    Toast.makeText(activity, "Logs cleared", Toast.LENGTH_SHORT).show()
+                }
+            }
+            addView(btnClear, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)))
+        }
+        layout.addView(header)
+
+        // Clean filter bar: ALL / ERR / WRN / INF on left, AUTO toggle on right
         val controlsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, UiStyle.dp(activity, 8))
+            setPadding(0, 0, 0, UiStyle.dp(activity, 10))
         }
 
         logLevelChipsContainer = LinearLayout(activity).apply {
@@ -94,15 +112,6 @@ class LogsScreen(
         for (lvl in arrayOf("ALL", "ERR", "WRN", "INF")) {
             val chip = Button(activity).apply {
                 text = lvl
-                textSize = 9.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                isAllCaps = true
-                minHeight = 0
-                minimumHeight = 0
-                minWidth = 0
-                minimumWidth = 0
-                setPadding(UiStyle.dp(activity, 7), UiStyle.dp(activity, 4), UiStyle.dp(activity, 7), UiStyle.dp(activity, 4))
-                stateListAnimator = null
                 setOnClickListener {
                     selectedLogLevel = when (lvl) {
                         "ERR" -> "ERROR"
@@ -114,87 +123,45 @@ class LogsScreen(
                     refreshDisplay()
                 }
             }
-            logLevelChipsContainer?.addView(chip, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 26)).apply {
-                rightMargin = UiStyle.dp(activity, 4)
+            logLevelChipsContainer?.addView(chip, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)).apply {
+                rightMargin = UiStyle.dp(activity, 6)
             })
         }
         controlsRow.addView(logLevelChipsContainer)
         controlsRow.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1.0f))
 
-        val btnToggleAutoScroll = UiStyle.createActionButton(
-            activity,
-            if (autoScrollEnabled) "AUTO: ON" else "AUTO: OFF",
-            if (autoScrollEnabled) Color.argb(35, 16, 185, 129) else UiStyle.COLOR_SURFACE_ELEVATED,
-            if (autoScrollEnabled) UiStyle.COLOR_SUCCESS else UiStyle.COLOR_SECONDARY_TEXT
-        ).apply {
-            textSize = 9f
-            setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 2), UiStyle.dp(activity, 6), UiStyle.dp(activity, 2))
+        autoBtn = Button(activity).apply {
             setOnClickListener {
                 autoScrollEnabled = !autoScrollEnabled
-                text = if (autoScrollEnabled) "AUTO: ON" else "AUTO: OFF"
-                setTextColor(if (autoScrollEnabled) UiStyle.COLOR_SUCCESS else UiStyle.COLOR_SECONDARY_TEXT)
-                background = UiStyle.borderedRoundedDrawable(
-                    if (autoScrollEnabled) Color.argb(35, 16, 185, 129) else UiStyle.COLOR_SURFACE_ELEVATED,
-                    if (autoScrollEnabled) UiStyle.COLOR_SUCCESS else UiStyle.borderColor(),
-                    UiStyle.dp(activity, 1),
-                    UiStyle.dp(activity, 8)
-                )
+                updateAutoButton()
+                refreshFooterOnly()
                 if (autoScrollEnabled) {
                     logsScrollView?.post { logsScrollView?.fullScroll(View.FOCUS_DOWN) }
                 }
             }
         }
-        controlsRow.addView(btnToggleAutoScroll, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 26)).apply {
-            rightMargin = UiStyle.dp(activity, 4)
-        })
-
-        val btnCopy = UiStyle.createActionButton(activity, "COPY", UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.COLOR_PRIMARY_TEXT).apply {
-            textSize = 9f
-            setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 2), UiStyle.dp(activity, 6), UiStyle.dp(activity, 2))
-            setOnClickListener {
-                val content = logsOutputText?.text?.toString().orEmpty()
-                if (content.isNotEmpty()) {
-                    val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("Fishbowl Console Logs", content))
-                    Toast.makeText(activity, "Logs copied ($selectedLogService)", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        controlsRow.addView(btnCopy, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 26)).apply {
-            rightMargin = UiStyle.dp(activity, 4)
-        })
-
-        val btnClear = UiStyle.createActionButton(activity, "CLEAR", UiStyle.COLOR_SURFACE_ELEVATED, 0xFFEF4444.toInt()).apply {
-            textSize = 9f
-            setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 2), UiStyle.dp(activity, 6), UiStyle.dp(activity, 2))
-            setOnClickListener {
-                controller?.clearDisplayedLogs()
-                logsOutputText?.text = "--- No logs recorded for [$selectedLogService] ---"
-                refreshDisplay()
-                Toast.makeText(activity, "Cleared $selectedLogService logs", Toast.LENGTH_SHORT).show()
-            }
-        }
-        controlsRow.addView(btnClear, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 26)))
+        controlsRow.addView(autoBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)))
         layout.addView(controlsRow)
 
+        // Minimal bordered OLED log card with clean breathing room
         logsScrollView = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             isFillViewport = true
             background = UiStyle.borderedRoundedDrawable(
-                0xFF090C10.toInt(),
-                0xFF1B222C.toInt(),
+                UiStyle.COLOR_CARD,
+                UiStyle.borderColor(),
                 UiStyle.dp(activity, 1),
-                UiStyle.dp(activity, 10)
+                UiStyle.dp(activity, 12)
             )
         }
 
         logsOutputText = TextView(activity).apply {
-            setTextColor(0xFFD4D4D8.toInt())
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
             textSize = 10.5f
             typeface = Typeface.MONOSPACE
-            setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
+            setLineSpacing(UiStyle.dp(activity, 1).toFloat(), 1.08f)
             setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
             setTextIsSelectable(true)
         }
@@ -202,22 +169,64 @@ class LogsScreen(
         layout.addView(logsScrollView, LinearLayout.LayoutParams(-1, 0, 1.0f))
 
         logsStatusSubtitle = TextView(activity).apply {
-            textSize = 9.5f
+            textSize = 10f
             typeface = Typeface.MONOSPACE
             setTextColor(UiStyle.COLOR_MUTED_TEXT)
             setPadding(UiStyle.dp(activity, 4), UiStyle.dp(activity, 6), UiStyle.dp(activity, 4), 0)
         }
         layout.addView(logsStatusSubtitle)
 
-        refreshServiceChips()
         updateLogLevelChips()
+        updateAutoButton()
         refreshDisplay()
         return layout
     }
 
+    private fun updateAutoButton() {
+        autoBtn?.apply {
+            text = if (autoScrollEnabled) "AUTO" else "MANUAL"
+            UiStyle.styleToggleButton(activity, this, autoScrollEnabled)
+            textSize = 9.5f
+            setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+        }
+    }
+
+    private fun updateLogLevelChips() {
+        val container = logLevelChipsContainer ?: return
+        for (i in 0 until container.childCount) {
+            val chip = container.getChildAt(i) as? Button ?: continue
+            val text = chip.text.toString()
+            val isSel = ("ALL" == text && "ALL" == selectedLogLevel) ||
+                ("ERR" == text && "ERROR" == selectedLogLevel) ||
+                ("WRN" == text && "WARNING" == selectedLogLevel) ||
+                ("INF" == text && "INFO" == selectedLogLevel)
+
+            UiStyle.styleToggleButton(activity, chip, isSel)
+            chip.textSize = 9.5f
+            chip.setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+            if (isSel && text == "ERR") {
+                chip.setTextColor(UiStyle.COLOR_DANGER)
+                chip.background = UiStyle.borderedRoundedDrawable(
+                    UiStyle.colorWithAlpha(UiStyle.COLOR_DANGER, 32),
+                    UiStyle.colorWithAlpha(UiStyle.COLOR_DANGER, 150),
+                    UiStyle.dp(activity, 1),
+                    UiStyle.dp(activity, 8)
+                )
+            } else if (isSel && text == "WRN") {
+                chip.setTextColor(UiStyle.COLOR_WARNING)
+                chip.background = UiStyle.borderedRoundedDrawable(
+                    UiStyle.colorWithAlpha(UiStyle.COLOR_WARNING, 30),
+                    UiStyle.colorWithAlpha(UiStyle.COLOR_WARNING, 150),
+                    UiStyle.dp(activity, 1),
+                    UiStyle.dp(activity, 8)
+                )
+            }
+        }
+    }
+
     fun onTabSelected() {
-        refreshServiceChips()
         updateLogLevelChips()
+        updateAutoButton()
         refreshDisplay()
         if (autoScrollEnabled) {
             logsScrollView?.postDelayed({ logsScrollView?.fullScroll(View.FOCUS_DOWN) }, 30)
@@ -233,128 +242,50 @@ class LogsScreen(
         }
     }
 
-    fun refreshServiceChips() {
-        val container = logServiceChipsContainer ?: return
-        container.removeAllViews()
-
-        val services = mutableListOf("ALL")
-        if (JellyfinBootstrapper.isInitialized(activity)) {
-            services.add("JELLYFIN")
-        }
-        if (services.none { it.equals(selectedLogService, ignoreCase = true) }) {
-            selectedLogService = "ALL"
-        }
-
-        for (svcName in services) {
-            val chip = Button(activity).apply {
-                text = svcName
-                textSize = 10f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                isAllCaps = true
-                minHeight = 0
-                minimumHeight = 0
-                minWidth = 0
-                minimumWidth = 0
-                setPadding(UiStyle.dp(activity, 10), UiStyle.dp(activity, 5), UiStyle.dp(activity, 10), UiStyle.dp(activity, 5))
-                stateListAnimator = null
-                setOnClickListener {
-                    selectedLogService = svcName
-                    updateServiceChipStyles()
-                    refreshDisplay()
-                }
-            }
-            container.addView(chip, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)).apply {
-                rightMargin = UiStyle.dp(activity, 6)
-            })
-        }
-        updateServiceChipStyles()
-    }
-
-    fun updateServiceChipStyles() {
-        val container = logServiceChipsContainer ?: return
-        val isRunning = controller?.state == JellyfinController.State.RUNNING
-        for (i in 0 until container.childCount) {
-            val chip = container.getChildAt(i) as? Button ?: continue
-            val text = chip.text.toString()
-            val isSel = text.equals(selectedLogService, ignoreCase = true)
-            val svcRunning = "ALL".equals(text, ignoreCase = true) || isRunning
-            val brandColor = if ("ALL".equals(text, ignoreCase = true)) Color.WHITE else 0xFF8B5CF6.toInt()
-
-            if (isSel) {
-                val fill = if (svcRunning && !"ALL".equals(text, ignoreCase = true)) brandColor else Color.WHITE
-                chip.background = UiStyle.borderedRoundedDrawable(fill, fill, UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
-                chip.setTextColor(Color.BLACK)
-            } else {
-                val stroke = if (svcRunning && !"ALL".equals(text, ignoreCase = true)) brandColor else Color.argb(20, 255, 255, 255)
-                chip.background = UiStyle.borderedRoundedDrawable(Color.BLACK, stroke, UiStyle.dp(activity, 1), UiStyle.dp(activity, 8))
-                chip.setTextColor(if (svcRunning && !"ALL".equals(text, ignoreCase = true)) brandColor else UiStyle.COLOR_MUTED_TEXT)
-            }
-        }
-    }
+    // Retained as safe no-ops for FishbowlActivity compatibility.
+    fun refreshServiceChips() {}
+    fun updateServiceChipStyles() {}
 
     fun refreshDisplay() {
         val output = logsOutputText ?: return
-        val ssb = SpannableStringBuilder()
-        var lineCount = 0
-
-        if ("ALL".equals(selectedLogService, ignoreCase = true)) {
-            if (controller != null && JellyfinBootstrapper.isInitialized(activity)) {
-                var jfLogs = if (showingDiskLog) controller.diskLogs else controller.logs
-                if (showingDiskLog && jfLogs.isNullOrEmpty()) jfLogs = controller.logs
-                if (!jfLogs.isNullOrEmpty()) {
-                    val lines = jfLogs.split("\n")
-                    val start = maxOf(0, lines.size - 120)
-                    for (i in start until lines.size) {
-                        appendColorizedLine(ssb, lines[i], "JELLYFIN")
-                        lineCount++
-                    }
-                }
-            }
-        } else if ("JELLYFIN".equals(selectedLogService, ignoreCase = true)) {
-            if (!JellyfinBootstrapper.isInitialized(activity)) {
-                output.text = "--- Jellyfin server runtime is not installed ---"
-                output.setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                logsStatusSubtitle?.text = "[JELLYFIN] - Not installed"
-                return
-            }
-            if (controller != null) {
-                var raw = if (showingDiskLog) controller.diskLogs else controller.logs
-                if (showingDiskLog && raw.isNullOrEmpty()) raw = controller.logs
-                if (!raw.isNullOrEmpty()) {
-                    val lines = raw.split("\n")
-                    val start = maxOf(0, lines.size - 250)
-                    for (i in start until lines.size) {
-                        appendColorizedLine(ssb, lines[i], "JELLYFIN")
-                        lineCount++
-                    }
-                }
-                if (lineCount == 0 && controller.preservedErrorCount > 0) {
-                    val errs = controller.preservedErrorLogs
-                    if (!errs.isNullOrEmpty()) {
-                        for (l in errs.split("\n")) {
-                            appendColorizedLine(ssb, l, "JELLYFIN")
-                            lineCount++
-                        }
-                    }
-                }
-            }
-        } else {
-            output.text = "--- Logs unavailable for [$selectedLogService] ---"
+        if (!JellyfinBootstrapper.isInitialized(activity)) {
+            output.text = "Jellyfin runtime is not installed."
             output.setTextColor(UiStyle.COLOR_MUTED_TEXT)
-            logsStatusSubtitle?.text = "[$selectedLogService] - Unavailable"
+            lastShownLineCount = 0
+            logsStatusSubtitle?.text = "Not installed"
             return
         }
 
+        val ssb = SpannableStringBuilder()
+        var lineCount = 0
+        val ctrl = controller
+        if (ctrl != null) {
+            val raw = if (showingDiskLog) ctrl.diskLogs else ctrl.logs
+            if (!raw.isNullOrEmpty()) {
+                val lines = raw.split("\n")
+                val start = maxOf(0, lines.size - 180)
+                for (i in start until lines.size) {
+                    if (appendLine(ssb, lines[i])) lineCount++
+                }
+            }
+        }
+
+        lastShownLineCount = lineCount
         if (ssb.isEmpty()) {
-            output.text = "--- No logs recorded for [$selectedLogService] with filter [$selectedLogLevel] ---"
+            output.gravity = Gravity.CENTER
+            output.text = when {
+                selectedLogLevel == "ALL" -> "Start Jellyfin to view live logs."
+                else -> "No $selectedLogLevel entries in this session."
+            }
             output.setTextColor(UiStyle.COLOR_MUTED_TEXT)
         } else {
+            output.gravity = Gravity.TOP or Gravity.START
             output.text = ssb
         }
 
-        logsStatusSubtitle?.text = "[$selectedLogService] - $lineCount lines ($selectedLogLevel) - Auto-scroll: ${if (autoScrollEnabled) "ON" else "OFF"}"
+        refreshFooterOnly()
 
-        if (autoScrollEnabled) {
+        if (autoScrollEnabled && ssb.isNotEmpty()) {
             logsScrollView?.postDelayed({
                 val sv = logsScrollView ?: return@postDelayed
                 val child = sv.getChildAt(0)
@@ -365,92 +296,71 @@ class LogsScreen(
         }
     }
 
-    private fun updateLogLevelChips() {
-        val container = logLevelChipsContainer ?: return
-        for (i in 0 until container.childCount) {
-            val chip = container.getChildAt(i) as? Button ?: continue
-            val text = chip.text.toString()
-            val isSel = ("ALL" == text && "ALL" == selectedLogLevel) ||
-                ("ERR" == text && "ERROR" == selectedLogLevel) ||
-                ("WRN" == text && "WARNING" == selectedLogLevel) ||
-                ("INF" == text && "INFO" == selectedLogLevel)
-
-            val chipColor = when (text) {
-                "ERR" -> UiStyle.COLOR_DANGER
-                "WRN" -> UiStyle.COLOR_WARNING
-                "INF" -> UiStyle.COLOR_SUCCESS
-                else -> Color.WHITE
-            }
-            if (isSel) {
-                chip.background = UiStyle.borderedRoundedDrawable(
-                    Color.argb(35, Color.red(chipColor), Color.green(chipColor), Color.blue(chipColor)),
-                    chipColor,
-                    UiStyle.dp(activity, 1),
-                    UiStyle.dp(activity, 6)
-                )
-                chip.setTextColor(chipColor)
-            } else {
-                chip.background = UiStyle.borderedRoundedDrawable(
-                    Color.BLACK,
-                    Color.argb(20, 255, 255, 255),
-                    UiStyle.dp(activity, 1),
-                    UiStyle.dp(activity, 6)
-                )
-                chip.setTextColor(UiStyle.COLOR_MUTED_TEXT)
-            }
-        }
+    private fun refreshFooterOnly() {
+        val autoLabel = if (autoScrollEnabled) "ON" else "OFF"
+        logsStatusSubtitle?.text = "$lastShownLineCount lines · $selectedLogLevel · Auto-scroll $autoLabel"
     }
 
-    private fun appendColorizedLine(ssb: SpannableStringBuilder, rawLine: String?, defaultTag: String) {
-        if (rawLine.isNullOrBlank()) return
+    private fun appendLine(ssb: SpannableStringBuilder, rawLine: String?): Boolean {
+        if (rawLine.isNullOrBlank()) return false
         var line = rawLine.trim()
-        var serviceTag = defaultTag
         if (line.startsWith("[JELLYFIN]")) {
-            val endTag = line.indexOf(']')
-            if (endTag > 0) {
-                serviceTag = line.substring(1, endTag).uppercase(Locale.ROOT)
-                line = line.substring(endTag + 1).trim()
+            val end = line.indexOf(']')
+            if (end > 0) line = line.substring(end + 1).trim()
+        }
+        if (line.isEmpty()) return false
+
+        // Detect severity before stripping level tags
+        val lower = line.lowercase(Locale.ROOT)
+        val level = when {
+            lower.contains("[err]") || lower.contains("[error]") || lower.contains("error:") ||
+                lower.contains("fail") || lower.contains("exception") || lower.contains("[ftl]") ||
+                lower.contains("fatal") -> "ERROR"
+            lower.contains("[wrn]") || lower.contains("[warn]") || lower.contains("warning:") -> "WARNING"
+            else -> "INFO"
+        }
+        if (selectedLogLevel != "ALL" && level != selectedLogLevel) return false
+
+        // Extract one clean HH:mm:ss timestamp if present
+        var shortTime: String? = null
+        val isoMatch = isoPrefixRegex.find(line)
+        if (isoMatch != null) {
+            shortTime = isoMatch.groupValues[1]
+            line = line.removeRange(isoMatch.range).trim()
+        } else {
+            val dupMatch = duplicatePrefixRegex.find(line)
+            if (dupMatch != null) {
+                shortTime = dupMatch.value.trim().take(8)
+                line = line.removeRange(dupMatch.range).trim()
             }
         }
 
-        val lower = line.lowercase(Locale.ROOT)
-        val levelBadge = when {
-            lower.contains("[err]") || lower.contains("[error]") || lower.contains("error:") ||
-                lower.contains("fail") || lower.contains("exception") || lower.contains("[ftl]") ||
-                lower.contains("fatal") -> "ERR"
-            lower.contains("[wrn]") || lower.contains("[warn]") || lower.contains("warning:") -> "WRN"
-            lower.contains("[dbg]") || lower.contains("[debug]") -> "DBG"
-            else -> "INF"
+        // Skip bare standalone timestamps with no message payload
+        if (line.matches(Regex("""^\d{2}:\d{2}:\d{2}$"""))) return false
+
+        // Remove redundant bracketed level/thread noise
+        line = bracketLevelThreadRegex.replace(line, "").trim()
+        if (line.isEmpty() || line.matches(Regex("""^\d{2}:\d{2}:\d{2}$"""))) return false
+
+        // Shorten verbose dot-separated C# class prefixes to just the component name
+        line = namespacePrefixRegex.replace(line, "$1: ")
+
+        if (ssb.isNotEmpty()) ssb.append("\n")
+        if (shortTime != null) {
+            val tStart = ssb.length
+            ssb.append(shortTime).append("  ")
+            ssb.setSpan(ForegroundColorSpan(UiStyle.COLOR_MUTED_TEXT), tStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
 
-        if ("ERROR" == selectedLogLevel && levelBadge != "ERR") return
-        if ("WARNING" == selectedLogLevel && levelBadge != "WRN" && levelBadge != "ERR") return
-        if ("INFO" == selectedLogLevel && levelBadge != "INF") return
-
-        val serviceColor = if ("ALL".equals(serviceTag, ignoreCase = true)) Color.WHITE else 0xFF8B5CF6.toInt()
-        val tagStart = ssb.length
-        ssb.append("[").append(serviceTag).append("] ")
-        val tagEnd = ssb.length
-        ssb.setSpan(ForegroundColorSpan(serviceColor), tagStart, tagEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        ssb.setSpan(StyleSpan(Typeface.BOLD), tagStart, tagEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-
-        val cleanLine = line
-            .replace("Microsoft.Hosting.Lifetime: ", "")
-            .replace("Jellyfin.Server.Implementations.ApplicationHost: ", "App: ")
-            .replace("Emby.Server.Implementations.HttpServer.HttpListenerHost: ", "Http: ")
-            .replace("Emby.Server.Implementations.IO.LibraryMonitor: ", "Library: ")
-            .replace("Emby.Server.Implementations.ScheduledTasks.TaskManager: ", "Task: ")
-
-        val lineStart = ssb.length
-        ssb.append(cleanLine).append("\n")
-        val lineEnd = ssb.length
-
-        val msgColor = when (levelBadge) {
-            "ERR" -> 0xFFFCA5A5.toInt()
-            "WRN" -> 0xFFFDE68A.toInt()
-            else -> 0xFFD4D4D8.toInt()
+        val mStart = ssb.length
+        ssb.append(line)
+        val color = when (level) {
+            "ERROR" -> 0xFFFCA5A5.toInt()
+            "WARNING" -> 0xFFFDE68A.toInt()
+            else -> 0xFFE4E4E7.toInt()
         }
-        ssb.setSpan(ForegroundColorSpan(msgColor), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        ssb.setSpan(ForegroundColorSpan(color), mStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return true
     }
 
     private fun isScrollAtBottom(): Boolean {

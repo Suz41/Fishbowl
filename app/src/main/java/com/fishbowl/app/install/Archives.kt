@@ -45,7 +45,7 @@ data class ExtractionResult(
  */
 object Archives {
     private const val TAG = "Archives"
-    private const val IO_BUFFER_SIZE = 65536
+    private const val IO_BUFFER_SIZE = 131072
     private const val LEGACY_TERMUX_PREFIX = "/data/data/com.termux/files/usr/"
     private const val FISHBOWL_PREFIX_DEFAULT = "/data/data/com.fishbowl.app/files/usr/"
 
@@ -335,7 +335,8 @@ object Archives {
                             }
                         }
                     }
-                    BufferedOutputStream(FileOutputStream(targetFile), IO_BUFFER_SIZE).use { out ->
+                    // buffer is already 128KB; write straight to FileOutputStream to avoid allocating a buffer per file
+                    FileOutputStream(targetFile).use { out ->
                         while (true) {
                             if (isCancelled?.invoke() == true) {
                                 throw InterruptedIOException("Runtime installation cancelled")
@@ -347,7 +348,8 @@ object Archives {
                         }
                     }
                     val mode = entry.mode
-                    if (mode != 0) {
+                    // Skip redundant chmod syscalls on non-executable plain files; always apply execute/special bits
+                    if (mode != 0 && ((mode and 0x49) != 0 || (mode and 0xE00) != 0)) {
                         posixOps.chmod(targetFile.getAbsolutePath(), mode)
                     }
                 }

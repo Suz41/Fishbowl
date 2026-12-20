@@ -70,14 +70,114 @@ object ElfCheck {
      */
     @JvmStatic
     fun parseElf64Needed(file: File): List<String> {
-        if (!file.isFile || file.length() < 64L || file.length() > 128L * 1024L * 1024L) {
+        val fileLen = file.length()
+        if (!file.isFile || fileLen < 64L || fileLen > 128L * 1024L * 1024L) {
             return emptyList()
         }
         return try {
             RandomAccessFile(file, "r").use { raf ->
-                val data = ByteArray(file.length().toInt())
-                raf.readFully(data)
-                parseElf64Needed(data)
+                val header = ByteArray(64)
+                raf.readFully(header)
+                if (header[0] != 0x7F.toByte() || header[1] != 'E'.code.toByte() ||
+                    header[2] != 'L'.code.toByte() || header[3] != 'F'.code.toByte() ||
+                    header[4] != 2.toByte() || header[5] != 1.toByte()
+                ) {
+                    return emptyList()
+                }
+                val hbb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+                val ePhoff = hbb.getLong(32)
+                val eShoff = hbb.getLong(40)
+                val ePhentsize = java.lang.Short.toUnsignedInt(hbb.getShort(54))
+                val ePhnum = java.lang.Short.toUnsignedInt(hbb.getShort(56))
+                val eShentsize = java.lang.Short.toUnsignedInt(hbb.getShort(58))
+                val eShnum = java.lang.Short.toUnsignedInt(hbb.getShort(60))
+
+                if (ePhoff < 0L || ePhentsize < 56 || ePhoff + ePhnum.toLong() * ePhentsize > fileLen) {
+                    return emptyList()
+                }
+                val phBytes = ByteArray(ePhnum * ePhentsize)
+                raf.seek(ePhoff)
+                raf.readFully(phBytes)
+                val phbb = ByteBuffer.wrap(phBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+                var dynOff = -1L
+                var dynSize = 0L
+                for (i in 0 until ePhnum) {
+                    val off = i * ePhentsize
+                    if (phbb.getInt(off) == 2) { // PT_DYNAMIC
+                        dynOff = phbb.getLong(off + 8)
+                        dynSize = phbb.getLong(off + 32)
+                        break
+                    }
+                }
+                if (dynOff < 0L || dynSize <= 0L || dynSize > 4L * 1024L * 1024L || dynOff + dynSize > fileLen) {
+                    return emptyList()
+                }
+                val dynBytes = ByteArray(dynSize.toInt())
+                raf.seek(dynOff)
+                raf.readFully(dynBytes)
+                val dynbb = ByteBuffer.wrap(dynBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+                var strTabVaddr = -1L
+                var strTabSize = 0L
+                val neededOffsets = ArrayList<Long>()
+                var pos = 0
+                while (pos + 16 <= dynBytes.size) {
+                    val tag = dynbb.getLong(pos)
+                    val value = dynbb.getLong(pos + 8)
+                    if (tag == 0L) break
+                    if (tag == 1L) neededOffsets.add(value)
+                    else if (tag == 5L) strTabVaddr = value
+                    else if (tag == 10L) strTabSize = value
+                    pos += 16
+                }
+                if (strTabVaddr < 0L || neededOffsets.isEmpty()) return emptyList()
+
+                var strFileOff = -1L
+                for (i in 0 until ePhnum) {
+                    val off = i * ePhentsize
+                    if (phbb.getInt(off) == 1) { // PT_LOAD
+                        val pOffset = phbb.getLong(off + 8)
+                        val pVaddr = phbb.getLong(off + 16)
+                        val pFilesz = phbb.getLong(off + 32)
+                        if (strTabVaddr >= pVaddr && strTabVaddr < pVaddr + pFilesz) {
+                            strFileOff = pOffset + (strTabVaddr - pVaddr)
+                            break
+                        }
+                    }
+                }
+                if (strFileOff < 0L && eShoff > 0L && eShentsize >= 64 && eShoff + eShnum.toLong() * eShentsize <= fileLen) {
+                    val shBytes = ByteArray(eShnum * eShentsize)
+                    raf.seek(eShoff)
+                    raf.readFully(shBytes)
+                    val shbb = ByteBuffer.wrap(shBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until eShnum) {
+                        val off = i * eShentsize
+                        if (shbb.getInt(off + 4) == 3 && shbb.getLong(off + 16) == strTabVaddr) {
+                            strFileOff = shbb.getLong(off + 24)
+                            break
+                        }
+                    }
+                }
+                if (strFileOff < 0L || strFileOff >= fileLen) return emptyList()
+                val readLen = if (strTabSize > 0L) minOf(strTabSize, fileLen - strFileOff, 4L * 1024L * 1024L) else minOf(fileLen - strFileOff, 262144L)
+                val strBytes = ByteArray(readLen.toInt())
+                raf.seek(strFileOff)
+                raf.readFully(strBytes)
+
+                val libs = ArrayList<String>(neededOffsets.size)
+                for (sOff in neededOffsets) {
+                    val start = sOff.toInt()
+                    if (start < 0 || start >= strBytes.size) continue
+                    var end = start
+                    while (end < strBytes.size && strBytes[end] != 0.toByte()) {
+                        end++
+                    }
+                    if (end > start) {
+                        libs.add(String(strBytes, start, end - start, StandardCharsets.UTF_8))
+                    }
+                }
+                libs
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to inspect ELF ${file.name}: ${t.message}")

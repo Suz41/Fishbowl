@@ -449,7 +449,7 @@ public class ProcessConcurrencyAndLifecycleStressTest {
     public void testManualReleaseTagValidationRegex() {
         // Valid semantic release tags
         String[] validTags = {
-                "v1.4.10-beta.2",
+                "v1.4.11-beta.1",
                 "v1.4.10",
                 "v1.4.9-beta.1",
                 "v1.0.0",
@@ -462,7 +462,7 @@ public class ProcessConcurrencyAndLifecycleStressTest {
 
         // Invalid, malicious, or malformed release tags
         String[] invalidTags = {
-                "1.4.10-beta.2",       // missing 'v' prefix
+                "1.4.11-beta.1",       // missing 'v' prefix
                 "v1.4",                // missing patch version
                 "v1.4.10; rm -rf /",   // command injection
                 "v1.4.10\" && echo 1", // quote injection

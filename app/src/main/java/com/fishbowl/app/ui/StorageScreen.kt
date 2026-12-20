@@ -141,9 +141,18 @@ class StorageScreen(private val activity: Activity) {
         val section = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
         }
-        section.addView(UiStyle.createSettingsSectionHeader(activity, "FISHBOWL STORAGE"))
 
-        val card = UiStyle.createSettingsSectionCard(activity)
+        val card = UiStyle.createSettingsSectionCard(activity).apply {
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.COLOR_CARD,
+                UiStyle.borderColor(),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 12)
+            )
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = UiStyle.dp(activity, 10)
+            }
+        }
 
         storageHeaderTitle = TextView(activity).apply {
             text = "Fishbowl Storage"
@@ -183,7 +192,8 @@ class StorageScreen(private val activity: Activity) {
             setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 2))
         }
 
-        val btnManage = UiStyle.createActionButton(activity, "MANAGE STORAGE", 0xFF18191E.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
+        val btnManage = UiStyle.createActionButton(activity, "MANAGE STORAGE", 0xFF18181B.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
+            UiStyle.styleSecondaryButton(activity, this, "MANAGE STORAGE")
             textSize = 10f
             setOnClickListener { openStorageHub(activity) }
         }
@@ -191,7 +201,8 @@ class StorageScreen(private val activity: Activity) {
 
         actionRow.addView(View(activity), LinearLayout.LayoutParams(UiStyle.dp(activity, 8), 1))
 
-        val btnClear = UiStyle.createActionButton(activity, "CLEAR CACHE", 0xFF1C1014.toInt(), 0xFFFDA4AF.toInt()).apply {
+        val btnClear = UiStyle.createActionButton(activity, "CLEAR CACHE", 0xFF231317.toInt(), 0xFFF43F5E.toInt()).apply {
+            UiStyle.styleDestructiveButton(activity, this, "CLEAR CACHE")
             textSize = 10f
             setOnClickListener { showClearCacheConfirmation() }
         }
@@ -359,12 +370,12 @@ class StorageScreen(private val activity: Activity) {
             ).apply {
                 isClickable = true
                 isFocusable = true
-                background = UiStyle.borderedRoundedDrawable(Color.TRANSPARENT, Color.argb(18, 255, 255, 255), UiStyle.dp(activity, 1), UiStyle.dp(activity, 6))
-                setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 4), UiStyle.dp(activity, 6), UiStyle.dp(activity, 4))
+                background = UiStyle.rowRippleDrawable(activity)
+                setPadding(UiStyle.dp(activity, 2), UiStyle.dp(activity, 8), UiStyle.dp(activity, 2), UiStyle.dp(activity, 8))
                 setOnClickListener { showRuntimeStorageBreakdownDialog(executor) }
             }
             legend.addView(runtimeItem)
-            legend.addView(UiStyle.createDivider(activity))
+            legend.addView(UiStyle.createHairlineDivider(activity))
 
             val jfItem = createStorageBreakdownItem(
                 0xFF8B5CF6.toInt(),
@@ -375,12 +386,12 @@ class StorageScreen(private val activity: Activity) {
             ).apply {
                 isClickable = true
                 isFocusable = true
-                background = UiStyle.borderedRoundedDrawable(Color.TRANSPARENT, Color.argb(18, 255, 255, 255), UiStyle.dp(activity, 1), UiStyle.dp(activity, 6))
-                setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 4), UiStyle.dp(activity, 6), UiStyle.dp(activity, 4))
+                background = UiStyle.rowRippleDrawable(activity)
+                setPadding(UiStyle.dp(activity, 2), UiStyle.dp(activity, 8), UiStyle.dp(activity, 2), UiStyle.dp(activity, 8))
                 setOnClickListener { showJellyfinDatabaseBreakdownDialog(executor) }
             }
             legend.addView(jfItem)
-            legend.addView(UiStyle.createDivider(activity))
+            legend.addView(UiStyle.createHairlineDivider(activity))
 
             val cacheItem = createStorageBreakdownItem(
                 0xFFF43F5E.toInt(),
@@ -391,8 +402,8 @@ class StorageScreen(private val activity: Activity) {
             ).apply {
                 isClickable = true
                 isFocusable = true
-                background = UiStyle.borderedRoundedDrawable(Color.TRANSPARENT, Color.argb(18, 255, 255, 255), UiStyle.dp(activity, 1), UiStyle.dp(activity, 6))
-                setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 4), UiStyle.dp(activity, 6), UiStyle.dp(activity, 4))
+                background = UiStyle.rowRippleDrawable(activity)
+                setPadding(UiStyle.dp(activity, 2), UiStyle.dp(activity, 8), UiStyle.dp(activity, 2), UiStyle.dp(activity, 8))
                 setOnClickListener { showCacheStorageBreakdownDialog(executor) }
             }
             legend.addView(cacheItem)
@@ -420,7 +431,7 @@ class StorageScreen(private val activity: Activity) {
 
             headerRow.addView(ImageView(activity).apply {
                 setImageResource(R.drawable.ic_storage)
-                setColorFilter(0xFF10B981.toInt())
+                setColorFilter(UiStyle.COLOR_PRIMARY_TEXT)
             }, LinearLayout.LayoutParams(UiStyle.dp(activity, 26), UiStyle.dp(activity, 26)))
 
             headerRow.addView(View(activity), LinearLayout.LayoutParams(UiStyle.dp(activity, 10), 1))
@@ -443,12 +454,11 @@ class StorageScreen(private val activity: Activity) {
 
             val isReadOnly = Environment.MEDIA_MOUNTED_READ_ONLY.equals(drive.state, ignoreCase = true)
             headerRow.addView(TextView(activity).apply {
-                text = if (isReadOnly) "READ-ONLY" else "MOUNTED (RW)"
-                textSize = 9.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setPadding(UiStyle.dp(activity, 8), UiStyle.dp(activity, 3), UiStyle.dp(activity, 8), UiStyle.dp(activity, 3))
-                background = UiStyle.roundedDrawable(if (isReadOnly) 0xFF332200.toInt() else 0xFF06331C.toInt(), UiStyle.dp(activity, 4))
-                setTextColor(if (isReadOnly) 0xFFF59E0B.toInt() else 0xFF10B981.toInt())
+                text = if (isReadOnly) "READ-ONLY" else "MOUNTED"
+                textSize = 10f
+                letterSpacing = 0.08f
+                typeface = Typeface.MONOSPACE
+                setTextColor(if (isReadOnly) UiStyle.COLOR_WARNING else Color.WHITE)
             })
             card.addView(headerRow)
 
@@ -463,7 +473,7 @@ class StorageScreen(private val activity: Activity) {
                         bottomMargin = UiStyle.dp(activity, 6)
                     }
                 }
-                addBarSegment(bar, usedBytes, drive.totalBytes, if (isReadOnly) 0xFFF59E0B.toInt() else 0xFF10B981.toInt())
+                addBarSegment(bar, usedBytes, drive.totalBytes, if (isReadOnly) UiStyle.COLOR_WARNING else Color.WHITE)
                 card.addView(bar)
 
                 card.addView(TextView(activity).apply {
@@ -479,7 +489,7 @@ class StorageScreen(private val activity: Activity) {
                 setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 2))
             }
 
-            val btnSync = UiStyle.createActionButton(activity, "SAFE EJECT / SYNC", 0xFF102A22.toInt(), 0xFF34D399.toInt()).apply {
+            val btnSync = UiStyle.createActionButton(activity, "SAFE EJECT / SYNC", 0xFF18191E.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
                 textSize = 10f
                 setOnClickListener { v ->
                     v.isEnabled = false
@@ -542,7 +552,7 @@ class StorageScreen(private val activity: Activity) {
                     })
                     addBreakdownIfNonZero(content, 0xFF512BD4.toInt(), ".NET 10 Runtime Engine", "Cross-platform CLR host (/usr/lib/dotnet)", dotnetBytes, usrBytes)
                     addBreakdownIfNonZero(content, 0xFFAB03A9.toInt(), "Jellyfin Server Core Binaries", "Server assembly DLLs & web assets (/usr/lib/jellyfin)", jfBinBytes, usrBytes)
-                    addBreakdownIfNonZero(content, 0xFF007808.toInt(), "FFmpeg Transcoding Engine", "Media encoding libraries & binaries (/usr/opt/jellyfin)", ffmpegBytes, usrBytes)
+                    addBreakdownIfNonZero(content, 0xFFF59E0B.toInt(), "FFmpeg Transcoding Engine", "Media encoding libraries & binaries (/usr/opt/jellyfin)", ffmpegBytes, usrBytes)
                     addBreakdownIfNonZero(content, UiStyle.COLOR_MUTED_TEXT, "Shared System Libraries", "Required runtime libraries & certificates (/usr)", baseSysBytes, usrBytes)
 
                     UiStyle.showOledDialog(activity, "Jellyfin Runtime & Binaries", "Itemized runtime storage usage", content, null, 0, null, "CLOSE", null)
