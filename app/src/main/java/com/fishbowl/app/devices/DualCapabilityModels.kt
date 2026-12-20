@@ -44,6 +44,83 @@ data class HardwareDecoderInfo(
 )
 
 /**
+ * Per-field detection provenance state for OSHI and combined native hardware reporting.
+ */
+enum class HardwareFieldStatus(val label: String) {
+    DETECTED("Detected"),
+    UNSUPPORTED("Unsupported"),
+    NOT_EXPOSED("Not exposed"),
+    PERMISSION_DENIED("Permission denied"),
+    DETECTION_FAILED("Detection failed")
+}
+
+data class HardwareFieldEntry(
+    val key: String,
+    val label: String,
+    val value: String,
+    val status: HardwareFieldStatus,
+    val provider: String
+)
+
+/**
+ * Structured Linux hardware & OS snapshot collected by [OshiHardwareInspector] using
+ * `com.github.oshi:oshi-common:7.9.0` native-free `/proc` and `/sys` collectors.
+ * Used strictly on the local Android Fishbowl host to complement Android native APIs.
+ */
+data class OshiHardwareSnapshot(
+    val detectedAtMs: Long,
+    val available: Boolean,
+    val status: HardwareFieldStatus,
+    val providerLabel: String = OshiHardwareInspector.PROVIDER_LABEL,
+    val errors: List<String> = emptyList(),
+    val cpuManufacturer: HardwareFieldEntry,
+    val cpuModel: HardwareFieldEntry,
+    val cpuArchitecture: HardwareFieldEntry,
+    val cpuCoreCounts: HardwareFieldEntry,
+    val cpuFrequency: HardwareFieldEntry,
+    val cpuIdentifier: HardwareFieldEntry,
+    val memoryTotal: HardwareFieldEntry,
+    val memoryAvailable: HardwareFieldEntry,
+    val memoryUsage: HardwareFieldEntry,
+    val kernelVersion: HardwareFieldEntry,
+    val osNameAndVersion: HardwareFieldEntry,
+    val osArchitecture: HardwareFieldEntry,
+    val systemUptime: HardwareFieldEntry,
+    val physicalDisks: HardwareFieldEntry,
+    val filesystems: HardwareFieldEntry,
+    val totalAndAvailableStorage: HardwareFieldEntry,
+    val networkInterfaces: HardwareFieldEntry,
+    val macAddresses: HardwareFieldEntry,
+    val linkSpeeds: HardwareFieldEntry,
+    val usbDevices: HardwareFieldEntry,
+    val graphicsAndDisplay: HardwareFieldEntry
+) {
+    fun allEntries(): List<HardwareFieldEntry> = listOf(
+        cpuManufacturer,
+        cpuModel,
+        cpuArchitecture,
+        cpuCoreCounts,
+        cpuFrequency,
+        cpuIdentifier,
+        memoryTotal,
+        memoryAvailable,
+        memoryUsage,
+        kernelVersion,
+        osNameAndVersion,
+        osArchitecture,
+        systemUptime,
+        physicalDisks,
+        filesystems,
+        totalAndAvailableStorage,
+        networkInterfaces,
+        macAddresses,
+        linkSpeeds,
+        usbDevices,
+        graphicsAndDisplay
+    )
+}
+
+/**
  * Pure physical hardware & display capabilities detected directly from the target device's OS
  * (local Android APIs, verified remote client native report, or verified fields from a direct LAN
  * device API). Never populated from Jellyfin playback streams or advertised client profiles.
@@ -74,7 +151,8 @@ data class NativeHardwareInfo(
     val audioOutputCapabilities: String = "Not exposed by this platform API",
     val firmwareVersion: String? = null,
     val panelTypeLabel: String? = null,
-    val notes: String? = null
+    val notes: String? = null,
+    val oshiHardware: OshiHardwareSnapshot? = null
 )
 
 /**

@@ -393,6 +393,52 @@ class DeviceDetailActivity : AppCompatActivity() {
         addInfoRow(panel, "HW Audio Decoders", audioList, src)
         addInfoRow(panel, "Audio Output", hw.audioOutputCapabilities, src)
 
+        hw.oshiHardware?.let { oshi ->
+            panel.addView(UiStyle.createHairlineDivider(this).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(10) }
+            })
+            val oshiTime = if (oshi.detectedAtMs > 0L) " · ${formatClock(oshi.detectedAtMs)}" else ""
+            panel.addView(TextView(this).apply {
+                text = "LINUX HARDWARE (${oshi.providerLabel} · ${oshi.status.label}$oshiTime)"
+                textSize = 9.5f
+                letterSpacing = 0.08f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(
+                    when (oshi.status) {
+                        HardwareFieldStatus.DETECTED -> UiStyle.COLOR_SUCCESS
+                        HardwareFieldStatus.PERMISSION_DENIED, HardwareFieldStatus.DETECTION_FAILED -> UiStyle.COLOR_WARNING
+                        else -> UiStyle.COLOR_MUTED_TEXT
+                    }
+                )
+                setPadding(0, dp(10), 0, dp(4))
+            })
+            oshi.allEntries().forEach { entry ->
+                val color = when (entry.status) {
+                    HardwareFieldStatus.DETECTED -> UiStyle.COLOR_PRIMARY_TEXT
+                    HardwareFieldStatus.PERMISSION_DENIED -> UiStyle.COLOR_WARNING
+                    HardwareFieldStatus.DETECTION_FAILED -> UiStyle.COLOR_DANGER
+                    else -> UiStyle.COLOR_MUTED_TEXT
+                }
+                addInfoRow(
+                    container = panel,
+                    label = entry.label,
+                    value = entry.value,
+                    sourceLabel = "${entry.provider} · ${entry.status.label}",
+                    valueColor = color
+                )
+            }
+            if (oshi.errors.isNotEmpty()) {
+                panel.addView(TextView(this).apply {
+                    text = "Provider notes: ${oshi.errors.joinToString("; ")}"
+                    textSize = 9.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(UiStyle.COLOR_WARNING)
+                    setPadding(0, dp(6), 0, 0)
+                })
+            }
+        }
+
         hw.notes?.let {
             panel.addView(UiStyle.createHairlineDivider(this).apply {
                 layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(8) }

@@ -36,10 +36,20 @@ object NativeDeviceDetector {
 
     const val NOT_EXPOSED = "Not exposed by this platform API"
 
-    class LocalAndroidCapabilityAdapter(private val context: Context) : NativeCapabilityAdapter {
+    class LocalAndroidCapabilityAdapter(
+        private val context: Context,
+        private val forceRefreshOshi: Boolean = false
+    ) : NativeCapabilityAdapter {
         override val platformName: String = "Android"
-        override fun detect(deviceId: String, nowMs: Long): NativeHardwareInfo =
-            detectLocalAndroid(context, deviceId, nowMs)
+        override fun detect(deviceId: String, nowMs: Long): NativeHardwareInfo {
+            val androidInfo = detectLocalAndroid(context, deviceId, nowMs)
+            val oshiSnapshot = try {
+                OshiHardwareInspector.inspectLocal(forceRefresh = forceRefreshOshi, nowMs = nowMs)
+            } catch (t: Throwable) {
+                OshiHardwareInspector.unsupportedSnapshot(nowMs, "OSHI initialization error: ${t.javaClass.simpleName}")
+            }
+            return mergeLocalWithOshi(androidInfo, oshiSnapshot)
+        }
     }
 
     class RemoteReportCapabilityAdapter(private val report: RemoteNativeDeviceReport) : NativeCapabilityAdapter {
@@ -72,7 +82,8 @@ object NativeDeviceDetector {
         val isLocal = AndroidLocalDeviceInspector.isSessionLocalFishbowlAndroid(session)
         if (isLocal) {
             return try {
-                val detected = LocalAndroidCapabilityAdapter(context).detect(deviceId, nowMs)
+                val detected = LocalAndroidCapabilityAdapter(context, forceRefreshOshi = forceProbeLan)
+                    .detect(deviceId, nowMs)
                 DeviceCapabilityStore.saveLastNativeHardwareInfo(context, deviceId, detected)
                 detected
             } catch (_: Throwable) {
@@ -281,6 +292,27 @@ object NativeDeviceDetector {
             hardwareAudioDecoders = hwAudio,
             audioOutputCapabilities = audioOutSummary,
             notes = "Display panel bit depth is not exposed by public Android Display APIs and is never inferred from HDR10 support."
+        )
+    }
+
+    /**
+     * Combines authoritative Android native API results with complementary OSHI Linux
+     * `/proc` and `/sys` hardware data without duplicating or overwriting Android display,
+     * HDR, refresh-rate, MediaCodecList, or AudioManager capabilities.
+     */
+    @JvmStatic
+    fun mergeLocalWithOshi(
+        androidInfo: NativeHardwareInfo,
+        oshi: OshiHardwareSnapshot
+    ): NativeHardwareInfo {
+        val mergedSource = if (oshi.available) {
+            "${androidInfo.sourceDetail} + ${oshi.providerLabel}"
+        } else {
+            androidInfo.sourceDetail
+        }
+        return androidInfo.copy(
+            sourceDetail = mergedSource,
+            oshiHardware = oshi
         )
     }
 

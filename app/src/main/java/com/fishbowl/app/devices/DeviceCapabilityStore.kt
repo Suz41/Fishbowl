@@ -549,6 +549,7 @@ object DeviceCapabilityStore {
         info.firmwareVersion?.let { obj.put("firmwareVersion", it) }
         info.panelTypeLabel?.let { obj.put("panelTypeLabel", it) }
         info.notes?.let { obj.put("notes", it) }
+        info.oshiHardware?.let { obj.put("oshiHardware", encodeOshiSnapshot(it)) }
         return obj.toString()
     }
 
@@ -583,7 +584,90 @@ object DeviceCapabilityStore {
                 audioOutputCapabilities = obj.optString("audioOutputCapabilities", NativeDeviceDetector.NOT_EXPOSED),
                 firmwareVersion = obj.optString("firmwareVersion", "").takeIf { it.isNotEmpty() },
                 panelTypeLabel = obj.optString("panelTypeLabel", "").takeIf { it.isNotEmpty() },
-                notes = obj.optString("notes", "").takeIf { it.isNotEmpty() }
+                notes = obj.optString("notes", "").takeIf { it.isNotEmpty() },
+                oshiHardware = obj.optJSONObject("oshiHardware")?.let { decodeOshiSnapshot(it) }
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun encodeOshiSnapshot(s: OshiHardwareSnapshot): JSONObject {
+        val obj = JSONObject()
+        obj.put("detectedAtMs", s.detectedAtMs)
+        obj.put("available", s.available)
+        obj.put("status", s.status.name)
+        obj.put("providerLabel", s.providerLabel)
+        obj.put("errors", org.json.JSONArray(s.errors))
+        val entriesObj = JSONObject()
+        for (e in s.allEntries()) {
+            val eo = JSONObject()
+            eo.put("key", e.key)
+            eo.put("label", e.label)
+            eo.put("value", e.value)
+            eo.put("status", e.status.name)
+            eo.put("provider", e.provider)
+            entriesObj.put(e.key, eo)
+        }
+        obj.put("entries", entriesObj)
+        return obj
+    }
+
+    private fun decodeOshiSnapshot(obj: JSONObject): OshiHardwareSnapshot? {
+        return try {
+            val status = HardwareFieldStatus.values().firstOrNull { it.name == obj.optString("status") }
+                ?: HardwareFieldStatus.DETECTION_FAILED
+            val provider = obj.optString("providerLabel", OshiHardwareInspector.PROVIDER_LABEL)
+            val errArr = obj.optJSONArray("errors")
+            val errs = ArrayList<String>()
+            if (errArr != null) {
+                for (i in 0 until errArr.length()) {
+                    val s = errArr.optString(i, "").trim()
+                    if (s.isNotEmpty()) errs.add(s)
+                }
+            }
+            val entriesObj = obj.optJSONObject("entries")
+            fun entry(key: String, label: String): HardwareFieldEntry {
+                val eo = entriesObj?.optJSONObject(key) ?: return HardwareFieldEntry(
+                    key, label, HardwareFieldStatus.NOT_EXPOSED.label, HardwareFieldStatus.NOT_EXPOSED, provider
+                )
+                val st = HardwareFieldStatus.values().firstOrNull { it.name == eo.optString("status") }
+                    ?: HardwareFieldStatus.NOT_EXPOSED
+                return HardwareFieldEntry(
+                    key = key,
+                    label = eo.optString("label", label),
+                    value = eo.optString("value", st.label),
+                    status = st,
+                    provider = eo.optString("provider", provider)
+                )
+            }
+            OshiHardwareSnapshot(
+                detectedAtMs = obj.optLong("detectedAtMs", 0L),
+                available = obj.optBoolean("available", false),
+                status = status,
+                providerLabel = provider,
+                errors = errs,
+                cpuManufacturer = entry("cpu_vendor", "CPU Manufacturer"),
+                cpuModel = entry("cpu_model", "Processor Model"),
+                cpuArchitecture = entry("cpu_arch", "CPU Architecture"),
+                cpuCoreCounts = entry("cpu_cores", "CPU Cores"),
+                cpuFrequency = entry("cpu_freq", "CPU Frequency"),
+                cpuIdentifier = entry("cpu_id", "CPU Identifier"),
+                memoryTotal = entry("mem_total", "Total Physical Memory"),
+                memoryAvailable = entry("mem_avail", "Available Memory"),
+                memoryUsage = entry("mem_usage", "Memory Usage"),
+                kernelVersion = entry("os_kernel", "Linux Kernel Version"),
+                osNameAndVersion = entry("os_name", "OS Name & Version"),
+                osArchitecture = entry("os_arch", "OS Architecture"),
+                systemUptime = entry("os_uptime", "System Uptime"),
+                physicalDisks = entry("storage_disks", "Physical Disks"),
+                filesystems = entry("storage_fs", "Filesystems"),
+                totalAndAvailableStorage = entry("storage_totals", "Total / Available Storage"),
+                networkInterfaces = entry("net_ifaces", "Network Interfaces"),
+                macAddresses = entry("net_mac", "MAC Addresses"),
+                linkSpeeds = entry("net_speed", "Link Speeds"),
+                usbDevices = entry("hw_usb", "USB Devices"),
+                graphicsAndDisplay = entry("hw_gpu", "Graphics / Display Devices")
             )
         } catch (_: Throwable) {
             null
