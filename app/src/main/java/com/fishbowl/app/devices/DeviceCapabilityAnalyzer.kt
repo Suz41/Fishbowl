@@ -132,21 +132,57 @@ object DeviceCapabilityAnalyzer {
         observedCaps: ObservedDeviceCapabilities? = null,
         lanProbe: LanDeviceProbeResult? = null
     ): DeviceCapabilityReport {
+        val deviceCapabilities = analyzeDeviceCapabilities(
+            session = session,
+            isLocalFishbowlHost = isLocalFishbowlHost,
+            localSnapshot = localSnapshot,
+            userSpecs = userSpecs,
+            lanProbe = lanProbe,
+            observedCaps = observedCaps,
+            nowMs = nowMs
+        )
+        val connection = buildConnectionInfo(session = session, nowMs = nowMs)
+        val playback = analyzeCurrentPlayback(
+            session = session,
+            nowPlayingStreamsOverride = nowPlayingStreamsOverride,
+            nowPlayingContainerOverride = nowPlayingContainerOverride
+        )
+        return DeviceCapabilityReport(
+            deviceCapabilities = deviceCapabilities,
+            connection = connection,
+            playbackCompatibility = playback,
+            generatedAtMs = nowMs
+        )
+    }
+
+    /**
+     * Analyzes only persistent device & display capabilities. Never reads active playback
+     * telemetry (NowPlayingItem, PlayState, or TranscodingInfo) and never overwrites hardware
+     * or profile capabilities with current media details.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun analyzeDeviceCapabilities(
+        session: JellyfinApiClient.SessionInfo,
+        isLocalFishbowlHost: Boolean,
+        localSnapshot: LocalDeviceHardwareSnapshot? = null,
+        userSpecs: UserConfirmedDeviceSpecs? = null,
+        lanProbe: LanDeviceProbeResult? = null,
+        observedCaps: ObservedDeviceCapabilities? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): DeviceCapabilitiesSnapshot {
         val effectiveLocal = if (isLocalFishbowlHost) localSnapshot else null
         val decoded = parseDecodedClientInfo(session)
         val baseline = if (effectiveLocal == null) resolveEngineBaseline(decoded.engineKey) else null
 
         val sourcesUsed = ArrayList<String>()
-        sourcesUsed.add("Jellyfin Sessions API")
+        sourcesUsed.add("Jellyfin Sessions API (Device Metadata)")
         if (decoded.rawSummary != null) {
             sourcesUsed.add("Decoded Client DeviceId")
         }
         val profile = session.clientProfileHints
         if (profile != null && profile.hasAnyProfileData) {
             sourcesUsed.add("Client DeviceProfile")
-        }
-        if (observedCaps != null) {
-            sourcesUsed.add("Observed Playback History")
         }
         if (effectiveLocal != null) {
             sourcesUsed.add("Android System APIs (Local Host)")
@@ -162,50 +198,31 @@ object DeviceCapabilityAnalyzer {
             sourcesUsed.add("User Confirmed Specs")
         }
 
-        val np = session.nowPlaying
-        val streams = nowPlayingStreamsOverride?.takeIf { it.isNotEmpty() } ?: np?.mediaStreams.orEmpty()
-        val srcContainer = normalizeContainer(nowPlayingContainerOverride ?: np?.container)
-        val srcVideo = streams.firstOrNull { it.type.equals("Video", ignoreCase = true) }
-        val srcAudio = streams.firstOrNull { it.type.equals("Audio", ignoreCase = true) && it.isDefault }
-            ?: streams.firstOrNull { it.type.equals("Audio", ignoreCase = true) }
-        val srcSub = streams.firstOrNull { it.type.equals("Subtitle", ignoreCase = true) && it.isDefault }
-            ?: streams.firstOrNull { it.type.equals("Subtitle", ignoreCase = true) }
-
-        val playMethodLower = session.playState?.playMethod?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val isDirectPlayingNow = np != null && playMethodLower == "directplay"
-        val isDirectStreamingNow = np != null && playMethodLower == "directstream"
-        val ti = session.transcodingInfo
-
-        val identity = buildIdentity(session, isLocalFishbowlHost, effectiveLocal, decoded, activeLanProbe, nowMs)
-        val videoCodecs = buildVideoCapabilities(profile, effectiveLocal, userSpecs, observedCaps, activeLanProbe, baseline, srcVideo, isDirectPlayingNow, isDirectStreamingNow, ti)
-        val audioPair = buildAudioCapabilities(profile, effectiveLocal, userSpecs, observedCaps, activeLanProbe, baseline, srcAudio, isDirectPlayingNow, isDirectStreamingNow, ti)
-        val display = buildDisplayCapabilities(effectiveLocal, userSpecs, observedCaps, activeLanProbe, srcVideo, isDirectPlayingNow)
-        val subtitles = buildSubtitleCapabilities(profile, userSpecs, observedCaps, baseline, srcSub, isDirectPlayingNow, ti)
-        val containers = buildContainerCapabilities(profile, userSpecs, observedCaps, activeLanProbe, baseline, srcContainer, isDirectPlayingNow)
-        val playback = buildPlaybackCompatibility(session, srcContainer, srcVideo, srcAudio, srcSub)
+        val identity = buildIdentity(session, isLocalFishbowlHost, effectiveLocal, decoded, activeLanProbe)
+        val videoCodecs = buildVideoCapabilities(profile, effectiveLocal, userSpecs, activeLanProbe, baseline)
+        val audioPair = buildAudioCapabilities(profile, effectiveLocal, userSpecs, activeLanProbe, baseline)
+        val display = buildDisplayCapabilities(effectiveLocal, userSpecs, activeLanProbe)
+        val subtitles = buildSubtitleCapabilities(profile, userSpecs, baseline)
+        val containers = buildContainerCapabilities(profile, userSpecs, activeLanProbe, baseline)
 
         val limitations = when {
             effectiveLocal != null ->
-                "Local Android codecs, display modes, HDR flags, and output audio capabilities are detected directly from this device. Remote playback quirks remain subject to player configuration."
+                "Local Android codecs, display modes, HDR flags, and output audio capabilities are detected directly from this device. Active playback never alters hardware specs."
             baseline != null ->
-                "Jellyfin does not return DeviceProfile in GET /Sessions. Baseline codec and container entries are labeled Inferred (${baseline.label}); live playback updates them to Reported. Panel HDR, colour gamut, Atmos, and HDMI passthrough stay Unknown unless observed or confirmed manually."
+                "Jellyfin does not return DeviceProfile in GET /Sessions. Baseline codec and container entries are labeled Inferred (${baseline.label}). Panel HDR, colour gamut, Atmos, and HDMI passthrough stay Unknown unless detected natively or confirmed manually."
             profile != null && profile.hasAnyProfileData ->
-                "Capabilities reflect Jellyfin's reported client profile plus active playback telemetry. Panel HDR, colour gamut, and bitstream passthrough remain Unknown unless reported or confirmed manually."
+                "Capabilities reflect Jellyfin's reported Client DeviceProfile and native device detection. Panel HDR, colour gamut, and bitstream passthrough remain Unknown unless reported or confirmed manually."
             else ->
-                "Jellyfin did not expose a full client DeviceProfile for this session. Only reported session metadata, observed playback history, and any user-confirmed specs are shown; unverified hardware fields remain Unknown."
+                "Device capabilities reflect only native hardware/LAN probes, exposed Client DeviceProfile, and user-confirmed specs. Missing capabilities stay Unknown and are never inferred from currently playing media."
         }
 
-        return DeviceCapabilityReport(
+        return DeviceCapabilitiesSnapshot(
             identityKey = buildIdentityKey(session),
             clientVersion = session.applicationVersion ?: "Unknown",
-            sessionId = session.id,
             generatedAtMs = nowMs,
             identity = identity,
             sourcesUsed = sourcesUsed,
             playableMediaTypes = session.playableMediaTypes,
-            supportedCommandsCount = session.supportedCommands.size,
-            supportsRemoteControl = session.supportsRemoteControl,
-            supportsMediaControl = session.supportsMediaControl,
             maxStreamingBitrate = profile?.maxStreamingBitrate,
             videoCodecs = videoCodecs,
             audioCodecs = audioPair.first,
@@ -213,9 +230,72 @@ object DeviceCapabilityAnalyzer {
             display = display,
             subtitles = subtitles,
             containers = containers,
-            playbackCompatibility = playback,
+            observedHistory = observedCaps,
             limitationsNote = limitations
         )
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun buildConnectionInfo(
+        session: JellyfinApiClient.SessionInfo,
+        nowMs: Long = System.currentTimeMillis(),
+        disconnected: Boolean = false
+    ): ConnectionSessionInfo {
+        val connType = HomeJellyfinFormatter.inferConnectionType(session.remoteEndPoint) ?: "Unknown"
+        val ip = HomeJellyfinFormatter.formatCleanIp(session.remoteEndPoint) ?: "Unknown"
+        val status = when {
+            disconnected -> "Disconnected"
+            session.nowPlaying != null -> if (session.playState?.isPaused == true) "Paused" else "Playing"
+            session.isActive -> "Active (Idle)"
+            else -> "Inactive"
+        }
+        val lastActivity = HomeJellyfinFormatter.formatRelativeActivity(session.lastActivityEpochMs, nowMs) ?: "Unknown"
+        return ConnectionSessionInfo(
+            sessionId = session.id,
+            userName = session.userName ?: "Unknown",
+            connectionType = connType,
+            ipAddress = ip,
+            connectionStatus = status,
+            lastActivityLabel = lastActivity,
+            supportsRemoteControl = session.supportsRemoteControl,
+            supportsMediaControl = session.supportsMediaControl,
+            supportedCommandsCount = session.supportedCommands.size
+        )
+    }
+
+    /**
+     * Analyzes only current playback (Now Playing) from Jellyfin session telemetry.
+     * Performs zero hardware or LAN rediscovery and never modifies persistent device specs.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun analyzeCurrentPlayback(
+        session: JellyfinApiClient.SessionInfo,
+        nowPlayingStreamsOverride: List<JellyfinApiClient.MediaStreamInfo>? = null,
+        nowPlayingContainerOverride: String? = null
+    ): PlaybackCompatibilityReport {
+        val np = session.nowPlaying ?: return PlaybackCompatibilityReport(
+            hasActivePlayback = false,
+            playbackStatus = "Idle",
+            verdictLabel = "Nothing Playing",
+            explanation = "No active playback on this device."
+        )
+        val streams = nowPlayingStreamsOverride?.takeIf { it.isNotEmpty() } ?: np.mediaStreams
+        val srcContainer = normalizeContainer(nowPlayingContainerOverride ?: np.container)
+        val ps = session.playState
+        val srcVideo = streams.firstOrNull { it.type.equals("Video", ignoreCase = true) }
+        val audioStreams = streams.filter { it.type.equals("Audio", ignoreCase = true) }
+        val srcAudio = ps?.audioStreamIndex?.let { idx -> audioStreams.firstOrNull { it.index == idx } }
+            ?: audioStreams.firstOrNull { it.isDefault }
+            ?: audioStreams.firstOrNull()
+        val subStreams = streams.filter { it.type.equals("Subtitle", ignoreCase = true) }
+        val srcSub = when (val subIdx = ps?.subtitleStreamIndex) {
+            -1 -> null
+            null -> subStreams.firstOrNull { it.isDefault }
+            else -> subStreams.firstOrNull { it.index == subIdx } ?: subStreams.firstOrNull { it.isDefault }
+        }
+        return buildPlaybackCompatibility(session, np, srcContainer, srcVideo, srcAudio, srcSub)
     }
 
     private fun buildIdentity(
@@ -223,8 +303,7 @@ object DeviceCapabilityAnalyzer {
         isLocal: Boolean,
         local: LocalDeviceHardwareSnapshot?,
         decoded: DecodedClientInfo,
-        lanProbe: LanDeviceProbeResult?,
-        nowMs: Long
+        lanProbe: LanDeviceProbeResult?
     ): DeviceIdentityInfo {
         val category = decoded.category ?: HomeJellyfinFormatter.inferDeviceType(session.client, session.deviceName)
         val combined = "${session.client} ${session.deviceName}".lowercase(Locale.ROOT)
@@ -256,22 +335,6 @@ object DeviceCapabilityAnalyzer {
         }
         val model = local?.model ?: lanProbe?.model?.takeIf { it != "Unknown" } ?: "Unknown"
         val osVersion = local?.osVersion ?: decoded.osVersion ?: "Unknown"
-        val connType = HomeJellyfinFormatter.inferConnectionType(session.remoteEndPoint) ?: "Unknown"
-        val ip = HomeJellyfinFormatter.formatCleanIp(session.remoteEndPoint) ?: "Unknown"
-        val status = if (session.nowPlaying != null) {
-            if (session.playState?.isPaused == true) "Paused" else "Playing"
-        } else if (session.isActive) {
-            "Active (Idle)"
-        } else {
-            "Inactive"
-        }
-        val lastActivity = HomeJellyfinFormatter.formatRelativeActivity(session.lastActivityEpochMs, nowMs) ?: "Unknown"
-        val playbackState = if (session.nowPlaying != null) {
-            val pm = HomeJellyfinFormatter.formatPlayMethodLabel(session.playState?.playMethod) ?: "Unknown method"
-            "${if (session.playState?.isPaused == true) "Paused" else "Playing"} ($pm)"
-        } else {
-            "Idle"
-        }
         return DeviceIdentityInfo(
             deviceName = session.deviceName,
             manufacturer = manufacturer,
@@ -282,12 +345,6 @@ object DeviceCapabilityAnalyzer {
             clientName = session.client,
             clientVersion = session.applicationVersion ?: "Unknown",
             deviceId = session.deviceId.ifBlank { "Unknown" },
-            userName = session.userName ?: "Unknown",
-            connectionType = connType,
-            ipAddress = ip,
-            connectionStatus = status,
-            lastActivityLabel = lastActivity,
-            playbackState = playbackState,
             isLocalFishbowlHost = isLocal,
             decodedRuntime = decoded.runtime,
             decodedDeviceInfo = decoded.rawSummary
@@ -298,43 +355,18 @@ object DeviceCapabilityAnalyzer {
         profile: JellyfinApiClient.ClientProfileHints?,
         local: LocalDeviceHardwareSnapshot?,
         userSpecs: UserConfirmedDeviceSpecs?,
-        observed: ObservedDeviceCapabilities?,
         lanProbe: LanDeviceProbeResult?,
-        baseline: EngineBaseline?,
-        srcVideo: JellyfinApiClient.MediaStreamInfo?,
-        isDirectPlaying: Boolean,
-        isDirectStreaming: Boolean,
-        ti: JellyfinApiClient.TranscodingInfoDetails?
+        baseline: EngineBaseline?
     ): List<VideoCodecCapability> {
-        val srcKey = normalizeVideoCodec(srcVideo?.codec)
         val out = ArrayList<VideoCodecCapability>()
         for ((key, label) in VIDEO_CODEC_CATALOG) {
             val manual = userSpecs?.videoCodecs?.get(key)
             val hwProbe = local?.videoDecoders?.get(key)
             val lProbe = lanProbe?.videoCodecs?.get(key)
             val inProfile = profile?.directPlayVideoCodecs?.any { normalizeVideoCodec(it) == key } == true
-            val obsStatus = observed?.videoCodecs?.get(key)
             val baseEntry = baseline?.video?.get(key)
-            val isCurrentlyDirect = srcKey == key && (isDirectPlaying || (isDirectStreaming && ti?.isVideoDirect == true))
-            val isCurrentlyTranscoded = srcKey == key && ti?.isVideoDirect == false
 
             val cap = when {
-                isCurrentlyDirect -> VideoCodecCapability(
-                    codecKey = key,
-                    displayName = label,
-                    status = CapabilityStatus.CURRENTLY_USED,
-                    provenance = DataProvenance.REPORTED,
-                    decodingMode = hwProbe?.let { if (it.isHardware) "Hardware" else "Software" } ?: "Unknown",
-                    maxProfile = hwProbe?.maxProfileLabel ?: srcVideo?.profile ?: "Unknown",
-                    maxBitDepth = hwProbe?.maxBitDepth?.let { "${it}-bit" } ?: srcVideo?.bitDepth?.let { "${it}-bit" } ?: "Unknown",
-                    maxChroma = "Unknown",
-                    maxResolution = formatProbeRes(hwProbe) ?: formatStreamRes(srcVideo),
-                    maxFrameRate = hwProbe?.maxFrameRate?.let { "${it.toInt()} fps" } ?: HomeJellyfinFormatter.formatFrameRate(srcVideo?.frameRate) ?: "Unknown",
-                    directPlay = if (isDirectPlaying) "Yes" else "Partial (Direct Stream)",
-                    directStream = "Yes",
-                    transcodeRequired = "No",
-                    note = "Actively playing without video transcoding."
-                )
                 manual != null -> VideoCodecCapability(
                     codecKey = key,
                     displayName = label,
@@ -359,16 +391,6 @@ object DeviceCapabilityAnalyzer {
                     directStream = "Supported",
                     transcodeRequired = "No (within limits)"
                 )
-                isCurrentlyTranscoded -> VideoCodecCapability(
-                    codecKey = key,
-                    displayName = label,
-                    status = CapabilityStatus.UNSUPPORTED,
-                    provenance = DataProvenance.REPORTED,
-                    directPlay = "No (current stream transcoded)",
-                    directStream = "No",
-                    transcodeRequired = "Yes",
-                    note = "Current playback is transcoding video from $label to ${ti?.videoCodec?.uppercase(Locale.ROOT) ?: "compatible format"}."
-                )
                 inProfile -> VideoCodecCapability(
                     codecKey = key,
                     displayName = label,
@@ -378,16 +400,6 @@ object DeviceCapabilityAnalyzer {
                     directStream = "Reported",
                     transcodeRequired = "No",
                     note = "Listed in client's Jellyfin DirectPlayProfile."
-                )
-                obsStatus != null -> VideoCodecCapability(
-                    codecKey = key,
-                    displayName = label,
-                    status = obsStatus,
-                    provenance = DataProvenance.REPORTED,
-                    directPlay = if (obsStatus == CapabilityStatus.SUPPORTED) "Observed Direct/Remux" else "No (observed transcode)",
-                    directStream = if (obsStatus == CapabilityStatus.SUPPORTED) "Observed" else "No",
-                    transcodeRequired = if (obsStatus == CapabilityStatus.UNSUPPORTED) "Yes" else "No",
-                    note = "Observed during prior playback on this device (${observed.lastMediaSummary ?: "history"})."
                 )
                 lProbe != null -> VideoCodecCapability(
                     codecKey = key,
@@ -427,7 +439,7 @@ object DeviceCapabilityAnalyzer {
                     displayName = label,
                     status = CapabilityStatus.UNKNOWN,
                     provenance = DataProvenance.UNKNOWN,
-                    note = "Not advertised by Jellyfin session; not assumed from container support."
+                    note = "Not detected on device or advertised in Client DeviceProfile."
                 )
             }
             out.add(cap)
@@ -451,46 +463,19 @@ object DeviceCapabilityAnalyzer {
         profile: JellyfinApiClient.ClientProfileHints?,
         local: LocalDeviceHardwareSnapshot?,
         userSpecs: UserConfirmedDeviceSpecs?,
-        observed: ObservedDeviceCapabilities?,
         lanProbe: LanDeviceProbeResult?,
-        baseline: EngineBaseline?,
-        srcAudio: JellyfinApiClient.MediaStreamInfo?,
-        isDirectPlaying: Boolean,
-        isDirectStreaming: Boolean,
-        ti: JellyfinApiClient.TranscodingInfoDetails?
+        baseline: EngineBaseline?
     ): Pair<List<AudioCodecCapability>, AudioSummaryInfo> {
-        val srcKey = normalizeAudioCodec(srcAudio?.codec)
-        val isAtmosSource = srcAudio?.let {
-            it.title.orEmpty().contains("atmos", ignoreCase = true) ||
-                it.profile.orEmpty().contains("atmos", ignoreCase = true) ||
-                it.displayTitle.orEmpty().contains("atmos", ignoreCase = true)
-        } == true
-
         val list = ArrayList<AudioCodecCapability>()
         for ((key, label) in AUDIO_CODEC_CATALOG) {
             val manual = userSpecs?.audioCodecs?.get(key)
             val probe = local?.audioDecoders?.get(key)
             val hasPassthrough = local?.passthroughEncodings?.contains(key) == true
             val inProfile = profile?.directPlayAudioCodecs?.any { normalizeAudioCodec(it) == key } == true
-            val obsStatus = observed?.audioCodecs?.get(key)
             val lProbe = lanProbe?.audioCodecs?.get(key)
             val baseEntry = baseline?.audio?.get(key)
-            val isCurrentlyDirect = ((srcKey == key) || (key == "atmos" && isAtmosSource)) &&
-                (isDirectPlaying || (isDirectStreaming && ti?.isAudioDirect == true))
-            val isCurrentlyTranscoded = srcKey == key && ti?.isAudioDirect == false
 
             val cap = when {
-                isCurrentlyDirect -> AudioCodecCapability(
-                    codecKey = key,
-                    displayName = label,
-                    status = CapabilityStatus.CURRENTLY_USED,
-                    provenance = DataProvenance.REPORTED,
-                    decodingSupport = if (probe != null) "Detected" else "Direct Playback Active",
-                    passthroughSupport = if (hasPassthrough) "Supported (AudioDeviceInfo)" else "Unknown",
-                    maxChannels = srcAudio?.channels?.let { formatChannelLabel(it) } ?: "Unknown",
-                    sampleRates = srcAudio?.sampleRate?.let { formatSampleRate(it) } ?: "Unknown",
-                    transcodeRequired = "No"
-                )
                 manual != null -> AudioCodecCapability(
                     codecKey = key,
                     displayName = label,
@@ -543,15 +528,6 @@ object DeviceCapabilityAnalyzer {
                     bitDepths = local?.supportedBitDepths?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Unknown",
                     transcodeRequired = "No"
                 )
-                isCurrentlyTranscoded -> AudioCodecCapability(
-                    codecKey = key,
-                    displayName = label,
-                    status = CapabilityStatus.UNSUPPORTED,
-                    provenance = DataProvenance.REPORTED,
-                    decodingSupport = "Transcoded on server",
-                    transcodeRequired = "Yes",
-                    note = "Current playback is transcoding audio to ${ti?.audioCodec?.uppercase(Locale.ROOT) ?: "compatible codec"}."
-                )
                 inProfile -> AudioCodecCapability(
                     codecKey = key,
                     displayName = label,
@@ -560,16 +536,6 @@ object DeviceCapabilityAnalyzer {
                     decodingSupport = "Reported in DeviceProfile",
                     passthroughSupport = "Unknown",
                     transcodeRequired = "No"
-                )
-                obsStatus != null -> AudioCodecCapability(
-                    codecKey = key,
-                    displayName = label,
-                    status = obsStatus,
-                    provenance = DataProvenance.REPORTED,
-                    decodingSupport = if (obsStatus == CapabilityStatus.SUPPORTED) "Observed Direct Copy" else "Observed Server Transcode",
-                    passthroughSupport = "Unknown",
-                    transcodeRequired = if (obsStatus == CapabilityStatus.UNSUPPORTED) "Yes" else "No",
-                    note = "Observed during prior playback on this device (${observed.lastMediaSummary ?: "history"})."
                 )
                 lProbe != null -> AudioCodecCapability(
                     codecKey = key,
@@ -649,24 +615,11 @@ object DeviceCapabilityAnalyzer {
     private fun buildDisplayCapabilities(
         local: LocalDeviceHardwareSnapshot?,
         userSpecs: UserConfirmedDeviceSpecs?,
-        observed: ObservedDeviceCapabilities?,
-        lanProbe: LanDeviceProbeResult?,
-        srcVideo: JellyfinApiClient.MediaStreamInfo?,
-        isDirectPlaying: Boolean
+        lanProbe: LanDeviceProbeResult?
     ): DisplayCapabilitiesInfo {
-        val srcRange = "${srcVideo?.videoRangeType.orEmpty()} ${srcVideo?.videoRange.orEmpty()}".lowercase(Locale.ROOT)
         val hdrList = HDR_CATALOG.map { (key, label) ->
             val manual = userSpecs?.hdrFormats?.get(key)
-            val obsStatus = observed?.hdrFormats?.get(key)
             val lanStatus = lanProbe?.hdrFormats?.get(key)
-            val currentlyUsed = isDirectPlaying && srcVideo != null && when (key) {
-                "hdr10plus" -> srcRange.contains("hdr10+") || srcRange.contains("hdr10plus")
-                "hdr10" -> srcRange.contains("hdr10") && !srcRange.contains("plus") && !srcRange.contains("+")
-                "dolbyvision" -> srcRange.contains("dovi") || srcRange.contains("dolby")
-                "hlg" -> srcRange.contains("hlg")
-                "sdr" -> srcRange.isBlank() || srcRange.contains("sdr")
-                else -> false
-            }
             val localFlag = when (key) {
                 "hdr10" -> local?.hdr10Supported
                 "hdr10plus" -> local?.hdr10PlusSupported
@@ -676,19 +629,10 @@ object DeviceCapabilityAnalyzer {
                 else -> null
             }
             when {
-                currentlyUsed -> HdrFormatCapability(
-                    formatKey = key,
-                    displayName = label,
-                    status = CapabilityStatus.CURRENTLY_USED,
-                    provenance = DataProvenance.REPORTED,
-                    profiles = if (key == "dolbyvision") srcVideo?.videoRangeType else null,
-                    note = "Actively playing in this dynamic range."
-                )
                 manual != null -> HdrFormatCapability(key, label, manual, DataProvenance.USER_CONFIRMED)
                 localFlag == true -> HdrFormatCapability(key, label, CapabilityStatus.SUPPORTED, DataProvenance.DETECTED)
                 localFlag == false -> HdrFormatCapability(key, label, CapabilityStatus.UNSUPPORTED, DataProvenance.DETECTED)
                 lanStatus != null -> HdrFormatCapability(key, label, lanStatus, DataProvenance.REPORTED, note = "Reported natively by TV API.")
-                obsStatus != null -> HdrFormatCapability(key, label, obsStatus, DataProvenance.REPORTED, note = "Observed during prior Direct Play.")
                 else -> HdrFormatCapability(key, label, CapabilityStatus.UNKNOWN, DataProvenance.UNKNOWN)
             }
         }
@@ -709,7 +653,7 @@ object DeviceCapabilityAnalyzer {
         } else "Unknown"
         val refresh = local?.refreshRatesHz?.takeIf { it.isNotEmpty() }?.joinToString(", ") { "${it} Hz" } ?: "Unknown"
         val maxFps = local?.maxFrameRate?.let { "${it} fps" } ?: "Unknown"
-        val gamuts = if (local?.wideColorGamut == true) "Rec.709, DCI-P3 (Wide Gamut)" else if (local != null) "Rec.709 (standard gamut)" else "Unknown"
+        val gamuts = if (local?.wideColorGamut == true) "Rec.709, DCI-P3 (Wide Colour Gamut)" else if (local != null) "Rec.709 (Standard Gamut)" else "Unknown"
         val depth = when {
             local?.hdr10Supported == true || local?.dolbyVisionSupported == true -> "8-bit, 10-bit"
             local != null -> "8-bit (10-bit panel output Unknown)"
@@ -723,7 +667,7 @@ object DeviceCapabilityAnalyzer {
             aspectRatios = aspects,
             refreshRates = refresh,
             maxFrameRate = maxFps,
-            sdrStatus = if (local != null) CapabilityStatus.SUPPORTED else (userSpecs?.hdrFormats?.get("sdr") ?: observed?.hdrFormats?.get("sdr") ?: CapabilityStatus.UNKNOWN),
+            sdrStatus = if (local != null) CapabilityStatus.SUPPORTED else (userSpecs?.hdrFormats?.get("sdr") ?: CapabilityStatus.UNKNOWN),
             hdrFormats = hdrList,
             colourDepths = depth,
             colourGamuts = gamuts,
@@ -732,13 +676,13 @@ object DeviceCapabilityAnalyzer {
             provenance = when {
                 local != null -> DataProvenance.DETECTED
                 userSpecs?.maxResolution != null || userSpecs?.hdrFormats?.isNotEmpty() == true -> DataProvenance.USER_CONFIRMED
-                lanProbe?.reportedResolution != null || lanProbe?.hdrFormats?.isNotEmpty() == true || observed?.hdrFormats?.isNotEmpty() == true -> DataProvenance.REPORTED
+                lanProbe?.reportedResolution != null || lanProbe?.hdrFormats?.isNotEmpty() == true -> DataProvenance.REPORTED
                 else -> DataProvenance.UNKNOWN
             },
             note = when {
                 local != null -> null
                 lanProbe?.reportedResolution != null -> "Resolution reported natively via ${lanProbe.protocolSources.joinToString(", ")}; panel gamut and tone mapping stay Unknown."
-                else -> "Panel resolution, HDR, gamut, and tone mapping stay Unknown unless exposed by a local HDMI/Cast display, Smart TV LAN API, or active playback."
+                else -> "Panel resolution, HDR, colour depth, and colour space stay Unknown unless exposed by a local HDMI/Cast display, Smart TV LAN API, or user-confirmed specs."
             }
         )
     }
@@ -746,45 +690,17 @@ object DeviceCapabilityAnalyzer {
     private fun buildSubtitleCapabilities(
         profile: JellyfinApiClient.ClientProfileHints?,
         userSpecs: UserConfirmedDeviceSpecs?,
-        observed: ObservedDeviceCapabilities?,
-        baseline: EngineBaseline?,
-        srcSub: JellyfinApiClient.MediaStreamInfo?,
-        isDirectPlaying: Boolean,
-        ti: JellyfinApiClient.TranscodingInfoDetails?
+        baseline: EngineBaseline?
     ): List<SubtitleCapability> {
-        val srcKey = normalizeSubtitleFormat(srcSub?.codec)
-        val burnInReason = ti?.transcodeReasons?.any { it.contains("Subtitle", ignoreCase = true) } == true
         return SUBTITLE_CATALOG.map { (key, label) ->
             val manual = userSpecs?.subtitleFormats?.get(key)
-            val obsStatus = observed?.subtitleFormats?.get(key)
             val baseEntry = baseline?.subtitles?.get(key)
             val dp = profile?.directPlaySubtitles?.any { normalizeSubtitleFormat(it) == key } == true
             val ext = profile?.externalSubtitleFormats?.any { normalizeSubtitleFormat(it) == key } == true
             val burn = profile?.burnInSubtitleFormats?.any { normalizeSubtitleFormat(it) == key } == true
             val isImage = key in setOf("pgs", "vobsub", "dvbsub", "image_based")
-            val isCurrent = srcKey == key
 
             when {
-                isCurrent && burnInReason -> SubtitleCapability(
-                    formatKey = key,
-                    displayName = label,
-                    status = CapabilityStatus.PARTIAL,
-                    provenance = DataProvenance.REPORTED,
-                    renderingMethod = "Server-side burn-in",
-                    directPlay = "No",
-                    transcodeRequirement = "Yes (video transcode for burn-in)",
-                    note = "Active session reports subtitle-triggered transcoding."
-                )
-                isCurrent && isDirectPlaying -> SubtitleCapability(
-                    formatKey = key,
-                    displayName = label,
-                    status = CapabilityStatus.CURRENTLY_USED,
-                    provenance = DataProvenance.REPORTED,
-                    renderingMethod = "Client-side rendering",
-                    directPlay = "Yes",
-                    forcedSupport = if (srcSub?.isForced == true) "Active (Forced)" else "Unknown",
-                    transcodeRequirement = "No"
-                )
                 manual != null -> SubtitleCapability(
                     formatKey = key,
                     displayName = label,
@@ -811,16 +727,6 @@ object DeviceCapabilityAnalyzer {
                     directPlay = "No",
                     transcodeRequirement = "Yes (burn-in required)"
                 )
-                obsStatus != null -> SubtitleCapability(
-                    formatKey = key,
-                    displayName = label,
-                    status = obsStatus,
-                    provenance = DataProvenance.REPORTED,
-                    renderingMethod = if (obsStatus == CapabilityStatus.SUPPORTED) "Client-side (observed)" else "Server-side burn-in (observed)",
-                    directPlay = if (obsStatus == CapabilityStatus.SUPPORTED) "Yes" else "No",
-                    transcodeRequirement = if (obsStatus == CapabilityStatus.SUPPORTED) "No" else "Yes (burn-in)",
-                    note = "Observed during prior playback on this device."
-                )
                 baseEntry != null -> SubtitleCapability(
                     formatKey = key,
                     displayName = label,
@@ -846,29 +752,19 @@ object DeviceCapabilityAnalyzer {
     private fun buildContainerCapabilities(
         profile: JellyfinApiClient.ClientProfileHints?,
         userSpecs: UserConfirmedDeviceSpecs?,
-        observed: ObservedDeviceCapabilities?,
         lanProbe: LanDeviceProbeResult?,
-        baseline: EngineBaseline?,
-        srcContainer: String?,
-        isDirectPlaying: Boolean
+        baseline: EngineBaseline?
     ): List<ContainerCapability> {
         return CONTAINER_CATALOG.map { (key, label) ->
             val manual = userSpecs?.containers?.get(key)
-            val obsStatus = observed?.containers?.get(key)
             val lProbe = lanProbe?.containers?.get(key)
             val baseEntry = baseline?.containers?.get(key)
-            val isCurr = srcContainer == key && isDirectPlaying
             val inDp = profile?.directPlayContainers?.any { normalizeContainer(it) == key } == true
             val inTc = profile?.transcodingContainers?.any { normalizeContainer(it) == key } == true
             when {
-                isCurr -> ContainerCapability(key, label, CapabilityStatus.CURRENTLY_USED, DataProvenance.REPORTED, "Actively Direct Playing.")
                 manual != null -> ContainerCapability(key, label, manual, DataProvenance.USER_CONFIRMED)
                 inDp -> ContainerCapability(key, label, CapabilityStatus.SUPPORTED, DataProvenance.REPORTED, "Direct play container listed in DeviceProfile.")
                 inTc -> ContainerCapability(key, label, CapabilityStatus.PARTIAL, DataProvenance.REPORTED, "Supported via transcoding/remux target.")
-                obsStatus != null -> ContainerCapability(
-                    key, label, obsStatus, DataProvenance.REPORTED,
-                    if (obsStatus == CapabilityStatus.SUPPORTED) "Observed Direct Play." else "Observed remuxed/partial during prior playback."
-                )
                 lProbe != null -> ContainerCapability(
                     key, label, lProbe, DataProvenance.REPORTED,
                     "Reported natively over LAN (${lanProbe.protocolSources.joinToString(", ")})."
@@ -881,16 +777,27 @@ object DeviceCapabilityAnalyzer {
 
     private fun buildPlaybackCompatibility(
         session: JellyfinApiClient.SessionInfo,
+        np: JellyfinApiClient.NowPlayingInfo,
         srcContainer: String?,
         srcVideo: JellyfinApiClient.MediaStreamInfo?,
         srcAudio: JellyfinApiClient.MediaStreamInfo?,
         srcSub: JellyfinApiClient.MediaStreamInfo?
     ): PlaybackCompatibilityReport {
-        val np = session.nowPlaying ?: return PlaybackCompatibilityReport(hasActivePlayback = false)
         val ti = session.transcodingInfo
-        val pmRaw = session.playState?.playMethod?.trim().orEmpty()
+        val ps = session.playState
+        val pmRaw = ps?.playMethod?.trim().orEmpty()
         val pmLower = pmRaw.lowercase(Locale.ROOT)
-        val pmLabel = HomeJellyfinFormatter.formatPlayMethodLabel(pmRaw) ?: "Unknown"
+        val pmLabel = when (pmLower) {
+            "directplay" -> "Direct Play"
+            "directstream" -> "Direct Stream"
+            "transcode" -> "Transcoding"
+            "" -> "Unknown"
+            else -> pmRaw
+        }
+        val playbackStatus = if (ps?.isPaused == true) "Paused" else "Playing"
+        val posLabel = ps?.let { HomeJellyfinFormatter.formatTicksHms(it.positionTicks) } ?: "Unknown"
+        val durLabel = np.runTimeTicks?.takeIf { it > 0L }?.let { HomeJellyfinFormatter.formatTicksHms(it) } ?: "Unknown"
+        val progressPermille = HomeJellyfinFormatter.formatProgressPermille(ps?.positionTicks ?: 0L, np.runTimeTicks)
 
         val humanReasons = ti?.transcodeReasons.orEmpty().map { explainTranscodeReason(it) }
         val videoAction: String
@@ -915,7 +822,7 @@ object DeviceCapabilityAnalyzer {
                 ti.isAudioDirect == false -> "Transcode -> ${ti.audioCodec?.uppercase(Locale.ROOT) ?: "Compatible Codec"}"
                 else -> "Transcode"
             }
-            subtitleAction = if (subBurn) "Server-side burn-in" else if (srcSub != null) "Client-side / Unknown" else "None active"
+            subtitleAction = if (subBurn) "Server-side burn-in" else if (srcSub != null) "Client-side / Direct" else "None selected"
             verdictLabel = when {
                 subBurn -> "Subtitle Burn-in"
                 !vDirect && !aDirect -> "Video & Audio Transcoding"
@@ -934,7 +841,7 @@ object DeviceCapabilityAnalyzer {
                 "directplay" -> {
                     videoAction = "Direct Play"
                     audioAction = "Direct Play"
-                    subtitleAction = if (srcSub != null) "Client-side" else "None"
+                    subtitleAction = if (srcSub != null) "Client-side" else "None selected"
                     verdictLabel = "Direct Play"
                     verdictStatus = CapabilityStatus.SUPPORTED
                     explanation = "Client is playing the original file directly with zero server transcoding."
@@ -942,7 +849,7 @@ object DeviceCapabilityAnalyzer {
                 "directstream" -> {
                     videoAction = "Direct Copy (Remux)"
                     audioAction = "Direct Copy (Remux)"
-                    subtitleAction = if (srcSub != null) "Client-side / Unknown" else "None"
+                    subtitleAction = if (srcSub != null) "Client-side / Direct" else "None selected"
                     verdictLabel = "Direct Stream"
                     verdictStatus = CapabilityStatus.SUPPORTED
                     explanation = "Media streams are copied without re-encoding inside a compatible streaming container."
@@ -950,7 +857,7 @@ object DeviceCapabilityAnalyzer {
                 "transcode" -> {
                     videoAction = "Transcoding"
                     audioAction = "Transcoding"
-                    subtitleAction = "Unknown"
+                    subtitleAction = if (srcSub != null) "Unknown" else "None selected"
                     verdictLabel = "Transcoding"
                     verdictStatus = CapabilityStatus.PARTIAL
                     explanation = "Jellyfin reports Transcode play method, but detailed TranscodingInfo was not provided."
@@ -969,19 +876,34 @@ object DeviceCapabilityAnalyzer {
         val srcHdr = srcVideo?.let {
             it.videoRangeType?.takeIf { r -> r.isNotBlank() } ?: it.videoRange?.takeIf { r -> r.isNotBlank() }
         } ?: "Unknown"
+        val subTrackLabel = formatSelectedSubtitleTrack(srcSub)
+        val subFormatLabel = normalizeSubtitleFormat(srcSub?.codec)?.uppercase(Locale.ROOT)
+            ?: srcSub?.codec?.uppercase(Locale.ROOT)
+            ?: "None"
+        val transcodePct = ti?.completionPercentage?.takeIf { it >= 0.0 }?.let {
+            String.format(Locale.US, "%.1f%%", it.coerceAtMost(100.0))
+        }
+        val transcodeOutput = ti?.let { buildTranscodeOutputSummary(it) }
 
         return PlaybackCompatibilityReport(
             hasActivePlayback = true,
+            playbackStatus = playbackStatus,
             mediaTitle = HomeJellyfinFormatter.formatNowPlayingTitle(np),
+            playbackPosition = posLabel,
+            playbackDuration = durLabel,
+            playbackProgressPermille = progressPermille,
             sourceContainer = srcContainer?.uppercase(Locale.ROOT) ?: np.container?.uppercase(Locale.ROOT) ?: "Unknown",
             sourceVideoCodec = srcVideo?.let { HomeJellyfinFormatter.formatVideoCodecSummary(it) } ?: "Unknown",
             sourceResolution = srcVideo?.let { HomeJellyfinFormatter.formatResolutionQuality(it.width, it.height) } ?: "Unknown",
+            sourceVideoBitrate = srcVideo?.bitRate?.let { HomeJellyfinFormatter.formatBitrate(it) } ?: "Unknown",
             sourceFrameRate = srcVideo?.let { HomeJellyfinFormatter.formatFrameRate(it.frameRate) } ?: "Unknown",
             sourceBitDepth = srcVideo?.bitDepth?.let { "${it}-bit" } ?: "Unknown",
             sourceHdrFormat = srcHdr,
             sourceAudioCodec = srcAudio?.codec?.uppercase(Locale.ROOT) ?: "Unknown",
             sourceAudioChannels = srcAudio?.channels?.let { formatChannelLabel(it) } ?: srcAudio?.channelLayout ?: "Unknown",
-            sourceSubtitleFormat = srcSub?.codec?.uppercase(Locale.ROOT) ?: "None",
+            sourceAudioBitrate = srcAudio?.bitRate?.let { HomeJellyfinFormatter.formatBitrate(it) } ?: "Unknown",
+            selectedSubtitleTrack = subTrackLabel,
+            sourceSubtitleFormat = subFormatLabel,
             verdictLabel = verdictLabel,
             verdictStatus = verdictStatus,
             playMethod = pmLabel,
@@ -990,10 +912,36 @@ object DeviceCapabilityAnalyzer {
             subtitleAction = subtitleAction,
             hardwareAccel = ti?.hardwareAccelerationType,
             transcodeReasons = humanReasons,
+            transcodingProgress = transcodePct,
+            transcodeOutputSummary = transcodeOutput,
             explanation = explanation,
             authoritativeFromJellyfin = ti != null || pmLower in setOf("directplay", "directstream", "transcode"),
             provenance = if (ti != null || pmLower.isNotEmpty()) DataProvenance.REPORTED else DataProvenance.UNKNOWN
         )
+    }
+
+    private fun formatSelectedSubtitleTrack(sub: JellyfinApiClient.MediaStreamInfo?): String {
+        if (sub == null) return "None"
+        val customTitle = sub.displayTitle?.takeIf { it.isNotBlank() } ?: sub.title?.takeIf { it.isNotBlank() }
+        val format = normalizeSubtitleFormat(sub.codec)?.uppercase(Locale.ROOT) ?: sub.codec?.uppercase(Locale.ROOT) ?: "Subtitle"
+        if (customTitle != null) {
+            return if (customTitle.contains(format, ignoreCase = true)) customTitle else "$customTitle ($format)"
+        }
+        val lang = sub.language?.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT)
+        val source = if (sub.isExternal) "External" else "Embedded"
+        val forced = if (sub.isForced) "Forced" else null
+        return listOfNotNull(lang, format, source, forced).joinToString(" · ")
+    }
+
+    private fun buildTranscodeOutputSummary(ti: JellyfinApiClient.TranscodingInfoDetails): String? {
+        val parts = ArrayList<String>(4)
+        ti.videoCodec?.takeIf { it.isNotBlank() }?.let { parts.add(it.uppercase(Locale.ROOT)) }
+        ti.audioCodec?.takeIf { it.isNotBlank() }?.let { parts.add(it.uppercase(Locale.ROOT)) }
+        if (ti.width != null && ti.height != null) {
+            parts.add("${ti.width}x${ti.height}")
+        }
+        HomeJellyfinFormatter.formatBitrate(ti.bitrate)?.let { parts.add(it) }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
 
     @JvmStatic

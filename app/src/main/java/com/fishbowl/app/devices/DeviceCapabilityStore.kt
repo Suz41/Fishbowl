@@ -26,6 +26,31 @@ object DeviceCapabilityStore {
         }
     }
 
+    private val deviceSnapshotCache = object : LinkedHashMap<String, DeviceCapabilitiesSnapshot>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DeviceCapabilitiesSnapshot>?): Boolean {
+            return size > MAX_CACHED_REPORTS
+        }
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun getCachedDeviceSnapshot(
+        identityKey: String,
+        clientVersion: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): DeviceCapabilitiesSnapshot? {
+        val cached = deviceSnapshotCache[identityKey] ?: return null
+        if (cached.clientVersion != clientVersion) return null
+        if (nowMs - cached.generatedAtMs > CACHE_TTL_MS) return null
+        return cached
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun putCachedDeviceSnapshot(snapshot: DeviceCapabilitiesSnapshot) {
+        deviceSnapshotCache[snapshot.identityKey] = snapshot
+    }
+
     @JvmStatic
     @Synchronized
     fun getCachedReport(
@@ -44,18 +69,21 @@ object DeviceCapabilityStore {
     @JvmStatic
     @Synchronized
     fun putCachedReport(report: DeviceCapabilityReport) {
+        deviceSnapshotCache[report.identityKey] = report.deviceCapabilities
         reportCache[report.identityKey] = report
     }
 
     @JvmStatic
     @Synchronized
     fun invalidateDevice(identityKey: String) {
+        deviceSnapshotCache.remove(identityKey)
         reportCache.remove(identityKey)
     }
 
     @JvmStatic
     @Synchronized
     fun clearMemoryCache() {
+        deviceSnapshotCache.clear()
         reportCache.clear()
     }
 
@@ -235,7 +263,8 @@ object DeviceCapabilityStore {
         return try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().putString(KEY_PREFIX_OBSERVED + sanitizeKey(observed.deviceId), serializeObserved(observed)).apply()
-            invalidateDevice(observed.deviceId.trim().lowercase())
+            // Observed playback history is stored separately and must never invalidate or overwrite
+            // cached Device & Display capability snapshots.
             true
         } catch (_: Throwable) {
             false

@@ -119,7 +119,7 @@ object JellyfinApiClient {
         val isAdmin: Boolean
     )
 
-    data class MediaStreamInfo(
+    data class MediaStreamInfo @JvmOverloads constructor(
         val type: String,
         val codec: String? = null,
         val profile: String? = null,
@@ -138,7 +138,8 @@ object JellyfinApiClient {
         val sampleRate: Int? = null,
         val isDefault: Boolean = false,
         val isForced: Boolean = false,
-        val isExternal: Boolean = false
+        val isExternal: Boolean = false,
+        val index: Int? = null
     )
 
     data class MediaSourceInfo(
@@ -229,11 +230,13 @@ object JellyfinApiClient {
         }
     }
 
-    data class PlayStateInfo(
+    data class PlayStateInfo @JvmOverloads constructor(
         val isPaused: Boolean = false,
         val positionTicks: Long = 0L,
         val playMethod: String? = null,
-        val isMuted: Boolean = false
+        val isMuted: Boolean = false,
+        val audioStreamIndex: Int? = null,
+        val subtitleStreamIndex: Int? = null
     )
 
     data class TranscodingInfoDetails(
@@ -1463,7 +1466,8 @@ object JellyfinApiClient {
                     sampleRate = if (s.has("SampleRate") && !s.isNull("SampleRate")) s.optInt("SampleRate").takeIf { it > 0 } else null,
                     isDefault = s.optBoolean("IsDefault", false),
                     isForced = s.optBoolean("IsForced", false),
-                    isExternal = s.optBoolean("IsExternal", false)
+                    isExternal = s.optBoolean("IsExternal", false),
+                    index = if (s.has("Index") && !s.isNull("Index")) s.optInt("Index") else null
                 )
             )
         }
@@ -1541,6 +1545,7 @@ object JellyfinApiClient {
                     sObj.put("IsDefault", s.isDefault)
                     sObj.put("IsForced", s.isForced)
                     sObj.put("IsExternal", s.isExternal)
+                    s.index?.let { sObj.put("Index", it) }
                     streamsArr.put(sObj)
                 }
                 npObj.put("MediaStreams", streamsArr)
@@ -1553,6 +1558,8 @@ object JellyfinApiClient {
             psObj.put("PositionTicks", ps.positionTicks)
             ps.playMethod?.let { psObj.put("PlayMethod", it) }
             psObj.put("IsMuted", ps.isMuted)
+            ps.audioStreamIndex?.let { psObj.put("AudioStreamIndex", it) }
+            ps.subtitleStreamIndex?.let { psObj.put("SubtitleStreamIndex", it) }
             obj.put("PlayState", psObj)
         }
         session.transcodingInfo?.let { ti ->
@@ -1644,7 +1651,9 @@ object JellyfinApiClient {
                 isPaused = playStateObj.optBoolean("IsPaused", false),
                 positionTicks = playStateObj.optLong("PositionTicks", 0L).coerceAtLeast(0L),
                 playMethod = playStateObj.optString("PlayMethod", "").trim().takeIf { it.isNotEmpty() },
-                isMuted = playStateObj.optBoolean("IsMuted", false)
+                isMuted = playStateObj.optBoolean("IsMuted", false),
+                audioStreamIndex = if (playStateObj.has("AudioStreamIndex") && !playStateObj.isNull("AudioStreamIndex")) playStateObj.optInt("AudioStreamIndex") else null,
+                subtitleStreamIndex = if (playStateObj.has("SubtitleStreamIndex") && !playStateObj.isNull("SubtitleStreamIndex")) playStateObj.optInt("SubtitleStreamIndex") else null
             )
         } else {
             null

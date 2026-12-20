@@ -9,10 +9,10 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -22,16 +22,16 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.fishbowl.app.R
 import com.fishbowl.app.jellyfin.JellyfinApiClient
+import com.fishbowl.app.ui.HomeJellyfinFormatter
 import com.fishbowl.app.ui.UiStyle
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Dedicated Connected Device Capability & Playback Compatibility Detail Screen.
- * Preserves Fishbowl's pure-black OLED visual language with 8 compact expandable sections,
- * explicit status labels, data provenance, optional manual spec confirmation for external
- * TVs/clients, and admin-only session termination.
+ * Connected Device Detail Screen separating two strictly independent domains:
+ * 1. DEVICE & DISPLAY: Persistent device specs, panel capabilities, codecs, audio, subtitles, and containers.
+ * 2. NOW PLAYING: Live active playback stream, position, play method, and transcoding telemetry.
  */
 class DeviceDetailActivity : AppCompatActivity() {
 
@@ -52,12 +52,17 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     private var currentSession: JellyfinApiClient.SessionInfo? = null
-    private var currentReport: DeviceCapabilityReport? = null
+    private var currentDeviceCaps: DeviceCapabilitiesSnapshot? = null
+    private var currentConnection: ConnectionSessionInfo? = null
+    private var currentPlayback: PlaybackCompatibilityReport? = null
     private var isAdminUser = false
     private var clientDisconnected = false
 
     private lateinit var contentContainer: LinearLayout
-    private lateinit var statusLineTv: TextView
+    private lateinit var deviceSectionContainer: LinearLayout
+    private lateinit var nowPlayingSectionContainer: LinearLayout
+    private var deviceStatusTv: TextView? = null
+    private var nowPlayingStatusTv: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,18 +75,50 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         val initial = currentSession
         if (initial == null) {
-            statusLineTv.text = "Session details unavailable."
+            contentContainer.addView(TextView(this).apply {
+                text = "Session details unavailable."
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            })
             return
         }
 
-        // Show cached report immediately if identity + version + session match.
+        // Render independent initial states cleanly without blocking UI.
         val idKey = DeviceCapabilityAnalyzer.buildIdentityKey(initial)
-        val cached = DeviceCapabilityStore.getCachedReport(idKey, initial.applicationVersion ?: "Unknown", initial.id)
-        if (cached != null) {
-            currentReport = cached
-            renderReport(cached)
+        val cachedDevice = DeviceCapabilityStore.getCachedDeviceSnapshot(idKey, initial.applicationVersion ?: "Unknown")
+        if (cachedDevice != null) {
+            currentDeviceCaps = cachedDevice
+            renderDeviceSection(cachedDevice)
+        } else {
+            val userSpecs = DeviceCapabilityStore.loadUserConfirmedSpecs(this, initial.deviceId)
+            val cleanIp = HomeJellyfinFormatter.formatCleanIp(initial.remoteEndPoint)
+            val cachedLanProbe = DeviceCapabilityStore.loadLanProbeResult(this, initial.deviceId)
+                ?: cleanIp?.let { DeviceCapabilityStore.loadLanProbeResult(this, it) }
+            val observedCaps = DeviceCapabilityStore.loadObservedCapabilities(this, initial.deviceId, initial.applicationVersion)
+            val quickCaps = DeviceCapabilityAnalyzer.analyzeDeviceCapabilities(
+                session = initial,
+                isLocalFishbowlHost = AndroidLocalDeviceInspector.isSessionLocalFishbowlAndroid(initial),
+                localSnapshot = null,
+                userSpecs = userSpecs,
+                lanProbe = cachedLanProbe,
+                observedCaps = observedCaps
+            )
+            currentDeviceCaps = quickCaps
+            renderDeviceSection(quickCaps)
         }
-        loadAndAnalyze(initial, forceRefresh = false)
+
+        currentConnection = DeviceCapabilityAnalyzer.buildConnectionInfo(initial)
+        currentPlayback = DeviceCapabilityAnalyzer.analyzeCurrentPlayback(initial)
+        renderNowPlayingSection(currentConnection!!, currentPlayback!!)
+
+        // Load independent sections asynchronously:
+        // 1) Refresh Now Playing directly from Jellyfin /Sessions.
+        refreshNowPlayingOnly(initial)
+        // 2) Load Device & Display hardware/LAN telemetry only if uncached.
+        if (cachedDevice == null) {
+            loadOrRefreshDeviceCapabilities(initial, forceDiscovery = false)
+        }
     }
 
     private fun configureSystemBars() {
@@ -117,14 +154,15 @@ class DeviceDetailActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(14), dp(20), dp(36))
         }
-        statusLineTv = TextView(this).apply {
-            text = "Analyzing device capabilities..."
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            setPadding(0, dp(4), 0, dp(10))
+        deviceSectionContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        contentContainer.addView(statusLineTv)
+        nowPlayingSectionContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) }
+        }
+        contentContainer.addView(deviceSectionContainer)
+        contentContainer.addView(nowPlayingSectionContainer)
 
         scroll.addView(contentContainer)
         outer.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1.0f))
@@ -161,26 +199,12 @@ class DeviceDetailActivity : AppCompatActivity() {
         row.addView(logo, LinearLayout.LayoutParams(dp(24), dp(24)).apply { rightMargin = dp(10) })
 
         row.addView(TextView(this).apply {
-            text = "DEVICE CAPABILITIES"
+            text = "CONNECTED DEVICE"
             textSize = 13f
             letterSpacing = 0.1f
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             setTextColor(Color.WHITE)
         }, LinearLayout.LayoutParams(0, -2, 1.0f))
-
-        val refreshBtn = TextView(this).apply {
-            text = "REFRESH"
-            textSize = 10f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = UiStyle.borderedRoundedDrawable(UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.borderColor(), dp(1), dp(6))
-            setOnClickListener {
-                currentSession?.let { loadAndAnalyze(it, forceRefresh = true) }
-            }
-        }
-        row.addView(refreshBtn)
         wrap.addView(row)
         wrap.addView(UiStyle.createHairlineDivider(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(10) }
@@ -188,8 +212,83 @@ class DeviceDetailActivity : AppCompatActivity() {
         return wrap
     }
 
-    private fun loadAndAnalyze(baseSession: JellyfinApiClient.SessionInfo, forceRefresh: Boolean) {
-        statusLineTv.text = "Refreshing session telemetry..."
+    /**
+     * Loads or refreshes only Device & Display specifications and capabilities.
+     * Never alters active playback state or blocks on playback telemetry.
+     */
+    private fun loadOrRefreshDeviceCapabilities(
+        baseSession: JellyfinApiClient.SessionInfo,
+        forceDiscovery: Boolean
+    ) {
+        deviceStatusTv?.text = if (forceDiscovery) "Scanning device & display capabilities..." else "Loading device specs..."
+        detailExecutor.execute {
+            val idKey = DeviceCapabilityAnalyzer.buildIdentityKey(baseSession)
+            val version = baseSession.applicationVersion ?: "Unknown"
+            if (forceDiscovery) {
+                DeviceCapabilityStore.invalidateDevice(idKey)
+            }
+
+            val isLocal = AndroidLocalDeviceInspector.isSessionLocalFishbowlAndroid(baseSession)
+            val localSnapshot = if (isLocal) AndroidLocalDeviceInspector.getOrInspect(this) else null
+            val cleanIp = HomeJellyfinFormatter.formatCleanIp(baseSession.remoteEndPoint)
+            var lanProbe = DeviceCapabilityStore.loadLanProbeResult(this, baseSession.deviceId)
+                ?: cleanIp?.let { DeviceCapabilityStore.loadLanProbeResult(this, it) }
+            val userSpecs = DeviceCapabilityStore.loadUserConfirmedSpecs(this, baseSession.deviceId)
+            val observedCaps = DeviceCapabilityStore.loadObservedCapabilities(this, baseSession.deviceId, baseSession.applicationVersion)
+
+            val initialCaps = DeviceCapabilityAnalyzer.analyzeDeviceCapabilities(
+                session = baseSession,
+                isLocalFishbowlHost = isLocal,
+                localSnapshot = localSnapshot,
+                userSpecs = userSpecs,
+                lanProbe = lanProbe,
+                observedCaps = observedCaps
+            )
+            DeviceCapabilityStore.putCachedDeviceSnapshot(initialCaps)
+
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed) {
+                    currentDeviceCaps = initialCaps
+                    renderDeviceSection(initialCaps)
+                }
+            }
+
+            // Probe LAN/TV display APIs only if uncached or explicitly refreshed by the user.
+            val shouldProbeLan = !isLocal && cleanIp != null &&
+                NativeDisplayProbeEngine.isAllowedLanTargetIp(cleanIp) &&
+                (forceDiscovery || lanProbe == null)
+            if (shouldProbeLan && cleanIp != null) {
+                val lanRes = NativeDisplayProbeEngine.probeDeviceByIpAuto(cleanIp)
+                if (lanRes.protocolSources.isNotEmpty()) {
+                    lanProbe = lanRes
+                    DeviceCapabilityStore.saveLanProbeResult(this, baseSession.deviceId, lanRes)
+                    DeviceCapabilityStore.saveLanProbeResult(this, cleanIp, lanRes)
+                    val enriched = DeviceCapabilityAnalyzer.analyzeDeviceCapabilities(
+                        session = baseSession,
+                        isLocalFishbowlHost = false,
+                        localSnapshot = null,
+                        userSpecs = userSpecs,
+                        lanProbe = lanProbe,
+                        observedCaps = observedCaps
+                    )
+                    DeviceCapabilityStore.putCachedDeviceSnapshot(enriched)
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            currentDeviceCaps = enriched
+                            renderDeviceSection(enriched)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Refreshes ONLY Now Playing and session connection state directly from Jellyfin /Sessions.
+     * Strictly avoids hardware or LAN rediscovery and never modifies DEVICE & DISPLAY state.
+     */
+    private fun refreshNowPlayingOnly(baseSession: JellyfinApiClient.SessionInfo) {
+        nowPlayingStatusTv?.text = "Refreshing playback..."
         detailExecutor.execute {
             val admin = try {
                 JellyfinApiClient.isCurrentUserAdmin(this)
@@ -199,7 +298,6 @@ class DeviceDetailActivity : AppCompatActivity() {
             var session = baseSession
             var disconnected = false
 
-            // Pull live session snapshot so TranscodingInfo and NowPlayingItem streams are fresh.
             try {
                 val liveSessions = JellyfinApiClient.getSessions(this)
                 if (liveSessions.success && liveSessions.data != null) {
@@ -213,7 +311,6 @@ class DeviceDetailActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {}
 
-            // Enrich NowPlaying streams if /Sessions omitted MediaStreams.
             var streamsOverride: List<JellyfinApiClient.MediaStreamInfo>? = null
             var containerOverride: String? = null
             val np = session.nowPlaying
@@ -228,13 +325,11 @@ class DeviceDetailActivity : AppCompatActivity() {
                 } catch (_: Throwable) {}
             }
 
-            val isLocal = AndroidLocalDeviceInspector.isSessionLocalFishbowlAndroid(session)
-            val localSnapshot = if (isLocal) AndroidLocalDeviceInspector.getOrInspect(this) else null
-            if (!disconnected && session.nowPlaying != null) {
+            if (!disconnected && np != null) {
                 val obsSession = if (streamsOverride != null) {
                     session.copy(
-                        nowPlaying = session.nowPlaying!!.copy(
-                            container = containerOverride ?: session.nowPlaying!!.container,
+                        nowPlaying = np.copy(
+                            container = containerOverride ?: np.container,
                             mediaStreams = streamsOverride
                         )
                     )
@@ -243,244 +338,165 @@ class DeviceDetailActivity : AppCompatActivity() {
                 }
                 DeviceCapabilityStore.recordPlaybackObservation(this, obsSession)
             }
-            val observedCaps = DeviceCapabilityStore.loadObservedCapabilities(this, session.deviceId, session.applicationVersion)
-            val cleanIp = com.fishbowl.app.ui.HomeJellyfinFormatter.formatCleanIp(session.remoteEndPoint)
-            val cachedLanProbe = DeviceCapabilityStore.loadLanProbeResult(this, session.deviceId)
-                ?: cleanIp?.let { DeviceCapabilityStore.loadLanProbeResult(this, it) }
-            val userSpecs = DeviceCapabilityStore.loadUserConfirmedSpecs(this, session.deviceId)
 
-            val idKey = DeviceCapabilityAnalyzer.buildIdentityKey(session)
-            if (forceRefresh) {
-                DeviceCapabilityStore.invalidateDevice(idKey)
+            val conn = DeviceCapabilityAnalyzer.buildConnectionInfo(session, disconnected = disconnected)
+            val playback = if (disconnected) {
+                PlaybackCompatibilityReport(
+                    hasActivePlayback = false,
+                    playbackStatus = "Disconnected",
+                    verdictLabel = "Nothing Playing",
+                    explanation = "Client session is no longer connected."
+                )
+            } else {
+                DeviceCapabilityAnalyzer.analyzeCurrentPlayback(
+                    session = session,
+                    nowPlayingStreamsOverride = streamsOverride,
+                    nowPlayingContainerOverride = containerOverride
+                )
             }
-
-            val report = DeviceCapabilityAnalyzer.analyze(
-                session = session,
-                isLocalFishbowlHost = isLocal,
-                localSnapshot = localSnapshot,
-                userSpecs = userSpecs,
-                nowPlayingStreamsOverride = streamsOverride,
-                nowPlayingContainerOverride = containerOverride,
-                observedCaps = observedCaps,
-                lanProbe = cachedLanProbe
-            )
-            DeviceCapabilityStore.putCachedReport(report)
 
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
                 currentSession = session
-                currentReport = report
+                currentConnection = conn
+                currentPlayback = playback
                 isAdminUser = admin
                 clientDisconnected = disconnected
-                renderReport(report)
-            }
-
-            // Automatically run native LAN/TV probe in parallel (SSDP/DLNA, Tizen, Cast, Roku)
-            // so hardware display & codec details appear automatically with zero tester buttons.
-            if (!isLocal && cleanIp != null && NativeDisplayProbeEngine.isAllowedLanTargetIp(cleanIp)) {
-                val lanRes = NativeDisplayProbeEngine.probeDeviceByIpAuto(cleanIp)
-                if (lanRes.protocolSources.isNotEmpty()) {
-                    DeviceCapabilityStore.saveLanProbeResult(this, session.deviceId, lanRes)
-                    DeviceCapabilityStore.saveLanProbeResult(this, cleanIp, lanRes)
-                    val enriched = DeviceCapabilityAnalyzer.analyze(
-                        session = session,
-                        isLocalFishbowlHost = false,
-                        localSnapshot = null,
-                        userSpecs = userSpecs,
-                        nowPlayingStreamsOverride = streamsOverride,
-                        nowPlayingContainerOverride = containerOverride,
-                        observedCaps = observedCaps,
-                        lanProbe = lanRes
-                    )
-                    DeviceCapabilityStore.putCachedReport(enriched)
-                    mainHandler.post {
-                        if (!isFinishing && !isDestroyed) {
-                            currentReport = enriched
-                            renderReport(enriched)
-                        }
-                    }
-                }
+                renderNowPlayingSection(conn, playback)
             }
         }
     }
 
-    private fun renderReport(report: DeviceCapabilityReport) {
-        contentContainer.removeAllViews()
+    private fun buildSectionBar(
+        title: String,
+        subtitle: String,
+        onRefresh: () -> Unit
+    ): Pair<View, TextView> {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(TextView(this).apply {
+            text = title
+            textSize = 11.5f
+            letterSpacing = 0.12f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+        })
+        val subTv = TextView(this).apply {
+            text = subtitle
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            setPadding(0, dp(2), 0, 0)
+        }
+        titleCol.addView(subTv)
+        row.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = dp(8) })
 
-        // Summary header card
+        val refreshBtn = TextView(this).apply {
+            text = "REFRESH"
+            textSize = 9.5f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = UiStyle.borderedRoundedDrawable(UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.borderColor(), dp(1), dp(6))
+            setOnClickListener { onRefresh() }
+        }
+        row.addView(refreshBtn)
+        wrap.addView(row)
+        return wrap to subTv
+    }
+
+    private fun renderDeviceSection(snapshot: DeviceCapabilitiesSnapshot) {
+        deviceSectionContainer.removeAllViews()
+        val (headerBar, statusTv) = buildSectionBar(
+            title = "DEVICE & DISPLAY",
+            subtitle = "Persistent hardware & format support"
+        ) {
+            currentSession?.let { loadOrRefreshDeviceCapabilities(it, forceDiscovery = true) }
+        }
+        deviceStatusTv = statusTv
+        deviceSectionContainer.addView(headerBar)
+
+        // Compact overview card for DEVICE & DISPLAY
         val summaryCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = UiStyle.cardDrawable(this@DeviceDetailActivity, UiStyle.COLOR_CARD, 12)
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) }
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
         }
-        val titleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        titleRow.addView(TextView(this).apply {
-            text = report.identity.deviceName
+        summaryCard.addView(TextView(this).apply {
+            text = snapshot.identity.deviceName
             textSize = 15.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-        }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = dp(8) })
-
-        val statusLabel = if (clientDisconnected) "Disconnected" else report.identity.connectionStatus
-        val statusColor = when {
-            clientDisconnected -> UiStyle.COLOR_DANGER
-            statusLabel.startsWith("Playing") -> UiStyle.COLOR_SUCCESS
-            statusLabel.startsWith("Paused") -> UiStyle.COLOR_WARNING
-            else -> UiStyle.COLOR_SECONDARY_TEXT
-        }
-        titleRow.addView(badgePill(statusLabel, statusColor))
-        summaryCard.addView(titleRow)
-
+        })
         summaryCard.addView(TextView(this).apply {
-            text = "${report.identity.clientName} (${report.identity.clientVersion}) · ${report.identity.category}"
+            text = "${snapshot.identity.clientName} (${snapshot.identity.clientVersion}) · ${snapshot.identity.category}"
             textSize = 11.5f
             typeface = Typeface.MONOSPACE
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
             setPadding(0, dp(4), 0, 0)
         })
         summaryCard.addView(TextView(this).apply {
-            text = "Sources: ${report.sourcesUsed.joinToString(" · ")}"
+            text = "Sources: ${snapshot.sourcesUsed.joinToString(" · ")}"
             textSize = 10.5f
             setTextColor(UiStyle.COLOR_MUTED_TEXT)
             setPadding(0, dp(6), 0, 0)
         })
         summaryCard.addView(TextView(this).apply {
-            text = report.limitationsNote
+            text = snapshot.limitationsNote
             textSize = 10.5f
             setTextColor(UiStyle.COLOR_MUTED_TEXT)
             setPadding(0, dp(4), 0, 0)
         })
 
-        if (!report.identity.isLocalFishbowlHost) {
+        if (!snapshot.identity.isLocalFishbowlHost) {
             val editBtn = UiStyle.createActionButton(this, "CONFIRM EXTERNAL DEVICE SPECS", 0xFF18181B.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
-                setOnClickListener { showManualSpecsDialog(report) }
+                setOnClickListener { showManualSpecsDialog(snapshot) }
             }
             summaryCard.addView(editBtn, LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(10) })
         }
-        contentContainer.addView(summaryCard)
+        deviceSectionContainer.addView(summaryCard)
 
-        // 1. Device Information
+        // 1. Device Specifications
         val deviceInfoBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        addSpec(deviceInfoBody, "Device Name", report.identity.deviceName)
-        addSpec(deviceInfoBody, "Manufacturer", report.identity.manufacturer)
-        addSpec(deviceInfoBody, "Model", report.identity.model)
-        addSpec(deviceInfoBody, "Category", report.identity.category)
-        addSpec(deviceInfoBody, "Operating System", report.identity.osName)
-        addSpec(deviceInfoBody, "OS Version", report.identity.osVersion)
-        report.identity.decodedRuntime?.let { addSpec(deviceInfoBody, "Browser / Runtime", it) }
-        addSpec(deviceInfoBody, "Jellyfin Client", report.identity.clientName)
-        addSpec(deviceInfoBody, "Client Version", report.identity.clientVersion)
-        addSpec(deviceInfoBody, "Device ID", report.identity.deviceId)
-        addSpec(deviceInfoBody, "User Account", report.identity.userName)
-        addSpec(deviceInfoBody, "Playable Types", report.playableMediaTypes.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Unknown")
-        addSpec(deviceInfoBody, "Remote Control", if (report.supportsRemoteControl) "Supported" else "Not reported")
-        contentContainer.addView(
-            UiStyle.buildCollapsibleCard(this, "Device Information", "${report.identity.category} · ${report.identity.osName}", deviceInfoBody, true)
+        addSpec(deviceInfoBody, "Device Name", snapshot.identity.deviceName)
+        addSpec(deviceInfoBody, "Manufacturer", snapshot.identity.manufacturer)
+        addSpec(deviceInfoBody, "Model", snapshot.identity.model)
+        addSpec(deviceInfoBody, "Device Type", snapshot.identity.category)
+        addSpec(deviceInfoBody, "Operating System", snapshot.identity.osName)
+        addSpec(deviceInfoBody, "OS Version", snapshot.identity.osVersion)
+        snapshot.identity.decodedRuntime?.let { addSpec(deviceInfoBody, "Browser / Runtime", it) }
+        addSpec(deviceInfoBody, "Jellyfin Client", snapshot.identity.clientName)
+        addSpec(deviceInfoBody, "Client Version", snapshot.identity.clientVersion)
+        addSpec(deviceInfoBody, "Device ID", snapshot.identity.deviceId)
+        addSpec(deviceInfoBody, "Playable Types", snapshot.playableMediaTypes.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Unknown")
+        snapshot.maxStreamingBitrate?.let { br ->
+            addSpec(deviceInfoBody, "Max Stream Bitrate", String.format(Locale.US, "%.1f Mbps", br / 1_000_000.0))
+        }
+        deviceSectionContainer.addView(
+            UiStyle.buildCollapsibleCard(this, "Device Specifications", "${snapshot.identity.manufacturer} · ${snapshot.identity.osName}", deviceInfoBody, true)
         )
 
-        // 2. Video Decoding
-        val videoBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val videoDirect = report.videoCodecs.count {
-            (it.status == CapabilityStatus.SUPPORTED || it.status == CapabilityStatus.CURRENTLY_USED) &&
-                it.provenance != DataProvenance.INFERRED
-        }
-        val videoInferred = report.videoCodecs.count {
-            it.status == CapabilityStatus.SUPPORTED && it.provenance == DataProvenance.INFERRED
-        }
-        val videoSubtitle = when {
-            videoDirect > 0 && videoInferred > 0 -> "$videoDirect verified · $videoInferred inferred of ${report.videoCodecs.size}"
-            videoDirect > 0 -> "$videoDirect verified / active of ${report.videoCodecs.size} codecs"
-            videoInferred > 0 -> "$videoInferred inferred (baseline) of ${report.videoCodecs.size} codecs"
-            else -> "0 verified / active of ${report.videoCodecs.size} codecs"
-        }
-        report.videoCodecs.forEachIndexed { idx, vc ->
-            if (idx > 0) videoBody.addView(UiStyle.createHairlineDivider(this))
-            videoBody.addView(
-                expandableCapabilityRow(
-                    title = vc.displayName,
-                    status = vc.status,
-                    provenance = vc.provenance,
-                    details = listOfNotNull(
-                        "Decoding" to vc.decodingMode,
-                        "Max Profile" to vc.maxProfile,
-                        "Max Bit Depth" to vc.maxBitDepth,
-                        "Max Chroma" to vc.maxChroma,
-                        "Max Resolution" to vc.maxResolution,
-                        "Max Frame Rate" to vc.maxFrameRate,
-                        "Direct Play" to vc.directPlay,
-                        "Direct Stream" to vc.directStream,
-                        "Transcode Required" to vc.transcodeRequired,
-                        vc.note?.let { "Note" to it }
-                    )
-                )
-            )
-        }
-        contentContainer.addView(
-            UiStyle.buildCollapsibleCard(this, "Video Decoding", videoSubtitle, videoBody, false)
-        )
-
-        // 3. Audio Decoding
-        val audioBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val sum = report.audioSummary
-        addSpec(audioBody, "Stereo (2.0)", sum.stereo.label)
-        addSpec(audioBody, "Surround 5.1", sum.surround51.label)
-        addSpec(audioBody, "Surround 7.1", sum.surround71.label)
-        addSpec(audioBody, "Max Channels", sum.maxChannels)
-        addSpec(audioBody, "Passthrough", sum.passthroughSummary)
-        addSpec(audioBody, "Sample Rates", sum.sampleRates)
-        addSpec(audioBody, "Bit Depths", sum.bitDepths)
-        audioBody.addView(UiStyle.createDivider(this, 8))
-        val audioDirect = report.audioCodecs.count {
-            (it.status == CapabilityStatus.SUPPORTED || it.status == CapabilityStatus.CURRENTLY_USED) &&
-                it.provenance != DataProvenance.INFERRED
-        }
-        val audioInferred = report.audioCodecs.count {
-            it.status == CapabilityStatus.SUPPORTED && it.provenance == DataProvenance.INFERRED
-        }
-        val audioSubtitle = when {
-            audioDirect > 0 && audioInferred > 0 -> "$audioDirect verified · $audioInferred inferred · Max ${sum.maxChannels}"
-            audioDirect > 0 -> "$audioDirect verified / active · Max ${sum.maxChannels}"
-            audioInferred > 0 -> "$audioInferred inferred (baseline) · Max ${sum.maxChannels}"
-            else -> "0 verified / active · Max ${sum.maxChannels}"
-        }
-        report.audioCodecs.forEachIndexed { idx, ac ->
-            if (idx > 0) audioBody.addView(UiStyle.createHairlineDivider(this))
-            audioBody.addView(
-                expandableCapabilityRow(
-                    title = ac.displayName,
-                    status = ac.status,
-                    provenance = ac.provenance,
-                    details = listOfNotNull(
-                        "Decoding" to ac.decodingSupport,
-                        "Passthrough" to ac.passthroughSupport,
-                        "Max Channels" to ac.maxChannels,
-                        "Sample Rates" to ac.sampleRates,
-                        "Bit Depths" to ac.bitDepths,
-                        "Transcode Required" to ac.transcodeRequired,
-                        ac.note?.let { "Note" to it }
-                    )
-                )
-            )
-        }
-        contentContainer.addView(
-            UiStyle.buildCollapsibleCard(this, "Audio Decoding", audioSubtitle, audioBody, false)
-        )
-
-        // 4. Display & HDR
+        // 2. Display & HDR Capabilities
         val displayBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val d = report.display
-        addSpec(displayBody, "Native Resolution", d.nativeResolution)
+        val d = snapshot.display
+        addSpec(displayBody, "Display Resolution", d.nativeResolution)
         addSpec(displayBody, "Max Output Resolution", d.maxOutputResolution)
         addSpec(displayBody, "Supported Resolutions", d.supportedResolutions)
         addSpec(displayBody, "Aspect Ratio", d.aspectRatios)
-        addSpec(displayBody, "Refresh Rates", d.refreshRates)
+        addSpec(displayBody, "Refresh Rate", d.refreshRates)
         addSpec(displayBody, "Max Frame Rate", d.maxFrameRate)
         addSpec(displayBody, "Colour Depth", d.colourDepths)
-        addSpec(displayBody, "Colour Gamut", d.colourGamuts)
+        addSpec(displayBody, "Colour Space / Gamut", d.colourGamuts)
         addSpec(displayBody, "Chroma Formats", d.chromaFormats)
         addSpec(displayBody, "HDR Tone Mapping", d.toneMapping)
         displayBody.addView(UiStyle.createDivider(this, 8))
@@ -506,13 +522,99 @@ class DeviceDetailActivity : AppCompatActivity() {
                 setPadding(0, dp(8), 0, 0)
             })
         }
-        contentContainer.addView(
+        deviceSectionContainer.addView(
             UiStyle.buildCollapsibleCard(this, "Display & HDR", "${d.nativeResolution} · ${d.provenance.label}", displayBody, false)
         )
 
-        // 5. Subtitle Support
+        // 3. Supported Video Codecs
+        val videoBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val videoDirect = snapshot.videoCodecs.count {
+            it.status == CapabilityStatus.SUPPORTED && it.provenance != DataProvenance.INFERRED
+        }
+        val videoInferred = snapshot.videoCodecs.count {
+            it.status == CapabilityStatus.SUPPORTED && it.provenance == DataProvenance.INFERRED
+        }
+        val videoSubtitle = when {
+            videoDirect > 0 && videoInferred > 0 -> "$videoDirect verified · $videoInferred inferred of ${snapshot.videoCodecs.size}"
+            videoDirect > 0 -> "$videoDirect verified of ${snapshot.videoCodecs.size} codecs"
+            videoInferred > 0 -> "$videoInferred inferred (baseline) of ${snapshot.videoCodecs.size} codecs"
+            else -> "0 verified of ${snapshot.videoCodecs.size} codecs"
+        }
+        snapshot.videoCodecs.forEachIndexed { idx, vc ->
+            if (idx > 0) videoBody.addView(UiStyle.createHairlineDivider(this))
+            videoBody.addView(
+                expandableCapabilityRow(
+                    title = vc.displayName,
+                    status = vc.status,
+                    provenance = vc.provenance,
+                    details = listOfNotNull(
+                        "Decoding" to vc.decodingMode,
+                        "Max Profile" to vc.maxProfile,
+                        "Max Bit Depth" to vc.maxBitDepth,
+                        "Max Chroma" to vc.maxChroma,
+                        "Max Resolution" to vc.maxResolution,
+                        "Max Frame Rate" to vc.maxFrameRate,
+                        "Direct Play" to vc.directPlay,
+                        "Direct Stream" to vc.directStream,
+                        "Transcode Required" to vc.transcodeRequired,
+                        vc.note?.let { "Note" to it }
+                    )
+                )
+            )
+        }
+        deviceSectionContainer.addView(
+            UiStyle.buildCollapsibleCard(this, "Video Codecs", videoSubtitle, videoBody, false)
+        )
+
+        // 4. Supported Audio Codecs & Output Capabilities
+        val audioBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val sum = snapshot.audioSummary
+        addSpec(audioBody, "Stereo (2.0)", sum.stereo.label)
+        addSpec(audioBody, "Surround 5.1", sum.surround51.label)
+        addSpec(audioBody, "Surround 7.1", sum.surround71.label)
+        addSpec(audioBody, "Max Channels", sum.maxChannels)
+        addSpec(audioBody, "Passthrough", sum.passthroughSummary)
+        addSpec(audioBody, "Sample Rates", sum.sampleRates)
+        addSpec(audioBody, "Bit Depths", sum.bitDepths)
+        audioBody.addView(UiStyle.createDivider(this, 8))
+        val audioDirect = snapshot.audioCodecs.count {
+            it.status == CapabilityStatus.SUPPORTED && it.provenance != DataProvenance.INFERRED
+        }
+        val audioInferred = snapshot.audioCodecs.count {
+            it.status == CapabilityStatus.SUPPORTED && it.provenance == DataProvenance.INFERRED
+        }
+        val audioSubtitle = when {
+            audioDirect > 0 && audioInferred > 0 -> "$audioDirect verified · $audioInferred inferred · Max ${sum.maxChannels}"
+            audioDirect > 0 -> "$audioDirect verified · Max ${sum.maxChannels}"
+            audioInferred > 0 -> "$audioInferred inferred (baseline) · Max ${sum.maxChannels}"
+            else -> "0 verified · Max ${sum.maxChannels}"
+        }
+        snapshot.audioCodecs.forEachIndexed { idx, ac ->
+            if (idx > 0) audioBody.addView(UiStyle.createHairlineDivider(this))
+            audioBody.addView(
+                expandableCapabilityRow(
+                    title = ac.displayName,
+                    status = ac.status,
+                    provenance = ac.provenance,
+                    details = listOfNotNull(
+                        "Decoding" to ac.decodingSupport,
+                        "Passthrough" to ac.passthroughSupport,
+                        "Max Channels" to ac.maxChannels,
+                        "Sample Rates" to ac.sampleRates,
+                        "Bit Depths" to ac.bitDepths,
+                        "Transcode Required" to ac.transcodeRequired,
+                        ac.note?.let { "Note" to it }
+                    )
+                )
+            )
+        }
+        deviceSectionContainer.addView(
+            UiStyle.buildCollapsibleCard(this, "Audio Codecs & Output", audioSubtitle, audioBody, false)
+        )
+
+        // 5. Subtitle Format Support
         val subBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        report.subtitles.forEachIndexed { idx, sc ->
+        snapshot.subtitles.forEachIndexed { idx, sc ->
             if (idx > 0) subBody.addView(UiStyle.createHairlineDivider(this))
             subBody.addView(
                 expandableCapabilityRow(
@@ -532,13 +634,13 @@ class DeviceDetailActivity : AppCompatActivity() {
                 )
             )
         }
-        contentContainer.addView(
-            UiStyle.buildCollapsibleCard(this, "Subtitle Support", "Client rendering vs server burn-in", subBody, false)
+        deviceSectionContainer.addView(
+            UiStyle.buildCollapsibleCard(this, "Subtitle Format Support", "Client rendering vs server burn-in", subBody, false)
         )
 
-        // 6. Container Support
+        // 6. Container Format Support
         val contBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        report.containers.forEachIndexed { idx, cc ->
+        snapshot.containers.forEachIndexed { idx, cc ->
             if (idx > 0) contBody.addView(UiStyle.createHairlineDivider(this))
             contBody.addView(
                 expandableCapabilityRow(
@@ -549,87 +651,162 @@ class DeviceDetailActivity : AppCompatActivity() {
                 )
             )
         }
-        contentContainer.addView(
-            UiStyle.buildCollapsibleCard(this, "Container Support", "MKV, MP4, MOV, WebM, AVI, MPEG-TS", contBody, false)
+        deviceSectionContainer.addView(
+            UiStyle.buildCollapsibleCard(this, "Container Format Support", "MKV, MP4, MOV, WebM, AVI, MPEG-TS", contBody, false)
         )
 
-        // 7. Current Playback Compatibility
-        val pb = report.playbackCompatibility
-        val pbBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Optional segregated historical playback observations (never mixed into device hardware lists)
+        val obs = snapshot.observedHistory
+        if (obs != null && (obs.videoCodecs.isNotEmpty() || obs.audioCodecs.isNotEmpty() || obs.hdrFormats.isNotEmpty() || obs.containers.isNotEmpty())) {
+            val obsBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            obsBody.addView(TextView(this).apply {
+                text = "Historical stream observations only. Never treated as complete device specs."
+                textSize = 10.5f
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                setPadding(0, 0, 0, dp(6))
+            })
+            obs.lastMediaSummary?.let { addSpec(obsBody, "Last Observed Stream", it) }
+            if (obs.videoCodecs.isNotEmpty()) {
+                addSpec(obsBody, "Observed Video", obs.videoCodecs.entries.joinToString(", ") { "${it.key.uppercase(Locale.ROOT)} (${it.value.label})" })
+            }
+            if (obs.audioCodecs.isNotEmpty()) {
+                addSpec(obsBody, "Observed Audio", obs.audioCodecs.entries.joinToString(", ") { "${it.key.uppercase(Locale.ROOT)} (${it.value.label})" })
+            }
+            if (obs.hdrFormats.isNotEmpty()) {
+                addSpec(obsBody, "Observed HDR", obs.hdrFormats.entries.joinToString(", ") { "${it.key.uppercase(Locale.ROOT)} (${it.value.label})" })
+            }
+            if (obs.containers.isNotEmpty()) {
+                addSpec(obsBody, "Observed Containers", obs.containers.entries.joinToString(", ") { "${it.key.uppercase(Locale.ROOT)} (${it.value.label})" })
+            }
+            deviceSectionContainer.addView(
+                UiStyle.buildCollapsibleCard(this, "Observed Playback History", DataProvenance.OBSERVED.label, obsBody, false)
+            )
+        }
+    }
+
+    private fun renderNowPlayingSection(
+        conn: ConnectionSessionInfo,
+        pb: PlaybackCompatibilityReport
+    ) {
+        nowPlayingSectionContainer.removeAllViews()
+        val statusText = if (clientDisconnected) "Disconnected" else pb.playbackStatus
+        val (headerBar, statusTv) = buildSectionBar(
+            title = "NOW PLAYING",
+            subtitle = "Live Jellyfin /Sessions stream ($statusText)"
+        ) {
+            currentSession?.let { refreshNowPlayingOnly(it) }
+        }
+        nowPlayingStatusTv = statusTv
+        nowPlayingSectionContainer.addView(headerBar)
+
+        val pbCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiStyle.cardDrawable(this@DeviceDetailActivity, UiStyle.COLOR_CARD, 12)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topRow.addView(TextView(this).apply {
+            text = if (pb.hasActivePlayback) (pb.mediaTitle ?: "Active Media") else "Nothing Playing"
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+        }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = dp(8) })
+
+        val pillColor = when {
+            clientDisconnected -> UiStyle.COLOR_DANGER
+            pb.playbackStatus == "Playing" -> UiStyle.COLOR_SUCCESS
+            pb.playbackStatus == "Paused" -> UiStyle.COLOR_WARNING
+            else -> UiStyle.COLOR_MUTED_TEXT
+        }
+        topRow.addView(badgePill(statusText, pillColor))
+        pbCard.addView(topRow)
+
         if (!pb.hasActivePlayback) {
-            pbBody.addView(TextView(this).apply {
+            pbCard.addView(TextView(this).apply {
                 text = pb.explanation
                 textSize = 11.5f
                 setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                setPadding(0, dp(8), 0, 0)
             })
         } else {
-            pb.mediaTitle?.let { addSpec(pbBody, "Media", it) }
-            addSpec(pbBody, "Compatibility", pb.verdictLabel)
-            addSpec(pbBody, "Play Method", pb.playMethod)
-            addSpec(pbBody, "Video Pipeline", pb.videoAction)
-            addSpec(pbBody, "Audio Pipeline", pb.audioAction)
-            addSpec(pbBody, "Subtitle Pipeline", pb.subtitleAction)
-            pb.hardwareAccel?.let { addSpec(pbBody, "HW Acceleration", it) }
-            pbBody.addView(UiStyle.createDivider(this, 8))
-            addSpec(pbBody, "Source Container", pb.sourceContainer)
-            addSpec(pbBody, "Source Video", pb.sourceVideoCodec)
-            addSpec(pbBody, "Source Resolution", pb.sourceResolution)
-            addSpec(pbBody, "Source Frame Rate", pb.sourceFrameRate)
-            addSpec(pbBody, "Source Bit Depth", pb.sourceBitDepth)
-            addSpec(pbBody, "Source HDR", pb.sourceHdrFormat)
-            addSpec(pbBody, "Source Audio", "${pb.sourceAudioCodec} · ${pb.sourceAudioChannels}")
-            addSpec(pbBody, "Source Subtitle", pb.sourceSubtitleFormat)
-            pbBody.addView(UiStyle.createDivider(this, 8))
-            pbBody.addView(TextView(this).apply {
+            pbCard.addView(TextView(this).apply {
+                text = "${pb.playbackPosition} / ${pb.playbackDuration}"
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                setPadding(0, dp(6), 0, dp(4))
+            })
+            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 1000
+                progress = pb.playbackProgressPermille
+            }
+            pbCard.addView(bar, LinearLayout.LayoutParams(-1, dp(6)).apply { bottomMargin = dp(10) })
+
+            addSpec(pbCard, "Playback Status", pb.playbackStatus)
+            addSpec(pbCard, "Position / Duration", "${pb.playbackPosition} / ${pb.playbackDuration}")
+            addSpec(pbCard, "Playback Method", pb.playMethod)
+            addSpec(pbCard, "Container", pb.sourceContainer)
+            pbCard.addView(UiStyle.createDivider(this, 8))
+
+            addSpec(pbCard, "Video Codec", pb.sourceVideoCodec)
+            addSpec(pbCard, "Video Resolution", pb.sourceResolution)
+            addSpec(pbCard, "Video Bitrate", pb.sourceVideoBitrate)
+            addSpec(pbCard, "Frame Rate", pb.sourceFrameRate)
+            addSpec(pbCard, "Bit Depth / HDR", "${pb.sourceBitDepth} · ${pb.sourceHdrFormat}")
+            pbCard.addView(UiStyle.createDivider(this, 8))
+
+            addSpec(pbCard, "Audio Codec", pb.sourceAudioCodec)
+            addSpec(pbCard, "Audio Channels", pb.sourceAudioChannels)
+            addSpec(pbCard, "Audio Bitrate", pb.sourceAudioBitrate)
+            addSpec(pbCard, "Subtitle Track", pb.selectedSubtitleTrack)
+            addSpec(pbCard, "Subtitle Format", pb.sourceSubtitleFormat)
+            pbCard.addView(UiStyle.createDivider(this, 8))
+
+            addSpec(pbCard, "Stream Verdict", pb.verdictLabel)
+            addSpec(pbCard, "Video Pipeline", pb.videoAction)
+            addSpec(pbCard, "Audio Pipeline", pb.audioAction)
+            addSpec(pbCard, "Subtitle Pipeline", pb.subtitleAction)
+            pb.hardwareAccel?.let { addSpec(pbCard, "HW Acceleration", it) }
+            pb.transcodingProgress?.let { addSpec(pbCard, "Transcoding Progress", it) }
+            pb.transcodeOutputSummary?.let { addSpec(pbCard, "Transcode Output", it) }
+
+            pbCard.addView(TextView(this).apply {
                 text = pb.explanation
                 textSize = 11f
-                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                setPadding(0, dp(8), 0, 0)
             })
             if (pb.transcodeReasons.isNotEmpty()) {
-                pb.transcodeReasons.forEach { reason ->
-                    pbBody.addView(TextView(this).apply {
-                        text = reason
-                        textSize = 11f
-                        typeface = Typeface.MONOSPACE
-                        setTextColor(UiStyle.COLOR_WARNING)
-                        setPadding(0, dp(3), 0, 0)
-                    })
-                }
+                addSpec(pbCard, "Transcoding Reason", pb.transcodeReasons.joinToString("; "))
             }
         }
-        contentContainer.addView(
-            UiStyle.buildCollapsibleCard(
-                this,
-                "Current Playback Compatibility",
-                if (pb.hasActivePlayback) pb.verdictLabel else "Idle",
-                pbBody,
-                pb.hasActivePlayback
-            )
-        )
+        nowPlayingSectionContainer.addView(pbCard)
 
-        // 8. Connection Information
+        // Session Connection Telemetry
         val connBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        addSpec(connBody, "Connection Type", report.identity.connectionType)
-        addSpec(connBody, "IP Address", report.identity.ipAddress)
-        addSpec(connBody, "Connection Status", if (clientDisconnected) "Disconnected" else report.identity.connectionStatus)
-        addSpec(connBody, "Last Activity", report.identity.lastActivityLabel)
-        addSpec(connBody, "Playback State", report.identity.playbackState)
-        report.maxStreamingBitrate?.let { br ->
-            addSpec(connBody, "Max Stream Bitrate", String.format(Locale.US, "%.1f Mbps", br / 1_000_000.0))
-        }
-        addSpec(connBody, "Supported Commands", report.supportedCommandsCount.toString())
-        addSpec(connBody, "Media Control", if (report.supportsMediaControl) "Yes" else "Not reported")
-        contentContainer.addView(
+        addSpec(connBody, "User Account", conn.userName)
+        addSpec(connBody, "Connection Type", conn.connectionType)
+        addSpec(connBody, "IP Address", conn.ipAddress)
+        addSpec(connBody, "Session Status", conn.connectionStatus)
+        addSpec(connBody, "Last Activity", conn.lastActivityLabel)
+        addSpec(connBody, "Remote Control", if (conn.supportsRemoteControl) "Supported" else "Not reported")
+        addSpec(connBody, "Media Control", if (conn.supportsMediaControl) "Yes" else "Not reported")
+        addSpec(connBody, "Supported Commands", conn.supportedCommandsCount.toString())
+        nowPlayingSectionContainer.addView(
             UiStyle.buildCollapsibleCard(
                 this,
-                "Connection Information",
-                "${report.identity.connectionType} · ${report.identity.ipAddress}",
+                "Session Connection",
+                "${conn.connectionType} · ${conn.ipAddress}",
                 connBody,
                 false
             )
         )
 
-        // Admin action: Terminate Session
         if (isAdminUser && currentSession != null && !clientDisconnected) {
             val termBtn = UiStyle.createActionButton(
                 this,
@@ -639,7 +816,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             ).apply {
                 setOnClickListener { confirmTerminate(currentSession!!) }
             }
-            contentContainer.addView(termBtn, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(6) })
+            nowPlayingSectionContainer.addView(termBtn, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(4) })
         }
     }
 
@@ -697,8 +874,8 @@ class DeviceDetailActivity : AppCompatActivity() {
         return wrapper
     }
 
-    private fun showManualSpecsDialog(report: DeviceCapabilityReport) {
-        val existing = DeviceCapabilityStore.loadUserConfirmedSpecs(this, report.identity.deviceId)
+    private fun showManualSpecsDialog(snapshot: DeviceCapabilitiesSnapshot) {
+        val existing = DeviceCapabilityStore.loadUserConfirmedSpecs(this, snapshot.identity.deviceId)
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
@@ -789,13 +966,13 @@ class DeviceDetailActivity : AppCompatActivity() {
         UiStyle.showOledDialog(
             this,
             "Confirm External Specs",
-            report.identity.deviceName,
+            snapshot.identity.deviceName,
             scroll,
             "SAVE",
             0xFF15803D.toInt(),
             Runnable {
                 val specs = UserConfirmedDeviceSpecs(
-                    deviceId = report.identity.deviceId,
+                    deviceId = snapshot.identity.deviceId,
                     videoCodecs = videoMap,
                     audioCodecs = audioMap,
                     hdrFormats = hdrMap,
@@ -806,12 +983,12 @@ class DeviceDetailActivity : AppCompatActivity() {
                     updatedAtMs = System.currentTimeMillis()
                 )
                 DeviceCapabilityStore.saveUserConfirmedSpecs(this, specs)
-                currentSession?.let { loadAndAnalyze(it, forceRefresh = true) }
+                currentSession?.let { loadOrRefreshDeviceCapabilities(it, forceDiscovery = false) }
             },
             "CLEAR",
             Runnable {
-                DeviceCapabilityStore.clearUserConfirmedSpecs(this, report.identity.deviceId)
-                currentSession?.let { loadAndAnalyze(it, forceRefresh = true) }
+                DeviceCapabilityStore.clearUserConfirmedSpecs(this, snapshot.identity.deviceId)
+                currentSession?.let { loadOrRefreshDeviceCapabilities(it, forceDiscovery = false) }
             }
         )
     }
@@ -895,6 +1072,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         DataProvenance.DETECTED -> UiStyle.COLOR_SUCCESS
         DataProvenance.USER_CONFIRMED -> UiStyle.COLOR_PRIMARY_TEXT
         DataProvenance.INFERRED -> UiStyle.COLOR_WARNING
+        DataProvenance.OBSERVED -> 0xFFA78BFA.toInt()
         DataProvenance.UNKNOWN -> UiStyle.COLOR_MUTED_TEXT
     }
 

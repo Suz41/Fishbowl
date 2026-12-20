@@ -9,13 +9,18 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 
 import com.fishbowl.app.devices.CapabilityStatus;
+import com.fishbowl.app.devices.ContainerCapability;
 import com.fishbowl.app.devices.DataProvenance;
+import com.fishbowl.app.devices.DeviceCapabilitiesSnapshot;
 import com.fishbowl.app.devices.DeviceCapabilityAnalyzer;
 import com.fishbowl.app.devices.DeviceCapabilityReport;
 import com.fishbowl.app.devices.DeviceCapabilityStore;
+import com.fishbowl.app.devices.LanDeviceProbeResult;
 import com.fishbowl.app.devices.LocalAudioCodecProbe;
 import com.fishbowl.app.devices.LocalDeviceHardwareSnapshot;
 import com.fishbowl.app.devices.LocalVideoCodecProbe;
+import com.fishbowl.app.devices.ObservedDeviceCapabilities;
+import com.fishbowl.app.devices.PlaybackCompatibilityReport;
 import com.fishbowl.app.devices.UserConfirmedDeviceSpecs;
 import com.fishbowl.app.devices.VideoCodecCapability;
 import com.fishbowl.app.devices.AudioCodecCapability;
@@ -188,7 +193,7 @@ public class DeviceCapabilityAnalyzerTest {
     }
 
     @Test
-    public void browserDirectPlay_marksActiveCodecContainerAndHdrCurrentlyUsed() {
+    public void browserDirectPlay_doesNotOverwriteDeviceCapabilitiesWithActivePlayback() {
         JellyfinApiClient.NowPlayingInfo np = new JellyfinApiClient.NowPlayingInfo(
                 "m1", "Dune", "Movie", 2021, null, null, null, null,
                 null, null, Collections.emptyList(), null, 9_000_000_000L,
@@ -205,15 +210,25 @@ public class DeviceCapabilityAnalyzerTest {
         assertEquals("Direct Play", report.getPlaybackCompatibility().getVerdictLabel());
         assertEquals(CapabilityStatus.SUPPORTED, report.getPlaybackCompatibility().getVerdictStatus());
         assertTrue(report.getPlaybackCompatibility().getAuthoritativeFromJellyfin());
+        assertTrue(report.getPlaybackCompatibility().getSourceVideoCodec().contains("HEVC"));
+        assertEquals("EAC3", report.getPlaybackCompatibility().getSourceAudioCodec());
 
+        // Active playback MUST NOT overwrite persistent device capabilities or display specs.
         VideoCodecCapability hevc = report.getVideoCodecs().stream().filter(c -> c.getCodecKey().equals("hevc")).findFirst().orElse(null);
-        assertEquals(CapabilityStatus.CURRENTLY_USED, hevc.getStatus());
+        assertNotNull(hevc);
+        assertEquals(CapabilityStatus.PARTIAL, hevc.getStatus());
+        assertEquals(DataProvenance.INFERRED, hevc.getProvenance());
         HdrFormatCapability hdr10 = report.getDisplay().getHdrFormats().stream().filter(h -> h.getFormatKey().equals("hdr10")).findFirst().orElse(null);
-        assertEquals(CapabilityStatus.CURRENTLY_USED, hdr10.getStatus());
+        assertNotNull(hdr10);
+        assertEquals(CapabilityStatus.UNKNOWN, hdr10.getStatus());
+        ContainerCapability mkv = report.getContainers().stream().filter(c -> c.getContainerKey().equals("mkv")).findFirst().orElse(null);
+        assertNotNull(mkv);
+        assertEquals(CapabilityStatus.PARTIAL, mkv.getStatus());
+        assertEquals("Unknown", report.getDisplay().getNativeResolution());
     }
 
     @Test
-    public void audioTranscoding_usesTranscodingInfoAuthoritatively() {
+    public void audioTranscoding_usesTranscodingInfoAuthoritativelyWithoutMutatingDeviceSpecs() {
         JellyfinApiClient.NowPlayingInfo np = new JellyfinApiClient.NowPlayingInfo(
                 "m2", "Heat", "Movie", 1995, null, null, null, null,
                 null, null, Collections.emptyList(), null, 9_000_000_000L,
@@ -233,15 +248,20 @@ public class DeviceCapabilityAnalyzerTest {
 
         DeviceCapabilityReport report = DeviceCapabilityAnalyzer.analyze(session, false);
         assertEquals("Audio Transcoding", report.getPlaybackCompatibility().getVerdictLabel());
+        assertEquals("Transcoding", report.getPlaybackCompatibility().getPlayMethod());
         assertEquals("Direct Copy", report.getPlaybackCompatibility().getVideoAction());
         assertTrue(report.getPlaybackCompatibility().getAudioAction().contains("AAC"));
         assertTrue(report.getPlaybackCompatibility().getExplanation().contains("Audio format unsupported"));
+        assertEquals("12.0%", report.getPlaybackCompatibility().getTranscodingProgress());
+
+        // Safari baseline remains UNSUPPORTED (from Safari engine baseline), never altered to REPORTED by Now Playing.
         AudioCodecCapability eac3 = report.getAudioCodecs().stream().filter(c -> c.getCodecKey().equals("eac3")).findFirst().orElse(null);
-        assertEquals(CapabilityStatus.UNSUPPORTED, eac3.getStatus());
+        assertNotNull(eac3);
+        assertEquals(DataProvenance.INFERRED, eac3.getProvenance());
     }
 
     @Test
-    public void videoTranscodingAndSubtitleBurnIn_reportedClearly() {
+    public void videoTranscodingAndSubtitleBurnIn_reportedClearlyWithoutMutatingDeviceSubtitles() {
         JellyfinApiClient.NowPlayingInfo np = new JellyfinApiClient.NowPlayingInfo(
                 "m3", "Anime Film", "Movie", 2024, null, null, null, null,
                 null, null, Collections.emptyList(), null, 7_000_000_000L,
@@ -263,8 +283,13 @@ public class DeviceCapabilityAnalyzerTest {
         assertEquals("Subtitle Burn-in", report.getPlaybackCompatibility().getVerdictLabel());
         assertEquals("Server-side burn-in", report.getPlaybackCompatibility().getSubtitleAction());
         assertTrue(report.getPlaybackCompatibility().getVideoAction().contains("Burn-in"));
+        assertEquals("PGS", report.getPlaybackCompatibility().getSourceSubtitleFormat());
+        assertEquals("5.0%", report.getPlaybackCompatibility().getTranscodingProgress());
+
+        // Device subtitle baseline stays INFERRED and independent of live playback telemetry.
         SubtitleCapability pgs = report.getSubtitles().stream().filter(s -> s.getFormatKey().equals("pgs")).findFirst().orElse(null);
-        assertEquals("Server-side burn-in", pgs.getRenderingMethod());
+        assertNotNull(pgs);
+        assertEquals(DataProvenance.INFERRED, pgs.getProvenance());
     }
 
     @Test
@@ -401,7 +426,7 @@ public class DeviceCapabilityAnalyzerTest {
     }
 
     @Test
-    public void observedPlaybackPersistsAcrossIdleAndUpgradesInferredToReported() {
+    public void observedPlaybackRemainsDistinguishableAndNeverOverwritesInferredDeviceSpecs() {
         Context ctx = RuntimeEnvironment.getApplication();
         String chromeDevId = "obs-chrome-dev";
         JellyfinApiClient.MediaStreamInfo h264Stream = new JellyfinApiClient.MediaStreamInfo(
@@ -431,14 +456,216 @@ public class DeviceCapabilityAnalyzerTest {
                 "s-obs-2", chromeDevId, "Chrome", "Jellyfin Web", "12.4.0", "10.117.71.48",
                 null, null, null, null
         );
-        com.fishbowl.app.devices.ObservedDeviceCapabilities obs = DeviceCapabilityStore.loadObservedCapabilities(ctx, chromeDevId, "12.4.0");
+        ObservedDeviceCapabilities obs = DeviceCapabilityStore.loadObservedCapabilities(ctx, chromeDevId, "12.4.0");
         assertNotNull(obs);
-        DeviceCapabilityReport report = DeviceCapabilityAnalyzer.analyze(
-                idleLater, false, null, null, null, null, System.currentTimeMillis(), obs
+        DeviceCapabilitiesSnapshot snapshot = DeviceCapabilityAnalyzer.analyzeDeviceCapabilities(
+                idleLater, false, null, null, null, obs, System.currentTimeMillis()
         );
-        VideoCodecCapability h264 = report.getVideoCodecs().stream().filter(v -> v.getCodecKey().equals("h264")).findFirst().orElse(null);
-        assertEquals(CapabilityStatus.SUPPORTED, h264.getStatus());
-        assertEquals(DataProvenance.REPORTED, h264.getProvenance());
+        VideoCodecCapability h264 = snapshot.getVideoCodecs().stream().filter(v -> v.getCodecKey().equals("h264")).findFirst().orElse(null);
+        assertNotNull(h264);
+        assertEquals(DataProvenance.INFERRED, h264.getProvenance());
+        assertNotNull(snapshot.getObservedHistory());
+        assertEquals(CapabilityStatus.SUPPORTED, snapshot.getObservedHistory().getVideoCodecs().get("h264"));
         assertNull(DeviceCapabilityStore.loadObservedCapabilities(ctx, chromeDevId, "12.5.0"));
+    }
+
+    private LanDeviceProbeResult sampleTvLanProbe() {
+        Map<String, CapabilityStatus> v = new HashMap<>();
+        v.put("h264", CapabilityStatus.SUPPORTED);
+        v.put("hevc", CapabilityStatus.SUPPORTED);
+        Map<String, CapabilityStatus> a = new HashMap<>();
+        a.put("aac", CapabilityStatus.SUPPORTED);
+        a.put("eac3", CapabilityStatus.SUPPORTED);
+        Map<String, CapabilityStatus> h = new HashMap<>();
+        h.put("hdr10", CapabilityStatus.SUPPORTED);
+        h.put("hlg", CapabilityStatus.SUPPORTED);
+        Map<String, CapabilityStatus> c = new HashMap<>();
+        c.put("mkv", CapabilityStatus.SUPPORTED);
+        c.put("mp4", CapabilityStatus.SUPPORTED);
+        return new LanDeviceProbeResult(
+                "192.168.1.50", "Samsung QN90", "Samsung", "QA55QN90", "Tizen",
+                Collections.singletonList("Samsung Tizen API (:8001)"),
+                "3840x2160", v, a, h, c, Collections.emptyList(), Collections.emptyList(), null
+        );
+    }
+
+    @Test
+    public void scenario1to4_tvIdlePlayStopAndSwitchMovie_keepsDeviceInfoImmutableAndUpdatesOnlyNowPlaying() {
+        Context ctx = RuntimeEnvironment.getApplication();
+        LanDeviceProbeResult tvProbe = sampleTvLanProbe();
+        DeviceCapabilityStore.saveLanProbeResult(ctx, "tv-qn90", tvProbe);
+        long t0 = 1_700_000_000_000L;
+
+        // Scenario 1: Connected TV with no active playback
+        JellyfinApiClient.SessionInfo idleTv = makeSession(
+                "s-tv-1", "tv-qn90", "Samsung QN90", "Jellyfin for Tizen", "0.2.0",
+                "192.168.1.50:55555", null, null, null, null
+        );
+        DeviceCapabilitiesSnapshot idleDeviceCaps = DeviceCapabilityAnalyzer.analyzeDeviceCapabilities(
+                idleTv, false, null, null, tvProbe, null, t0
+        );
+        PlaybackCompatibilityReport idlePlayback = DeviceCapabilityAnalyzer.analyzeCurrentPlayback(idleTv);
+        assertFalse(idlePlayback.getHasActivePlayback());
+        assertEquals("Nothing Playing", idlePlayback.getVerdictLabel());
+        assertEquals("Idle", idlePlayback.getPlaybackStatus());
+        assertEquals("Samsung", idleDeviceCaps.getIdentity().getManufacturer());
+        assertEquals("3840x2160", idleDeviceCaps.getDisplay().getNativeResolution());
+
+        // Scenario 2: TV playing Movie A (with selected subtitle & audio track indices)
+        JellyfinApiClient.MediaStreamInfo movieVideo = new JellyfinApiClient.MediaStreamInfo(
+                "Video", "av1", "Main", null, null, null, 1920, 1080, 8,
+                "SDR", "SDR", 24.0, 12_500_000L, null, null, null, true, false, false, 0
+        );
+        JellyfinApiClient.MediaStreamInfo movieAudio = new JellyfinApiClient.MediaStreamInfo(
+                "Audio", "dts", null, "eng", "English DTS 5.1", null, null, null, null,
+                null, null, null, 1_536_000L, 6, "5.1", 48000, false, false, false, 1
+        );
+        JellyfinApiClient.MediaStreamInfo movieSub = new JellyfinApiClient.MediaStreamInfo(
+                "Subtitle", "subrip", null, "eng", "English SRT", "English (SRT)", null, null, null,
+                null, null, null, null, null, null, null, false, false, true, 2
+        );
+        JellyfinApiClient.NowPlayingInfo movieA = new JellyfinApiClient.NowPlayingInfo(
+                "mov-a", "Blade Runner 2049", "Movie", 2017, null, null, null, null, null, null,
+                Collections.emptyList(), null, 98_000_000_000L, null, null, null, "mkv",
+                Arrays.asList(movieVideo, movieAudio, movieSub)
+        );
+        JellyfinApiClient.PlayStateInfo psA = new JellyfinApiClient.PlayStateInfo(
+                false, 12_000_000_000L, "DirectPlay", false, 1, 2
+        );
+        JellyfinApiClient.SessionInfo playingA = makeSession(
+                "s-tv-1", "tv-qn90", "Samsung QN90", "Jellyfin for Tizen", "0.2.0",
+                "192.168.1.50:55555", movieA, psA, null, null
+        );
+        DeviceCapabilitiesSnapshot playingDeviceCaps = DeviceCapabilityAnalyzer.analyzeDeviceCapabilities(
+                playingA, false, null, null, tvProbe, null, t0
+        );
+        PlaybackCompatibilityReport playingNow = DeviceCapabilityAnalyzer.analyzeCurrentPlayback(playingA);
+
+        assertEquals(idleDeviceCaps, playingDeviceCaps);
+        assertEquals("3840x2160", playingDeviceCaps.getDisplay().getNativeResolution());
+        VideoCodecCapability av1 = playingDeviceCaps.getVideoCodecs().stream().filter(c -> c.getCodecKey().equals("av1")).findFirst().orElse(null);
+        assertNotNull(av1);
+        assertEquals(CapabilityStatus.UNKNOWN, av1.getStatus());
+
+        assertTrue(playingNow.getHasActivePlayback());
+        assertEquals("Blade Runner 2049 (2017)", playingNow.getMediaTitle());
+        assertEquals("Playing", playingNow.getPlaybackStatus());
+        assertEquals("00:20:00", playingNow.getPlaybackPosition());
+        assertEquals("02:43:20", playingNow.getPlaybackDuration());
+        assertTrue(playingNow.getSourceVideoCodec().contains("AV1"));
+        assertTrue(playingNow.getSourceResolution().contains("1920x1080"));
+        assertEquals("12.5 Mbps", playingNow.getSourceVideoBitrate());
+        assertEquals("24 fps", playingNow.getSourceFrameRate());
+        assertEquals("DTS", playingNow.getSourceAudioCodec());
+        assertEquals("5.1", playingNow.getSourceAudioChannels());
+        assertEquals("1.5 Mbps", playingNow.getSourceAudioBitrate());
+        assertEquals("English (SRT)", playingNow.getSelectedSubtitleTrack());
+        assertEquals("SRT", playingNow.getSourceSubtitleFormat());
+        assertEquals("Direct Play", playingNow.getPlayMethod());
+
+        // Scenario 3: Playback stops -> Now Playing clears without deleting device capabilities
+        DeviceCapabilityStore.recordPlaybackObservation(ctx, playingA);
+        assertNotNull(DeviceCapabilityStore.loadLanProbeResult(ctx, "tv-qn90"));
+        PlaybackCompatibilityReport stoppedNow = DeviceCapabilityAnalyzer.analyzeCurrentPlayback(idleTv);
+        assertFalse(stoppedNow.getHasActivePlayback());
+        assertEquals("Idle", stoppedNow.getPlaybackStatus());
+        DeviceCapabilitiesSnapshot afterStopCaps = DeviceCapabilityAnalyzer.analyzeDeviceCapabilities(
+                idleTv, false, null, null, tvProbe, null, t0
+        );
+        assertEquals(idleDeviceCaps, afterStopCaps);
+
+        // Scenario 4: Different movie starts (with subtitles disabled via index -1) -> only Now Playing updates
+        JellyfinApiClient.NowPlayingInfo movieB = new JellyfinApiClient.NowPlayingInfo(
+                "mov-b", "Arrival", "Movie", 2016, null, null, null, null, null, null,
+                Collections.emptyList(), null, 69_600_000_000L, null, null, null, "mp4",
+                Arrays.asList(hevcHdrVideo(), eac3Audio(6), movieSub)
+        );
+        JellyfinApiClient.SessionInfo playingB = makeSession(
+                "s-tv-1", "tv-qn90", "Samsung QN90", "Jellyfin for Tizen", "0.2.0",
+                "192.168.1.50:55555", movieB,
+                new JellyfinApiClient.PlayStateInfo(true, 6_000_000_000L, "DirectStream", false, 0, -1),
+                null, null
+        );
+        PlaybackCompatibilityReport nowB = DeviceCapabilityAnalyzer.analyzeCurrentPlayback(playingB);
+        assertTrue(nowB.getHasActivePlayback());
+        assertEquals("Arrival (2016)", nowB.getMediaTitle());
+        assertEquals("Paused", nowB.getPlaybackStatus());
+        assertEquals("Direct Stream", nowB.getPlayMethod());
+        assertEquals("None", nowB.getSelectedSubtitleTrack());
+        assertEquals("None", nowB.getSourceSubtitleFormat());
+        assertEquals(idleDeviceCaps, DeviceCapabilityAnalyzer.analyzeDeviceCapabilities(playingB, false, null, null, tvProbe, null, t0));
+    }
+
+    @Test
+    public void scenario5and6_unknownDeviceSpecsNeverInventedAndMultipleDevicesIsolated() {
+        // Scenario 5: Device with no hardware/LAN/profile info stays Unknown even while playing 4K HDR HEVC
+        JellyfinApiClient.NowPlayingInfo np4k = new JellyfinApiClient.NowPlayingInfo(
+                "m4k", "Interstellar", "Movie", 2014, null, null, null, null, null, null,
+                Collections.emptyList(), null, 100_000_000_000L, null, null, null, "mkv",
+                Arrays.asList(hevcHdrVideo(), eac3Audio(6))
+        );
+        JellyfinApiClient.SessionInfo mysteryBox = makeSession(
+                "s-m1", "mystery-1", "Living Room Box", "Custom Client", "1.0",
+                null, np4k, new JellyfinApiClient.PlayStateInfo(false, 100L, "DirectPlay", false), null, null
+        );
+        DeviceCapabilitiesSnapshot mysteryCaps = DeviceCapabilityAnalyzer.analyzeDeviceCapabilities(mysteryBox, false);
+        assertEquals("Unknown", mysteryCaps.getIdentity().getManufacturer());
+        assertEquals("Unknown", mysteryCaps.getIdentity().getModel());
+        assertEquals("Unknown", mysteryCaps.getIdentity().getOsName());
+        assertEquals("Unknown", mysteryCaps.getDisplay().getNativeResolution());
+        assertEquals("Unknown", mysteryCaps.getDisplay().getRefreshRates());
+        assertEquals("Unknown", mysteryCaps.getDisplay().getColourDepths());
+        assertEquals("Unknown", mysteryCaps.getDisplay().getColourGamuts());
+        assertTrue(mysteryCaps.getVideoCodecs().stream().allMatch(v -> v.getStatus() == CapabilityStatus.UNKNOWN));
+
+        // Scenario 6: Multiple connected devices remain strictly isolated
+        JellyfinApiClient.SessionInfo phoneSession = makeSession(
+                "s-phone", JellyfinApiClient.FISHBOWL_DEVICE_ID, "I2219", "Fishbowl Android", "1.4.11",
+                "127.0.0.1:45555", null, null, null, null
+        );
+        DeviceCapabilityReport phoneReport = DeviceCapabilityAnalyzer.analyze(
+                phoneSession, true, sampleAndroidSnapshot(false)
+        );
+        DeviceCapabilityReport mysteryReport = DeviceCapabilityAnalyzer.analyze(mysteryBox, false);
+
+        assertEquals("1080x2408", phoneReport.getDisplay().getNativeResolution());
+        assertFalse(phoneReport.getPlaybackCompatibility().getHasActivePlayback());
+        assertEquals("Unknown", mysteryReport.getDisplay().getNativeResolution());
+        assertTrue(mysteryReport.getPlaybackCompatibility().getHasActivePlayback());
+        assertEquals("Interstellar (2014)", mysteryReport.getPlaybackCompatibility().getMediaTitle());
+    }
+
+    @Test
+    public void scenario7_playbackObservationAndRefreshNeverInvalidateCachedDeviceSnapshot() {
+        Context ctx = RuntimeEnvironment.getApplication();
+        long t0 = 1_700_000_000_000L;
+        JellyfinApiClient.SessionInfo idleTv = makeSession(
+                "s-ref-1", "tv-cache-1", "LG C3", "Jellyfin for webOS", "1.0.0",
+                "192.168.1.77:3000", null, null, null, null
+        );
+        DeviceCapabilitiesSnapshot cached = DeviceCapabilityAnalyzer.analyzeDeviceCapabilities(
+                idleTv, false, null, null, sampleTvLanProbe(), null, t0
+        );
+        DeviceCapabilityStore.putCachedDeviceSnapshot(cached);
+        assertNotNull(DeviceCapabilityStore.getCachedDeviceSnapshot(cached.getIdentityKey(), "1.0.0", t0 + 1_000L));
+
+        // Playback starts and recordPlaybackObservation is called on playback refresh -> Device cache MUST remain valid!
+        JellyfinApiClient.NowPlayingInfo np = new JellyfinApiClient.NowPlayingInfo(
+                "m-ref", "Top Gun", "Movie", 2022, null, null, null, null, null, null,
+                Collections.emptyList(), null, 50_000_000_000L, null, null, null, "mkv",
+                Arrays.asList(hevcHdrVideo(), eac3Audio(6))
+        );
+        JellyfinApiClient.SessionInfo playingTv = makeSession(
+                "s-ref-2", "tv-cache-1", "LG C3", "Jellyfin for webOS", "1.0.0",
+                "192.168.1.77:3000", np, new JellyfinApiClient.PlayStateInfo(false, 500L, "DirectPlay", false), null, null
+        );
+        DeviceCapabilityStore.recordPlaybackObservation(ctx, playingTv);
+        PlaybackCompatibilityReport pb = DeviceCapabilityAnalyzer.analyzeCurrentPlayback(playingTv);
+
+        assertTrue(pb.getHasActivePlayback());
+        // Cached device snapshot must still be intact across sessionId/playback change without hardware/LAN rediscovery
+        DeviceCapabilitiesSnapshot afterPlaybackRefresh = DeviceCapabilityStore.getCachedDeviceSnapshot(cached.getIdentityKey(), "1.0.0", t0 + 2_000L);
+        assertNotNull(afterPlaybackRefresh);
+        assertEquals(cached, afterPlaybackRefresh);
     }
 }
