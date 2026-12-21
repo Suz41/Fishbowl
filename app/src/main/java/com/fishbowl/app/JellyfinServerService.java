@@ -716,42 +716,116 @@ public class JellyfinServerService extends Service implements JellyfinController
                     this, 10, detailIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-            String modeLabel = pb.isPaused() ? "Paused" : pb.getOverallMode().getLabel();
-            String remText = "Unknown".equals(pb.getRemainingLabel()) ? "" : " · -" + pb.getRemainingLabel();
-            String tech = pb.compactTechnicalSummary();
-            String line1 = pb.getDeviceName() + " · " + modeLabel + remText;
-            String big = line1 + "\n" + pb.getPositionLabel() + " / " + pb.getDurationLabel()
-                    + ("Metadata unavailable".equals(tech) ? "" : "\n" + tech);
+            String modeLabel = pb.isPaused() ? "PAUSED" : pb.getOverallMode().getLabel().toUpperCase(java.util.Locale.ROOT);
+            int modeColor = pb.isPaused() ? com.fishbowl.app.devices.PlaybackSession.COLOR_TRANSCODING : pb.getOverallMode().getColorHex();
+            String remText = "Unknown".equals(pb.getRemainingLabel()) ? "" : " · Rem " + pb.getRemainingLabel();
+            String timeLine = pb.getPositionLabel() + " / " + pb.getDurationLabel() + " · " + pb.getProgressPercent() + "%" + remText;
+            String deviceLine = pb.getDeviceName() + " · " + pb.getClientName();
+            CharSequence coloredSpecs = pb.coloredTechnicalSummary();
+            CharSequence coloredConv = pb.conversionSummaryColored();
+            String line1 = pb.getDeviceName() + " · " + (pb.isPaused() ? "Paused" : pb.getOverallMode().getLabel()) + remText;
+
+            android.graphics.Bitmap portraitPoster = null;
+            android.graphics.Bitmap squarePoster = null;
+            if (pb.getPosterItemId() != null && !pb.getPosterItemId().isEmpty()) {
+                portraitPoster = com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterPortraitSync(
+                        getApplicationContext(),
+                        pb.getPosterItemId(),
+                        pb.getPosterImageTag(),
+                        180,
+                        270
+                );
+                squarePoster = com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterSync(
+                        getApplicationContext(),
+                        pb.getPosterItemId(),
+                        pb.getPosterImageTag(),
+                        192
+                );
+            }
+
+            int permille = Math.max(0, Math.min(1000, pb.getProgressPermille()));
+            int activeBarId = (pb.isPaused() || pb.getOverallMode() == com.fishbowl.app.devices.PlaybackSession.PlaybackMode.TRANSCODING)
+                    ? R.id.np_progress_yellow
+                    : (pb.getOverallMode() == com.fishbowl.app.devices.PlaybackSession.PlaybackMode.DIRECT_STREAM
+                    ? R.id.np_progress_blue
+                    : R.id.np_progress_green);
+
+            android.widget.RemoteViews compactRv = new android.widget.RemoteViews(getPackageName(), R.layout.notification_now_playing);
+            compactRv.setTextViewText(R.id.np_title, pb.getMediaTitle());
+            compactRv.setTextViewText(R.id.np_mode, modeLabel);
+            compactRv.setTextColor(R.id.np_mode, modeColor);
+            compactRv.setTextViewText(R.id.np_specs, coloredConv != null ? coloredConv : coloredSpecs);
+            compactRv.setTextViewText(R.id.np_time, pb.getPositionLabel() + " / " + pb.getDurationLabel() + remText);
+            compactRv.setViewVisibility(R.id.np_progress_green, android.view.View.GONE);
+            compactRv.setViewVisibility(R.id.np_progress_blue, android.view.View.GONE);
+            compactRv.setViewVisibility(R.id.np_progress_yellow, android.view.View.GONE);
+            if (pb.getDurationTicks() != null && pb.getDurationTicks() > 0L) {
+                compactRv.setViewVisibility(activeBarId, android.view.View.VISIBLE);
+                compactRv.setProgressBar(activeBarId, 1000, permille, false);
+            }
+            if (portraitPoster != null && !portraitPoster.isRecycled()) {
+                compactRv.setImageViewBitmap(R.id.np_poster, portraitPoster);
+                compactRv.setViewVisibility(R.id.np_poster, android.view.View.VISIBLE);
+            } else {
+                compactRv.setImageViewResource(R.id.np_poster, R.drawable.ic_notification_jellyfin);
+            }
+
+            android.widget.RemoteViews bigRv = new android.widget.RemoteViews(getPackageName(), R.layout.notification_now_playing_big);
+            bigRv.setTextViewText(R.id.np_title, pb.getMediaTitle());
+            bigRv.setTextViewText(R.id.np_mode, modeLabel);
+            bigRv.setTextColor(R.id.np_mode, modeColor);
+            bigRv.setTextViewText(R.id.np_device, deviceLine);
+            bigRv.setTextViewText(R.id.np_specs, coloredSpecs);
+            if (coloredConv != null) {
+                bigRv.setTextViewText(R.id.np_conversion, coloredConv);
+                bigRv.setViewVisibility(R.id.np_conversion, android.view.View.VISIBLE);
+            } else {
+                bigRv.setViewVisibility(R.id.np_conversion, android.view.View.GONE);
+            }
+            bigRv.setTextViewText(R.id.np_time, timeLine);
+            bigRv.setViewVisibility(R.id.np_progress_green, android.view.View.GONE);
+            bigRv.setViewVisibility(R.id.np_progress_blue, android.view.View.GONE);
+            bigRv.setViewVisibility(R.id.np_progress_yellow, android.view.View.GONE);
+            if (pb.getDurationTicks() != null && pb.getDurationTicks() > 0L) {
+                bigRv.setViewVisibility(activeBarId, android.view.View.VISIBLE);
+                bigRv.setProgressBar(activeBarId, 1000, permille, false);
+            }
+            if (portraitPoster != null && !portraitPoster.isRecycled()) {
+                bigRv.setImageViewBitmap(R.id.np_poster, portraitPoster);
+                bigRv.setViewVisibility(R.id.np_poster, android.view.View.VISIBLE);
+            } else {
+                bigRv.setImageViewResource(R.id.np_poster, R.drawable.ic_notification_jellyfin);
+            }
 
             NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL_ID)
                     .setContentTitle(pb.getMediaTitle())
                     .setContentText(line1)
-                    .setSubText(modeLabel)
                     .setSmallIcon(R.drawable.ic_notification_jellyfin)
                     .setContentIntent(pi)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
                     .setSilent(true)
-                    .setColor(pb.getOverallMode().getColorHex())
+                    .setColor(modeColor)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                     .setCategory(NotificationCompat.CATEGORY_SERVICE)
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                    .setStyle(new NotificationCompat.BigTextStyle().setBigContentTitle(pb.getMediaTitle()).bigText(big))
+                    .setStyle(new NotificationCompat.DecoratedCustomViewStyle())
+                    .setCustomContentView(compactRv)
+                    .setCustomBigContentView(bigRv)
                     .addAction(R.drawable.ic_open_in_browser, "Open", webPi)
                     .addAction(R.drawable.ic_stop, "Stop", stopPi);
 
-            if (pb.getDurationTicks() != null && pb.getDurationTicks() > 0L) {
-                b.setProgress(1000, Math.max(0, Math.min(1000, pb.getProgressPermille())), false);
-            }
-            Notification publicVersion = new NotificationCompat.Builder(this, CHANNEL_ID)
+            NotificationCompat.Builder pubBuilder = new NotificationCompat.Builder(this, CHANNEL_ID)
                     .setContentTitle(pb.getMediaTitle())
                     .setContentText(line1)
                     .setSmallIcon(R.drawable.ic_notification_jellyfin)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                    .setCategory(NotificationCompat.CATEGORY_SERVICE)
-                    .build();
-            b.setPublicVersion(publicVersion);
+                    .setCategory(NotificationCompat.CATEGORY_SERVICE);
+            if (squarePoster != null && !squarePoster.isRecycled()) {
+                pubBuilder.setLargeIcon(squarePoster);
+            }
+            b.setPublicVersion(pubBuilder.build());
             return b.build();
         } else {
             Intent openIntent = new Intent(this, FishbowlActivity.class);

@@ -57,11 +57,11 @@ data class PlaybackSession(
     val sourceSession: JellyfinApiClient.SessionInfo
 ) {
     enum class PlaybackMode(val label: String, val colorHex: Int) {
-        DIRECT_PLAY("Direct Play", 0xFFF4F4F5.toInt()),
-        DIRECT_STREAM("Direct Stream", 0xFFD4D4D8.toInt()),
-        TRANSCODING("Transcoding", 0xFFF59E0B.toInt()),
-        NONE("Idle", 0xFF71717A.toInt()),
-        UNKNOWN("Unknown", 0xFF71717A.toInt())
+        DIRECT_PLAY("Direct Play", COLOR_DIRECT_PLAY),
+        DIRECT_STREAM("Direct Stream", COLOR_DIRECT_STREAM),
+        TRANSCODING("Transcoding", COLOR_TRANSCODING),
+        NONE("Idle", COLOR_MUTED),
+        UNKNOWN("Unknown", COLOR_MUTED)
     }
 
     enum class StreamMode(val label: String) {
@@ -84,6 +84,7 @@ data class PlaybackSession(
         val container: String,
         val codec: String,
         val resolution: String,
+        val aspectRatio: String,
         val bitrate: String,
         val frameRate: String,
         val bitDepth: String,
@@ -92,8 +93,10 @@ data class PlaybackSession(
 
     data class OutputVideoDetails(
         val codec: String,
+        val container: String,
         val resolution: String,
         val bitrate: String,
+        val hdrConversionLabel: String?,
         val encodingMode: String,
         val transcodeProgress: String?,
         val reasons: List<String>
@@ -132,6 +135,82 @@ data class PlaybackSession(
         val encoder: String
     )
 
+    /**
+     * Returns a concise color-coded line summarizing exactly what is being converted
+     * (video codec, HDR -> SDR tone-mapping, audio codec/channels, subtitle burn-in, or
+     * container remux). Returns null for pure Direct Play when nothing is converted.
+     */
+    fun conversionSummaryColored(): CharSequence? {
+        val ssb = android.text.SpannableStringBuilder()
+        fun appendPart(text: String, color: Int) {
+            if (ssb.isNotEmpty()) {
+                val sep = ssb.length
+                ssb.append(" · ")
+                ssb.setSpan(
+                    android.text.style.ForegroundColorSpan(COLOR_MUTED),
+                    sep,
+                    ssb.length,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            val start = ssb.length
+            ssb.append(text)
+            ssb.setSpan(
+                android.text.style.ForegroundColorSpan(color),
+                start,
+                ssb.length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+
+        val ov = outputVideo
+        if (ov != null) {
+            if (sourceVideo.codec != "Unknown" && ov.codec != "Unknown" && !sourceVideo.codec.equals(ov.codec, ignoreCase = true)) {
+                appendPart("${sourceVideo.codec} → ${ov.codec}", COLOR_TRANSCODING)
+            } else if (ov.codec != "Unknown") {
+                appendPart("Video → ${ov.codec}", COLOR_TRANSCODING)
+            }
+            ov.hdrConversionLabel?.let { hdrConv ->
+                val shortConv = hdrConv
+                    .replace("Dolby Vision / HDR10+", "DV/HDR10+")
+                    .replace("Dolby Vision / HDR10", "DV/HDR10")
+                    .replace("Dolby Vision / HLG", "DV/HLG")
+                    .replace("Dolby Vision", "DV")
+                    .replace(" (tone-mapped)", "")
+                    .replace(" (output HDR not reported)", "")
+                appendPart(shortConv, if (hdrConv.contains("SDR")) COLOR_HDR else COLOR_TRANSCODING)
+            }
+        } else if (overallMode == PlaybackMode.DIRECT_STREAM) {
+            val outCont = sourceSession.transcodingInfo?.container?.trim()?.uppercase(Locale.ROOT)
+            if (!outCont.isNullOrEmpty() && sourceVideo.container != "Unknown" && !sourceVideo.container.equals(outCont, ignoreCase = true)) {
+                appendPart("${sourceVideo.container} → $outCont Remux", COLOR_DIRECT_STREAM)
+            } else if (overallMode == PlaybackMode.DIRECT_STREAM) {
+                appendPart("Container Remux", COLOR_DIRECT_STREAM)
+            }
+        }
+
+        val oa = outputAudio
+        if (oa != null) {
+            val srcA = listOfNotNull(
+                sourceAudio.codec.takeIf { it != "Unknown" },
+                sourceAudio.channelsLabel.takeIf { it != "Unknown" }
+            ).joinToString(" ").ifEmpty { "Audio" }
+            val dstA = listOfNotNull(
+                oa.codec.takeIf { it != "Unknown" },
+                oa.channelsLabel.takeIf { it != "Unknown" }
+            ).joinToString(" ").ifEmpty { "Transcoded" }
+            appendPart("$srcA → $dstA", COLOR_TRANSCODING)
+        }
+
+        if (subtitle.mode == SubtitleMode.BURNED_IN) {
+            appendPart("${subtitle.format.takeIf { it != "None" && it != "Unknown" } ?: "Sub"} Burn-in", COLOR_SUB_BURN)
+        } else if (subtitle.mode == SubtitleMode.TRANSCODING) {
+            appendPart("${subtitle.format.takeIf { it != "None" && it != "Unknown" } ?: "Sub"} Convert", COLOR_SUB_BURN)
+        }
+
+        return if (ssb.isEmpty()) null else ssb
+    }
+
     fun compactTechnicalSummary(): String {
         val parts = ArrayList<String>(5)
         if (sourceVideo.codec != "Unknown") parts.add(sourceVideo.codec)
@@ -148,7 +227,78 @@ data class PlaybackSession(
         return parts.joinToString(" · ").ifEmpty { "Metadata unavailable" }
     }
 
+    /**
+     * Builds a color-coded technical specs CharSequence shared by Home `NOW PLAYING`
+     * and the unified Android playback notification:
+     * Video/Res = White, HDR = Purple, Audio = Teal, Subtitle = Rose (burn/transcode) or Slate (direct).
+     */
+    fun coloredTechnicalSummary(): CharSequence {
+        val ssb = android.text.SpannableStringBuilder()
+        fun appendPart(text: String, color: Int) {
+            if (ssb.isNotEmpty()) {
+                val sepStart = ssb.length
+                ssb.append(" · ")
+                ssb.setSpan(
+                    android.text.style.ForegroundColorSpan(COLOR_MUTED),
+                    sepStart,
+                    ssb.length,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            val start = ssb.length
+            ssb.append(text)
+            ssb.setSpan(
+                android.text.style.ForegroundColorSpan(color),
+                start,
+                ssb.length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+
+        if (sourceVideo.codec != "Unknown") appendPart(sourceVideo.codec, COLOR_VIDEO)
+        if (sourceVideo.resolution != "Unknown") appendPart(sourceVideo.resolution, COLOR_VIDEO)
+        if (sourceVideo.hdrFormat != "Unknown") {
+            val hdrColor = if (sourceVideo.hdrFormat == "SDR") COLOR_MUTED else COLOR_HDR
+            appendPart(sourceVideo.hdrFormat, hdrColor)
+        }
+        val audioBit = listOfNotNull(
+            sourceAudio.codec.takeIf { it != "Unknown" },
+            sourceAudio.channelsLabel.takeIf { it != "Unknown" }
+        ).joinToString(" ")
+        if (audioBit.isNotEmpty()) {
+            val audioColor = if (audioMode == StreamMode.TRANSCODING) COLOR_TRANSCODING else COLOR_AUDIO
+            appendPart(audioBit, audioColor)
+        }
+        if (subtitle.selected && subtitle.format != "None" && subtitle.format != "Unknown") {
+            val subText = if (subtitle.mode == SubtitleMode.BURNED_IN) "${subtitle.format} Burn" else subtitle.format
+            val subColor = when (subtitle.mode) {
+                SubtitleMode.BURNED_IN, SubtitleMode.TRANSCODING -> COLOR_SUB_BURN
+                else -> COLOR_SUB_DIRECT
+            }
+            appendPart(subText, subColor)
+        }
+        if (ssb.isEmpty()) {
+            ssb.append("Metadata unavailable")
+            ssb.setSpan(
+                android.text.style.ForegroundColorSpan(COLOR_MUTED),
+                0,
+                ssb.length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        return ssb
+    }
+
     companion object {
+        const val COLOR_DIRECT_PLAY: Int = 0xFF22C55E.toInt()
+        const val COLOR_DIRECT_STREAM: Int = 0xFF38BDF8.toInt()
+        const val COLOR_TRANSCODING: Int = 0xFFFACC15.toInt()
+        const val COLOR_HDR: Int = 0xFFC084FC.toInt()
+        const val COLOR_AUDIO: Int = 0xFF2DD4BF.toInt()
+        const val COLOR_SUB_BURN: Int = 0xFFF472B6.toInt()
+        const val COLOR_SUB_DIRECT: Int = 0xFF94A3B8.toInt()
+        const val COLOR_VIDEO: Int = 0xFFE4E4E7.toInt()
+        const val COLOR_MUTED: Int = 0xFF71717A.toInt()
         @JvmStatic
         @JvmOverloads
         fun fromSession(
@@ -205,7 +355,7 @@ data class PlaybackSession(
                     videoMode = StreamMode.NOT_APPLICABLE,
                     audioMode = StreamMode.NOT_APPLICABLE,
                     subtitleMode = SubtitleMode.NOT_APPLICABLE,
-                    sourceVideo = VideoDetails("Unknown", "Unknown", "Unknown", "Unknown", "Unknown", "Unknown", "Unknown"),
+                    sourceVideo = VideoDetails("Unknown", "Unknown", "Unknown", "Unknown", "Unknown", "Unknown", "Unknown", "Unknown"),
                     outputVideo = null,
                     sourceAudio = AudioDetails("Unknown", null, "Unknown", "Unknown", "None", "Unknown", false),
                     outputAudio = null,
@@ -313,6 +463,7 @@ data class PlaybackSession(
                 } else {
                     "Unknown"
                 },
+                aspectRatio = resolveAspectRatio(srcVideo),
                 bitrate = srcVideo?.bitRate?.let { HomeJellyfinFormatter.formatBitrate(it) } ?: "Unknown",
                 frameRate = srcVideo?.frameRate?.let { HomeJellyfinFormatter.formatFrameRate(it) } ?: "Unknown",
                 bitDepth = srcVideo?.bitDepth?.takeIf { it > 0 }?.let { "${it}-bit" } ?: "Unknown",
@@ -330,11 +481,23 @@ data class PlaybackSession(
                     audioMode == StreamMode.TRANSCODING
             )
 
+            val outVideoCodecClean = ti?.videoCodec?.takeIf { it.isNotBlank() }?.let {
+                formatCodecNameClean(it)
+            } ?: "Unknown"
+            val hdrConversion = resolveHdrConversionLabel(
+                srcHdr = srcVideoDetails.hdrFormat,
+                videoTranscoding = videoMode == StreamMode.TRANSCODING,
+                outputCodec = outVideoCodecClean,
+                rawReasons = rawReasons
+            )
+
             val outputVideo = if (videoMode == StreamMode.TRANSCODING && ti != null) {
                 OutputVideoDetails(
-                    codec = ti.videoCodec?.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT) ?: "Unknown",
+                    codec = outVideoCodecClean,
+                    container = ti.container?.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT) ?: "Unknown",
                     resolution = if (ti.width != null && ti.height != null) "${ti.width} × ${ti.height}" else "Unknown",
                     bitrate = ti.bitrate?.let { HomeJellyfinFormatter.formatBitrate(it) } ?: "Unknown",
+                    hdrConversionLabel = hdrConversion,
                     encodingMode = hwAccel.encoder,
                     transcodeProgress = transcodePctLabel,
                     reasons = humanReasons.filter {
@@ -447,7 +610,11 @@ data class PlaybackSession(
         }
 
         private fun formatVideoCodecClean(video: JellyfinApiClient.MediaStreamInfo?): String {
-            val raw = video?.codec?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return formatCodecNameClean(video?.codec)
+        }
+
+        private fun formatCodecNameClean(rawCodec: String?): String {
+            val raw = rawCodec?.trim()?.lowercase(Locale.ROOT).orEmpty()
             return when {
                 raw.isEmpty() -> "Unknown"
                 raw.contains("hevc") || raw == "h265" -> "HEVC"
@@ -459,6 +626,57 @@ data class PlaybackSession(
                 raw.contains("mpeg4") -> "MPEG-4"
                 raw.contains("vc1") -> "VC-1"
                 else -> raw.uppercase(Locale.ROOT)
+            }
+        }
+
+        /**
+         * Returns the display aspect ratio strictly from Jellyfin's `AspectRatio` field
+         * when reported, or calculated from exact `width` and `height`. Never fabricates.
+         */
+        @JvmStatic
+        fun resolveAspectRatio(video: JellyfinApiClient.MediaStreamInfo?): String {
+            if (video == null) return "Unknown"
+            val explicit = video.aspectRatio?.trim().orEmpty()
+            if (explicit.isNotEmpty() && explicit != "0:0") return explicit
+            val w = video.width ?: return "Unknown"
+            val h = video.height ?: return "Unknown"
+            if (w <= 0 || h <= 0) return "Unknown"
+            val ratio = w.toDouble() / h.toDouble()
+            return when {
+                kotlin.math.abs(ratio - (16.0 / 9.0)) < 0.03 -> "16:9"
+                kotlin.math.abs(ratio - (4.0 / 3.0)) < 0.03 -> "4:3"
+                kotlin.math.abs(ratio - (21.0 / 9.0)) < 0.04 -> "21:9"
+                kotlin.math.abs(ratio - 2.39) < 0.03 -> "2.39:1"
+                kotlin.math.abs(ratio - 2.40) < 0.03 -> "2.40:1"
+                kotlin.math.abs(ratio - 1.85) < 0.03 -> "1.85:1"
+                kotlin.math.abs(ratio - 2.0) < 0.03 -> "2:1"
+                else -> String.format(Locale.US, "%.2f:1", ratio)
+            }
+        }
+
+        /**
+         * Truthfully reports HDR/DV -> SDR conversion when Jellyfin transcodes HDR/Dolby Vision
+         * due to a range-type reason or to an 8-bit SDR codec (H.264/MPEG-4/VP8).
+         */
+        @JvmStatic
+        fun resolveHdrConversionLabel(
+            srcHdr: String,
+            videoTranscoding: Boolean,
+            outputCodec: String,
+            rawReasons: List<String>
+        ): String? {
+            if (!videoTranscoding || srcHdr == "Unknown" || srcHdr == "SDR") return null
+            val hasRangeReason = rawReasons.any { r ->
+                r.contains("VideoRange", ignoreCase = true) ||
+                    r.contains("HDR", ignoreCase = true) ||
+                    r.contains("Dolby", ignoreCase = true) ||
+                    r.contains("Tonemap", ignoreCase = true)
+            }
+            val sdrOutputCodec = outputCodec in setOf("H.264", "H264", "MPEG-4", "MPEG-2", "VP8")
+            return if (hasRangeReason || sdrOutputCodec) {
+                "$srcHdr → SDR (tone-mapped)"
+            } else {
+                "$srcHdr → Transcoded (output HDR not reported)"
             }
         }
 

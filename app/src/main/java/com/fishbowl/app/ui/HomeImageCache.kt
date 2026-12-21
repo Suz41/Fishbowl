@@ -142,6 +142,70 @@ object HomeImageCache {
         )
     }
 
+    /**
+     * Synchronously loads a cached (or newly fetched) artwork bitmap for background
+     * notification rendering. Uses a memory + disk cache keyed by item ID + tag so
+     * repeated 10s polls never re-download the same poster.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun loadOrFetchPosterSync(
+        context: Context,
+        itemId: String,
+        tag: String?,
+        targetSizePx: Int = 192
+    ): Bitmap? {
+        if (itemId.isBlank()) return null
+        val key = buildCacheKey(itemId, tag, targetSizePx, targetSizePx, "notif")
+        memoryCache.get(key)?.let { if (!it.isRecycled) return it }
+        val endpoint = JellyfinApiClient.buildPrimaryImageEndpoint(itemId, tag, targetSizePx * 2)
+        val raw = loadOrFetchBitmap(context, itemId, endpoint, key, targetSizePx, targetSizePx, allowNetwork = true)
+            ?: return null
+        return cropTopBiasedSquare(raw, targetSizePx).also { square ->
+            if (square !== raw && !square.isRecycled) {
+                memoryCache.put(key, square)
+            }
+        }
+    }
+
+    /**
+     * Synchronously loads a crisp portrait artwork bitmap (uncropped aspect ratio, bounded
+     * to [reqWidthPx] x [reqHeightPx]) for custom RemoteViews notification cards.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun loadOrFetchPosterPortraitSync(
+        context: Context,
+        itemId: String,
+        tag: String?,
+        reqWidthPx: Int = 200,
+        reqHeightPx: Int = 300
+    ): Bitmap? {
+        if (itemId.isBlank()) return null
+        val key = buildCacheKey(itemId, tag, reqWidthPx, reqHeightPx, "notif_port")
+        memoryCache.get(key)?.let { if (!it.isRecycled) return it }
+        val endpoint = JellyfinApiClient.buildPrimaryImageEndpoint(itemId, tag, reqHeightPx * 2)
+        return loadOrFetchBitmap(context, itemId, endpoint, key, reqWidthPx, reqHeightPx, allowNetwork = true)
+    }
+
+    private fun cropTopBiasedSquare(src: Bitmap, sizePx: Int): Bitmap {
+        return try {
+            val w = src.width
+            val h = src.height
+            if (w <= 0 || h <= 0) return src
+            val side = minOf(w, h)
+            val x = (w - side) / 2
+            val y = ((h - side) * 0.25f).toInt().coerceIn(0, h - side)
+            val cropped = Bitmap.createBitmap(src, x, y, side, side)
+            if (side == sizePx) cropped
+            else Bitmap.createScaledBitmap(cropped, sizePx, sizePx, true).also {
+                if (it !== cropped) cropped.recycle()
+            }
+        } catch (_: Throwable) {
+            src
+        }
+    }
+
     private fun loadOrFetchBitmap(
         context: Context,
         itemId: String,

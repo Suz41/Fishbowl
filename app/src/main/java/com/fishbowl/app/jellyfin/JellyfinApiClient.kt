@@ -140,7 +140,8 @@ object JellyfinApiClient {
         val isDefault: Boolean = false,
         val isForced: Boolean = false,
         val isExternal: Boolean = false,
-        val index: Int? = null
+        val index: Int? = null,
+        val aspectRatio: String? = null
     )
 
     data class MediaSourceInfo(
@@ -1552,7 +1553,8 @@ object JellyfinApiClient {
                     isDefault = s.optBoolean("IsDefault", false),
                     isForced = s.optBoolean("IsForced", false),
                     isExternal = s.optBoolean("IsExternal", false),
-                    index = if (s.has("Index") && !s.isNull("Index")) s.optInt("Index") else null
+                    index = if (s.has("Index") && !s.isNull("Index")) s.optInt("Index") else null,
+                    aspectRatio = s.optString("AspectRatio", "").trim().takeIf { it.isNotEmpty() }
                 )
             )
         }

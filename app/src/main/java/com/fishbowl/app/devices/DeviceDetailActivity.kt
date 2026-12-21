@@ -336,10 +336,10 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
 
         val statusColor = when (pb.connectionState) {
-            "Playing" -> UiStyle.COLOR_PRIMARY_TEXT
-            "Paused" -> 0xFFF59E0B.toInt()
+            "Playing" -> PlaybackSession.COLOR_DIRECT_PLAY
+            "Paused" -> PlaybackSession.COLOR_TRANSCODING
             "Disconnected" -> 0xFFF43F5E.toInt()
-            else -> UiStyle.COLOR_MUTED_TEXT
+            else -> PlaybackSession.COLOR_MUTED
         }
 
         addRow(panel, "Device Name", pb.deviceName, isFirst = true)
@@ -396,6 +396,30 @@ class DeviceDetailActivity : AppCompatActivity() {
         panel.addView(buildTitlePillRow(pb.mediaTitle, pb.overallMode.label, modeColor))
         addProgressBlock(panel, pb)
 
+        if (pb.overallMode == PlaybackSession.PlaybackMode.TRANSCODING || pb.transcodeReasons.isNotEmpty()) {
+            addSubheader(panel, if (pb.overallMode == PlaybackSession.PlaybackMode.DIRECT_STREAM) "WHY REMUXING" else "WHY TRANSCODING")
+            pb.conversionSummaryColored()?.let { conv ->
+                panel.addView(TextView(this).apply {
+                    text = conv
+                    textSize = 11f
+                    typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    setPadding(0, dp(2), 0, dp(6))
+                })
+            }
+            if (pb.transcodeReasons.isNotEmpty()) {
+                for (reason in pb.transcodeReasons) {
+                    panel.addView(TextView(this).apply {
+                        text = "• $reason"
+                        textSize = 11.5f
+                        setTextColor(PlaybackSession.COLOR_TRANSCODING)
+                        setPadding(0, dp(2), 0, dp(2))
+                    })
+                }
+            } else {
+                addRow(panel, "Reason", "Not reported by Jellyfin", isFirst = true)
+            }
+        }
+
         // Stream pipeline modes
         addSubheader(panel, "STREAMS")
         addRow(panel, "Overall Mode", pb.overallMode.label, isFirst = true, valueColor = modeColor)
@@ -408,28 +432,53 @@ class DeviceDetailActivity : AppCompatActivity() {
         addRow(panel, "Container", pb.sourceVideo.container, isFirst = true)
         addRow(panel, "Source Codec", pb.sourceVideo.codec)
         addRow(panel, "Resolution", pb.sourceVideo.resolution)
+        addRow(panel, "Aspect Ratio", pb.sourceVideo.aspectRatio)
         addRow(panel, "Bitrate", pb.sourceVideo.bitrate)
         addRow(panel, "Frame Rate", pb.sourceVideo.frameRate)
         addRow(panel, "Bit Depth", pb.sourceVideo.bitDepth)
-        addRow(panel, "HDR Format", pb.sourceVideo.hdrFormat)
+        addRow(
+            panel,
+            "HDR Format",
+            pb.sourceVideo.hdrFormat,
+            valueColor = if (pb.sourceVideo.hdrFormat != "Unknown" && pb.sourceVideo.hdrFormat != "SDR") PlaybackSession.COLOR_HDR else null
+        )
         pb.outputVideo?.let { ov ->
-            addRow(panel, "Output Codec", ov.codec, valueColor = 0xFFF59E0B.toInt())
+            addRow(panel, "Output Codec", ov.codec, valueColor = PlaybackSession.COLOR_TRANSCODING)
             addRow(panel, "Output Resolution", ov.resolution)
             addRow(panel, "Output Bitrate", ov.bitrate)
+            ov.hdrConversionLabel?.let { hdrConv ->
+                addRow(panel, "HDR Output", hdrConv, valueColor = if (hdrConv.contains("SDR")) PlaybackSession.COLOR_HDR else PlaybackSession.COLOR_TRANSCODING)
+            }
             addRow(panel, "Encoding", ov.encodingMode)
             ov.transcodeProgress?.let { addRow(panel, "Transcode Progress", it) }
         }
 
         // Audio diagnostics
         addSubheader(panel, "AUDIO")
-        addRow(panel, "Source Codec", pb.sourceAudio.codec, isFirst = true)
-        addRow(panel, "Channels", pb.sourceAudio.channelsLabel)
+        addRow(
+            panel,
+            "Source Codec",
+            pb.sourceAudio.codec,
+            isFirst = true,
+            valueColor = if (pb.sourceAudio.codec != "Unknown") PlaybackSession.COLOR_AUDIO else null
+        )
+        addRow(
+            panel,
+            "Channels",
+            pb.sourceAudio.channelsLabel,
+            valueColor = if (pb.sourceAudio.channelsLabel != "Unknown") PlaybackSession.COLOR_AUDIO else null
+        )
         addRow(panel, "Bitrate", pb.sourceAudio.bitrate)
         addRow(panel, "Selected Track", pb.sourceAudio.trackLabel)
         addRow(panel, "Language", pb.sourceAudio.language)
-        addRow(panel, "Dolby Atmos", if (pb.sourceAudio.dolbyAtmosExplicit) "Reported" else "Not reported")
+        addRow(
+            panel,
+            "Dolby Atmos",
+            if (pb.sourceAudio.dolbyAtmosExplicit) "Reported" else "Not reported",
+            valueColor = if (pb.sourceAudio.dolbyAtmosExplicit) PlaybackSession.COLOR_AUDIO else null
+        )
         pb.outputAudio?.let { oa ->
-            addRow(panel, "Output Codec", oa.codec, valueColor = 0xFFF59E0B.toInt())
+            addRow(panel, "Output Codec", oa.codec, valueColor = PlaybackSession.COLOR_TRANSCODING)
             addRow(panel, "Output Channels", oa.channelsLabel)
             addRow(panel, "Output Bitrate", oa.bitrate)
         }
@@ -609,19 +658,19 @@ class DeviceDetailActivity : AppCompatActivity() {
 
     private fun streamModeColor(mode: PlaybackSession.StreamMode): Int {
         return when (mode) {
-            PlaybackSession.StreamMode.DIRECT_PLAY -> UiStyle.COLOR_PRIMARY_TEXT
-            PlaybackSession.StreamMode.DIRECT_STREAM -> 0xFFD4D4D8.toInt()
-            PlaybackSession.StreamMode.TRANSCODING -> 0xFFF59E0B.toInt()
-            else -> UiStyle.COLOR_MUTED_TEXT
+            PlaybackSession.StreamMode.DIRECT_PLAY -> PlaybackSession.COLOR_DIRECT_PLAY
+            PlaybackSession.StreamMode.DIRECT_STREAM -> PlaybackSession.COLOR_DIRECT_STREAM
+            PlaybackSession.StreamMode.TRANSCODING -> PlaybackSession.COLOR_TRANSCODING
+            else -> PlaybackSession.COLOR_MUTED
         }
     }
 
     private fun subtitleModeColor(mode: PlaybackSession.SubtitleMode): Int {
         return when (mode) {
-            PlaybackSession.SubtitleMode.DIRECT -> UiStyle.COLOR_PRIMARY_TEXT
+            PlaybackSession.SubtitleMode.DIRECT -> PlaybackSession.COLOR_SUB_DIRECT
             PlaybackSession.SubtitleMode.TRANSCODING,
-            PlaybackSession.SubtitleMode.BURNED_IN -> 0xFFF59E0B.toInt()
-            else -> UiStyle.COLOR_MUTED_TEXT
+            PlaybackSession.SubtitleMode.BURNED_IN -> PlaybackSession.COLOR_SUB_BURN
+            else -> PlaybackSession.COLOR_MUTED
         }
     }
 

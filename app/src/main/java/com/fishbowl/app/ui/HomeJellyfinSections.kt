@@ -100,9 +100,9 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 }
                 val permille = HomeJellyfinFormatter.formatProgressPermille(cappedTicks, totalTicks)
                 val pct = (permille / 10).coerceIn(0, 100)
-                holder.elapsedText.text = "${HomeJellyfinFormatter.formatTicksHms(cappedTicks)} / $durStr"
+                holder.elapsedText.text = "${HomeJellyfinFormatter.formatTicksHms(cappedTicks)} / $durStr · $pct%"
                 holder.remainingText.text = if (totalTicks != null && totalTicks > 0L) {
-                    "-${HomeJellyfinFormatter.formatTicksHms((totalTicks - cappedTicks).coerceAtLeast(0L))}"
+                    "Rem ${HomeJellyfinFormatter.formatTicksHms((totalTicks - cappedTicks).coerceAtLeast(0L))}"
                 } else {
                     ""
                 }
@@ -123,7 +123,11 @@ class HomeJellyfinSections @JvmOverloads constructor(
         val remainingText: TextView
     )
 
-    fun attachSections(parentLayout: LinearLayout) {
+    private var nowPlayingDockHost: LinearLayout? = null
+
+    @JvmOverloads
+    fun attachSections(parentLayout: LinearLayout, nowPlayingHost: LinearLayout? = null) {
+        nowPlayingDockHost = nowPlayingHost
         moviesSection = buildMediaStripSection("MOVIES") { moviesRow = it }.also {
             it.visibility = View.GONE
             parentLayout.addView(it)
@@ -136,9 +140,10 @@ class HomeJellyfinSections @JvmOverloads constructor(
             it.visibility = View.GONE
             parentLayout.addView(it)
         }
-        nowPlayingSection = buildNowPlayingSection().also {
+        val npTarget = nowPlayingHost ?: parentLayout
+        nowPlayingSection = buildNowPlayingSection(compactDocked = nowPlayingHost != null).also {
             it.visibility = View.GONE
-            parentLayout.addView(it)
+            npTarget.addView(it)
         }
         renderDevices(emptyList())
         renderNowPlaying(emptyList())
@@ -242,18 +247,18 @@ class HomeJellyfinSections @JvmOverloads constructor(
         return section
     }
 
-    private fun buildNowPlayingSection(): LinearLayout {
+    private fun buildNowPlayingSection(compactDocked: Boolean = false): LinearLayout {
         val section = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = UiStyle.dp(activity, 16)
+                topMargin = if (compactDocked) 0 else UiStyle.dp(activity, 16)
             }
         }
         section.addView(buildSectionHeader("NOW PLAYING"))
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = UiStyle.dp(activity, 8)
+                topMargin = UiStyle.dp(activity, 6)
             }
         }
         nowPlayingListContainer = container
@@ -436,9 +441,11 @@ class HomeJellyfinSections @JvmOverloads constructor(
         val playingSessions = sessions.filter { it.nowPlaying != null }
         if (playingSessions.isEmpty()) {
             section.visibility = View.GONE
+            nowPlayingDockHost?.visibility = View.GONE
             return
         }
         section.visibility = View.VISIBLE
+        nowPlayingDockHost?.visibility = View.VISIBLE
 
         var anyUnpaused = false
         val currentIds = HashSet<String>()
@@ -454,18 +461,18 @@ class HomeJellyfinSections @JvmOverloads constructor(
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 background = UiStyle.borderedRoundedDrawable(
-                    UiStyle.COLOR_SURFACE_ELEVATED,
+                    UiStyle.COLOR_CARD,
                     UiStyle.borderColor(),
                     UiStyle.dp(activity, 1),
-                    UiStyle.dp(activity, 10)
+                    UiStyle.dp(activity, 12)
                 )
-                setPadding(UiStyle.dp(activity, 10), UiStyle.dp(activity, 8), UiStyle.dp(activity, 10), UiStyle.dp(activity, 8))
+                setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 12), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                    if (idx > 0) topMargin = UiStyle.dp(activity, 6)
+                    if (idx > 0) topMargin = UiStyle.dp(activity, 10)
                 }
             }
 
-            // Compact main row matching Home flat monochrome rows: poster + title/meta/time
+            // Balanced Now Playing card: crisp poster + title/mode + device + color-coded codecs + progress
             val topRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -476,15 +483,15 @@ class HomeJellyfinSections @JvmOverloads constructor(
             }
 
             val isMusic = np.type.equals("Audio", ignoreCase = true)
-            val artW = UiStyle.dp(activity, if (isMusic) 38 else 34)
-            val artH = UiStyle.dp(activity, if (isMusic) 38 else 50)
+            val artW = UiStyle.dp(activity, if (isMusic) 64 else 58)
+            val artH = UiStyle.dp(activity, if (isMusic) 64 else 86)
 
             val artFrame = FrameLayout(activity).apply {
                 background = UiStyle.borderedRoundedDrawable(
                     UiStyle.COLOR_BG,
                     UiStyle.borderColor(),
                     UiStyle.dp(activity, 1),
-                    UiStyle.dp(activity, 5)
+                    UiStyle.dp(activity, 7)
                 )
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
                     clipToOutline = true
@@ -511,105 +518,157 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 )
             }
             topRow.addView(artFrame, LinearLayout.LayoutParams(artW, artH).apply {
-                rightMargin = UiStyle.dp(activity, 9)
+                rightMargin = UiStyle.dp(activity, 12)
             })
 
             val infoCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             val headlineRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+                gravity = Gravity.TOP
             }
             headlineRow.addView(TextView(activity).apply {
                 text = pb.mediaTitle
-                textSize = 12f
+                textSize = 14f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-                maxLines = 1
+                maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 6) })
+            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
 
             val modeLabel = if (isPaused) "PAUSED" else pb.overallMode.label.uppercase(Locale.ROOT)
-            val modeTextColor = if (isPaused) 0xFFF59E0B.toInt() else modeColor
+            val modeTextColor = if (isPaused) PlaybackSession.COLOR_TRANSCODING else modeColor
             headlineRow.addView(TextView(activity).apply {
                 text = modeLabel
-                textSize = 8.5f
+                textSize = 9.5f
                 letterSpacing = 0.05f
                 typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
                 setTextColor(modeTextColor)
+                setPadding(0, UiStyle.dp(activity, 2), 0, 0)
             })
             infoCol.addView(headlineRow)
 
-            val subLine = listOfNotNull(
+            val deviceMeta = listOfNotNull(
                 pb.deviceName,
-                HomeJellyfinFormatter.formatNowPlayingMusicMeta(np),
-                pb.compactTechnicalSummary().takeIf { it != "Metadata unavailable" }
+                pb.clientName.takeIf { it != "Unknown Client" },
+                HomeJellyfinFormatter.formatNowPlayingMusicMeta(np)
             ).joinToString(" · ")
             infoCol.addView(TextView(activity).apply {
-                text = subLine
-                textSize = 9.5f
-                typeface = Typeface.MONOSPACE
+                text = deviceMeta
+                textSize = 10.5f
                 setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+                setPadding(0, UiStyle.dp(activity, 3), 0, 0)
             })
 
+            infoCol.addView(TextView(activity).apply {
+                text = pb.coloredTechnicalSummary()
+                textSize = 10f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, UiStyle.dp(activity, 4), 0, 0)
+            })
+
+            pb.conversionSummaryColored()?.let { conv ->
+                infoCol.addView(TextView(activity).apply {
+                    text = conv
+                    textSize = 9.5f
+                    typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+                })
+            }
+
+            val barColor = if (isPaused) PlaybackSession.COLOR_TRANSCODING else modeColor
             val progressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 1000
                 progress = pb.progressPermille
-                progressTintList = android.content.res.ColorStateList.valueOf(modeColor)
+                progressTintList = android.content.res.ColorStateList.valueOf(barColor)
                 progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0xFF27272A.toInt())
             }
-            infoCol.addView(progressBar, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 2)).apply {
-                topMargin = UiStyle.dp(activity, 5)
+            infoCol.addView(progressBar, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 4)).apply {
+                topMargin = UiStyle.dp(activity, 8)
             })
-
-            val isExpanded = expandedSessionIds.contains(sessionKey)
-            val detailsContainer = buildExpandablePlaybackDetails(pb).apply {
-                visibility = if (isExpanded) View.VISIBLE else View.GONE
-            }
 
             val timeRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                    topMargin = UiStyle.dp(activity, 3)
+                    topMargin = UiStyle.dp(activity, 4)
                 }
             }
             val elapsedTv = TextView(activity).apply {
-                text = "${pb.positionLabel} / ${pb.durationLabel}"
-                textSize = 9f
+                text = "${pb.positionLabel} / ${pb.durationLabel} · ${pb.progressPercent}%"
+                textSize = 9.5f
                 typeface = Typeface.MONOSPACE
-                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
             }
             val remainingTv = TextView(activity).apply {
-                text = if (pb.remainingLabel != "Unknown") "-${pb.remainingLabel}" else ""
-                textSize = 9f
+                text = if (pb.remainingLabel != "Unknown") "Rem ${pb.remainingLabel}" else ""
+                textSize = 9.5f
                 typeface = Typeface.MONOSPACE
                 setTextColor(UiStyle.COLOR_MUTED_TEXT)
                 gravity = Gravity.END
             }
-            val toggleTv = TextView(activity).apply {
-                text = if (isExpanded) "HIDE ▴" else "DETAILS ▾"
-                textSize = 8.5f
-                letterSpacing = 0.06f
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-                setPadding(UiStyle.dp(activity, 8), 0, 0, 0)
-                setOnClickListener {
-                    val nowExpanded = detailsContainer.visibility != View.VISIBLE
-                    detailsContainer.visibility = if (nowExpanded) View.VISIBLE else View.GONE
-                    text = if (nowExpanded) "HIDE ▴" else "DETAILS ▾"
-                    if (nowExpanded) expandedSessionIds.add(sessionKey) else expandedSessionIds.remove(sessionKey)
-                }
-            }
             timeRow.addView(elapsedTv, LinearLayout.LayoutParams(0, -2, 1.0f))
             timeRow.addView(remainingTv, LinearLayout.LayoutParams(-2, -2))
-            timeRow.addView(toggleTv, LinearLayout.LayoutParams(-2, -2))
             infoCol.addView(timeRow)
 
             topRow.addView(infoCol, LinearLayout.LayoutParams(0, -2, 1.0f))
             card.addView(topRow)
+
+            val isExpanded = expandedSessionIds.contains(sessionKey)
+            val rawDetails = buildExpandablePlaybackDetails(pb)
+            val detailsContainer: View = if (nowPlayingDockHost != null) {
+                createBoundedScrollView(UiStyle.dp(activity, 220)).apply {
+                    addView(rawDetails)
+                    visibility = if (isExpanded) View.VISIBLE else View.GONE
+                }
+            } else {
+                rawDetails.apply {
+                    visibility = if (isExpanded) View.VISIBLE else View.GONE
+                }
+            }
+            val footerBar = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 2))
+                isClickable = true
+                isFocusable = true
+                UiStyle.rowRippleDrawable(activity)?.let { background = it }
+            }
+            val toggleTv = TextView(activity).apply {
+                text = if (isExpanded) "HIDE DIAGNOSTICS ▴" else "DETAILS ▾"
+                textSize = 9f
+                letterSpacing = 0.06f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            }
+            footerBar.addView(toggleTv, LinearLayout.LayoutParams(0, -2, 1.0f))
+            val fullViewTv = TextView(activity).apply {
+                text = "FULL VIEW ›"
+                textSize = 9f
+                letterSpacing = 0.06f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                setPadding(UiStyle.dp(activity, 10), 0, 0, 0)
+                setOnClickListener { openDeviceDetail(session) }
+            }
+            footerBar.addView(fullViewTv)
+            footerBar.setOnClickListener {
+                val nowExpanded = detailsContainer.visibility != View.VISIBLE
+                detailsContainer.visibility = if (nowExpanded) View.VISIBLE else View.GONE
+                toggleTv.text = if (nowExpanded) "HIDE DIAGNOSTICS ▴" else "DETAILS ▾"
+                if (nowExpanded) expandedSessionIds.add(sessionKey) else expandedSessionIds.remove(sessionKey)
+            }
+            card.addView(UiStyle.createHairlineDivider(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 1)).apply {
+                    topMargin = UiStyle.dp(activity, 8)
+                }
+            })
+            card.addView(footerBar)
             card.addView(detailsContainer)
 
             nowPlayingRenderers.add(
@@ -669,21 +728,46 @@ class HomeJellyfinSections @JvmOverloads constructor(
         }
 
         val vColor = when (pb.videoMode) {
-            PlaybackSession.StreamMode.DIRECT_PLAY -> UiStyle.COLOR_PRIMARY_TEXT
-            PlaybackSession.StreamMode.DIRECT_STREAM -> 0xFFD4D4D8.toInt()
-            PlaybackSession.StreamMode.TRANSCODING -> 0xFFF59E0B.toInt()
-            else -> UiStyle.COLOR_MUTED_TEXT
+            PlaybackSession.StreamMode.DIRECT_PLAY -> PlaybackSession.COLOR_DIRECT_PLAY
+            PlaybackSession.StreamMode.DIRECT_STREAM -> PlaybackSession.COLOR_DIRECT_STREAM
+            PlaybackSession.StreamMode.TRANSCODING -> PlaybackSession.COLOR_TRANSCODING
+            else -> PlaybackSession.COLOR_MUTED
         }
         val aColor = when (pb.audioMode) {
-            PlaybackSession.StreamMode.DIRECT_PLAY -> UiStyle.COLOR_PRIMARY_TEXT
-            PlaybackSession.StreamMode.DIRECT_STREAM -> 0xFFD4D4D8.toInt()
-            PlaybackSession.StreamMode.TRANSCODING -> 0xFFF59E0B.toInt()
-            else -> UiStyle.COLOR_MUTED_TEXT
+            PlaybackSession.StreamMode.DIRECT_PLAY -> PlaybackSession.COLOR_AUDIO
+            PlaybackSession.StreamMode.DIRECT_STREAM -> PlaybackSession.COLOR_DIRECT_STREAM
+            PlaybackSession.StreamMode.TRANSCODING -> PlaybackSession.COLOR_TRANSCODING
+            else -> PlaybackSession.COLOR_MUTED
         }
         val sColor = when (pb.subtitleMode) {
-            PlaybackSession.SubtitleMode.DIRECT -> UiStyle.COLOR_PRIMARY_TEXT
-            PlaybackSession.SubtitleMode.TRANSCODING, PlaybackSession.SubtitleMode.BURNED_IN -> 0xFFF59E0B.toInt()
-            else -> UiStyle.COLOR_MUTED_TEXT
+            PlaybackSession.SubtitleMode.DIRECT -> PlaybackSession.COLOR_SUB_DIRECT
+            PlaybackSession.SubtitleMode.TRANSCODING, PlaybackSession.SubtitleMode.BURNED_IN -> PlaybackSession.COLOR_SUB_BURN
+            else -> PlaybackSession.COLOR_MUTED
+        }
+
+        if (pb.overallMode == PlaybackSession.PlaybackMode.TRANSCODING || pb.transcodeReasons.isNotEmpty()) {
+            addMiniGroup(if (pb.overallMode == PlaybackSession.PlaybackMode.DIRECT_STREAM) "WHY REMUXING" else "WHY TRANSCODING")
+            if (pb.transcodeReasons.isNotEmpty()) {
+                for (reason in pb.transcodeReasons) {
+                    box.addView(TextView(activity).apply {
+                        text = "• $reason"
+                        textSize = 10.5f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(PlaybackSession.COLOR_TRANSCODING)
+                        setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 2))
+                    })
+                }
+            } else {
+                addSpecLine("Reason", "Not reported by Jellyfin", UiStyle.COLOR_MUTED_TEXT)
+            }
+            pb.conversionSummaryColored()?.let { conv ->
+                box.addView(TextView(activity).apply {
+                    text = conv
+                    textSize = 10f
+                    typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    setPadding(0, UiStyle.dp(activity, 3), 0, UiStyle.dp(activity, 2))
+                })
+            }
         }
 
         addMiniGroup("STREAM STATUS")
@@ -693,18 +777,22 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
         addMiniGroup("VIDEO")
         addSpecLine("Source", "${pb.sourceVideo.codec} · ${pb.sourceVideo.resolution}")
+        addSpecLine("Aspect Ratio", pb.sourceVideo.aspectRatio)
         addSpecLine("Details", listOf(pb.sourceVideo.container, pb.sourceVideo.bitrate, pb.sourceVideo.frameRate, pb.sourceVideo.bitDepth).filter { it != "Unknown" }.joinToString(" · ").ifEmpty { "Unknown" })
-        addSpecLine("HDR", pb.sourceVideo.hdrFormat)
+        addSpecLine("HDR", pb.sourceVideo.hdrFormat, if (pb.sourceVideo.hdrFormat != "Unknown" && pb.sourceVideo.hdrFormat != "SDR") PlaybackSession.COLOR_HDR else UiStyle.COLOR_PRIMARY_TEXT)
         pb.outputVideo?.let { ov ->
-            addSpecLine("Output", "${ov.codec} · ${ov.resolution} · ${ov.bitrate}", 0xFFF59E0B.toInt())
+            addSpecLine("Output", "${ov.codec} · ${ov.resolution} · ${ov.bitrate}", PlaybackSession.COLOR_TRANSCODING)
+            ov.hdrConversionLabel?.let { hdrConv ->
+                addSpecLine("HDR Output", hdrConv, if (hdrConv.contains("SDR")) PlaybackSession.COLOR_HDR else PlaybackSession.COLOR_TRANSCODING)
+            }
         }
 
         addMiniGroup("AUDIO")
         val atmosTag = if (pb.sourceAudio.dolbyAtmosExplicit) " · Dolby Atmos" else ""
-        addSpecLine("Source", "${pb.sourceAudio.codec} · ${pb.sourceAudio.channelsLabel}$atmosTag")
+        addSpecLine("Source", "${pb.sourceAudio.codec} · ${pb.sourceAudio.channelsLabel}$atmosTag", PlaybackSession.COLOR_AUDIO)
         addSpecLine("Track", "${pb.sourceAudio.trackLabel} (${pb.sourceAudio.bitrate})")
         pb.outputAudio?.let { oa ->
-            addSpecLine("Output", "${oa.codec} · ${oa.channelsLabel} · ${oa.bitrate}", 0xFFF59E0B.toInt())
+            addSpecLine("Output", "${oa.codec} · ${oa.channelsLabel} · ${oa.bitrate}", PlaybackSession.COLOR_TRANSCODING)
         }
 
         addMiniGroup("SUBTITLE")
@@ -1070,6 +1158,10 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 bodyLayout.addView(
                     UiStyle.createSpecRow(activity, "Video Codec", HomeJellyfinFormatter.formatVideoCodecSummary(videoStream))
                 )
+                val ratioLabel = PlaybackSession.resolveAspectRatio(videoStream)
+                if (ratioLabel != "Unknown") {
+                    bodyLayout.addView(UiStyle.createSpecRow(activity, "Aspect Ratio", ratioLabel))
+                }
                 val rateParts = listOfNotNull(
                     HomeJellyfinFormatter.formatBitrate(videoStream.bitRate ?: primarySource?.bitrate),
                     HomeJellyfinFormatter.formatFrameRate(videoStream.frameRate)

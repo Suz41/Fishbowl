@@ -54,10 +54,16 @@ public class JellyfinController {
     private static final String TAG = "JellyfinController";
     private static final int MAX_LOG_CHARS      = 30_000;
     private static final int MAX_AUTO_RESTARTS  = 3;
-    private static final int HEALTH_INITIAL_DELAY_MS = 500;
-    private static final int HEALTH_PERIOD_MS        = 600;
+    private static final int HEALTH_INITIAL_DELAY_MS = 200;
+    private static final int HEALTH_PERIOD_MS        = 200;
     private static final int STOP_TIMEOUT_S          = 15;
     private static final int PORT_RELEASE_TIMEOUT_S = 10;
+    private static final String PREF_STARTUP_CACHE   = "fishbowl_startup_fastpath";
+    private static final String KEY_CLEAN_DB_SIG     = "clean_db_sig";
+    private static final String KEY_CLEAN_API_SIG    = "clean_api_sig";
+    private static final String KEY_CLEAN_PB_SIG     = "clean_pb_sig";
+    private static final String KEY_LAST_SHUTDOWN_CLEAN = "last_shutdown_clean";
+    private static final String STARTUP_BENCH_FILE   = ".last_startup_bench.txt";
 
     private static JellyfinController instance;
 
@@ -144,6 +150,130 @@ public class JellyfinController {
     private static final long MAX_STARTUP_DEADLINE_MS = 90_000L;
     private static final long HEALTH_RESPONSE_DEADLINE_MS = 45_000L;
     private volatile Context appContext;
+
+    private enum ProbeResult {
+        READY,
+        LISTENING_NOT_READY,
+        NOT_LISTENING
+    }
+
+    /** Monotonic nanosecond startup stage profiler (never uses wall-clock time for durations). */
+    private static final class StartupProfiler {
+        final long startNs = System.nanoTime();
+        long execStartNs;
+        long runtimeMs = -1L;
+        long dbCheckMs = -1L;
+        long apiKeyMs = -1L;
+        long playbackSyncMs = -1L;
+        long journalMs = -1L;
+        long symlinkMs = -1L;
+        long dirEnvMs = -1L;
+        long spawnMs = -1L;
+        long processStartedNs;
+        long firstPortNs;
+        long readyNs;
+        boolean emitted;
+
+        static long elapsedMs(long fromNs, long toNs) {
+            return Math.max(0L, (toNs - fromNs) / 1_000_000L);
+        }
+
+        String formatSummary() {
+            long startToExec = execStartNs > 0L ? elapsedMs(startNs, execStartNs) : -1L;
+            long launchToPort = (processStartedNs > 0L && firstPortNs > 0L) ? elapsedMs(processStartedNs, firstPortNs) : -1L;
+            long launchToHttp = (processStartedNs > 0L && readyNs > 0L) ? elapsedMs(processStartedNs, readyNs) : -1L;
+            long total = readyNs > 0L ? elapsedMs(startNs, readyNs) : -1L;
+            return "[STARTUP_BENCH] startToExec=" + startToExec
+                    + "ms runtime=" + runtimeMs
+                    + "ms db=" + dbCheckMs
+                    + "ms apiKey=" + apiKeyMs
+                    + "ms pbSync=" + playbackSyncMs
+                    + "ms journal=" + journalMs
+                    + "ms symlink=" + symlinkMs
+                    + "ms dirEnv=" + dirEnvMs
+                    + "ms spawn=" + spawnMs
+                    + "ms launchToPort=" + launchToPort
+                    + "ms launchToHttp=" + launchToHttp
+                    + "ms total=" + total + "ms";
+        }
+    }
+
+    private volatile StartupProfiler activeProfiler;
+    private volatile String lastStartupBench = "";
+
+    public String getLastStartupBench() {
+        String mem = lastStartupBench;
+        if (mem != null && !mem.isEmpty()) return mem;
+        try {
+            File f = new File(AppPaths.getFilesDir(), STARTUP_BENCH_FILE);
+            if (f.isFile() && f.length() > 0L && f.length() < 1024L) {
+                byte[] buf = new byte[(int) f.length()];
+                try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                    int r = fis.read(buf);
+                    if (r > 0) {
+                        mem = new String(buf, 0, r, java.nio.charset.StandardCharsets.UTF_8).trim();
+                        lastStartupBench = mem;
+                        return mem;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    private void persistStartupBench(String line) {
+        lastStartupBench = line;
+        try {
+            File f = new File(AppPaths.getFilesDir(), STARTUP_BENCH_FILE);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
+                fos.write(line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String computeDbSignature(File dbFile) {
+        if (dbFile == null || !dbFile.isFile()) return "";
+        File wal = new File(dbFile.getAbsolutePath() + "-wal");
+        long walLen = wal.isFile() ? wal.length() : 0L;
+        return dbFile.length() + ":" + dbFile.lastModified() + "|wal:" + walLen;
+    }
+
+    private static boolean hasCleanWal(File dbFile) {
+        if (dbFile == null) return false;
+        File wal = new File(dbFile.getAbsolutePath() + "-wal");
+        return !wal.exists() || wal.length() == 0L;
+    }
+
+    private static android.content.SharedPreferences getStartupPrefs(Context ctx) {
+        if (ctx == null) return null;
+        try {
+            return ctx.getSharedPreferences(PREF_STARTUP_CACHE, Context.MODE_PRIVATE);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void markShutdownDirty(Context ctx) {
+        android.content.SharedPreferences prefs = getStartupPrefs(ctx);
+        if (prefs != null) {
+            prefs.edit().putBoolean(KEY_LAST_SHUTDOWN_CLEAN, false).apply();
+        }
+    }
+
+    private void recordCleanDbShutdown(Context ctx) {
+        android.content.SharedPreferences prefs = getStartupPrefs(ctx);
+        if (prefs == null) return;
+        File dbFile = AppPaths.getJellyfinDbFile();
+        String sig = computeDbSignature(dbFile);
+        if (!sig.isEmpty() && hasCleanWal(dbFile)) {
+            prefs.edit()
+                    .putBoolean(KEY_LAST_SHUTDOWN_CLEAN, true)
+                    .putString(KEY_CLEAN_DB_SIG, sig)
+                    .apply();
+        } else {
+            prefs.edit().putBoolean(KEY_LAST_SHUTDOWN_CLEAN, false).apply();
+        }
+    }
 
     public void setContext(Context context) {
         if (context != null) {
@@ -607,11 +737,16 @@ public class JellyfinController {
             launchGeneration.incrementAndGet();
             cancelPendingRecoveryLocked();
             startupStartTimeMs = System.currentTimeMillis();
+            activeProfiler = new StartupProfiler();
             setStateLocked(State.INITIALIZING);
             appendLogLocked("Initializing Jellyfin runtime");
         }
 
         executor.execute(() -> {
+            StartupProfiler profiler = activeProfiler;
+            if (profiler != null && profiler.execStartNs == 0L) {
+                profiler.execStartNs = System.nanoTime();
+            }
             synchronized (JellyfinController.this) {
                 if (stopRequested || currentState != State.INITIALIZING) {
                     return;
@@ -638,6 +773,7 @@ public class JellyfinController {
                 return;
             }
 
+            long tRuntime0 = System.nanoTime();
             boolean initialized = JellyfinBootstrapper.initializeIfNeeded(ctx, (msg, pct) -> {
                 synchronized (JellyfinController.this) {
                     bootstrapProgressMessage = msg;
@@ -646,6 +782,9 @@ public class JellyfinController {
                 }
                 notifyBootstrapProgress(msg, pct);
             });
+            if (profiler != null) {
+                profiler.runtimeMs = StartupProfiler.elapsedMs(tRuntime0, System.nanoTime());
+            }
 
             if (!initialized) {
                 synchronized (JellyfinController.this) {
@@ -855,7 +994,8 @@ public class JellyfinController {
     // ── Launch ─────────────────────────────────────────────────────────────────
 
     private void launchServer(Context ctx) {
-        final int generation;
+        final Context effectiveCtx = (ctx != null) ? ctx : appContext;
+        final boolean needPortReclaim;
         synchronized (this) {
             if (stopRequested) { setStateLocked(State.STOPPED); return; }
             if (jellyfinProcess != null && jellyfinProcess.isAlive()) {
@@ -867,52 +1007,106 @@ public class JellyfinController {
                 appendLogLocked("launchServer: Terminating previous deadlocked/stale Jellyfin process before launching new instance");
                 jellyfinProcess.destroyForcibly();
                 jellyfinProcess = null;
-            } else if (isPortListening(8096)) {
-                appendLogLocked("launchServer: Port 8096 occupied by external or unmanaged process. Reclaiming port before launch...");
-                try {
-                    if (isHealthy()) {
-                        com.fishbowl.app.process.ProcessPortHelper.killProcessByPattern("jellyfin.dll");
-                    } else {
-                        com.fishbowl.app.process.ProcessPortHelper.reclaimJellyfinPort();
-                    }
-                } catch (Throwable ignored) {}
-                try {
-                    Thread.sleep(300);
-                } catch (InterruptedException ignored) {}
-                waitForPortRelease();
             }
+            needPortReclaim = (jellyfinProcess == null) && isPortListening(8096);
+        }
 
-            // Pre-flight database integrity verification & auto-healing
+        if (needPortReclaim) {
+            synchronized (this) {
+                appendLogLocked("launchServer: Port 8096 occupied by external or unmanaged process. Reclaiming port before launch...");
+            }
             try {
-                BackupRestoreManager.verifyAndHealJellyfinDatabase(ctx != null ? ctx : appContext);
+                if (isHealthy()) {
+                    com.fishbowl.app.process.ProcessPortHelper.killProcessByPattern("jellyfin.dll");
+                } else {
+                    com.fishbowl.app.process.ProcessPortHelper.reclaimJellyfinPort();
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException ignored) {}
+            waitForPortRelease();
+        }
+
+        // Perform pre-launch DB, API-key, and playback-progress checks OUTSIDE synchronized(this)
+        // so UI/state listeners never contend with disk I/O. Safe fingerprint skips redundant SQLite
+        // scans only after a clean shutdown with an unchanged DB and no pending WAL.
+        StartupProfiler profiler = activeProfiler;
+        File dbFile = AppPaths.getJellyfinDbFile();
+        String curDbSig = computeDbSignature(dbFile);
+        boolean walClean = hasCleanWal(dbFile);
+        android.content.SharedPreferences startupPrefs = getStartupPrefs(effectiveCtx);
+        boolean lastClean = startupPrefs != null && startupPrefs.getBoolean(KEY_LAST_SHUTDOWN_CLEAN, false);
+        String savedCleanDbSig = startupPrefs != null ? startupPrefs.getString(KEY_CLEAN_DB_SIG, "") : "";
+        boolean dbFastPathOk = lastClean && walClean && !curDbSig.isEmpty() && curDbSig.equals(savedCleanDbSig);
+
+        long tDb0 = System.nanoTime();
+        if (!dbFastPathOk) {
+            try {
+                BackupRestoreManager.verifyAndHealJellyfinDatabase(effectiveCtx);
+                curDbSig = computeDbSignature(dbFile);
+                if (startupPrefs != null && !curDbSig.isEmpty() && hasCleanWal(dbFile)) {
+                    startupPrefs.edit().putString(KEY_CLEAN_DB_SIG, curDbSig).apply();
+                }
             } catch (Throwable t) {
                 Log.w(TAG, "Pre-flight database healing error: " + t.getMessage());
             }
+        }
+        if (profiler != null) profiler.dbCheckMs = StartupProfiler.elapsedMs(tDb0, System.nanoTime());
 
-            // Ensure local FishBowl API key is provisioned before launching Jellyfin server
+        long tApi0 = System.nanoTime();
+        String cachedToken = com.fishbowl.app.jellyfin.JellyfinApiClient.getCachedToken(effectiveCtx);
+        String savedApiSig = startupPrefs != null ? startupPrefs.getString(KEY_CLEAN_API_SIG, "") : "";
+        boolean apiFastPathOk = dbFastPathOk
+                && cachedToken != null && !cachedToken.isEmpty()
+                && curDbSig.equals(savedApiSig);
+        if (!apiFastPathOk) {
             try {
-                com.fishbowl.app.jellyfin.JellyfinApiClient.ensureLocalApiKeyIfStopped(ctx != null ? ctx : appContext);
+                String tok = com.fishbowl.app.jellyfin.JellyfinApiClient.ensureLocalApiKeyIfStopped(effectiveCtx);
+                if (startupPrefs != null && tok != null && !tok.isEmpty() && !curDbSig.isEmpty()) {
+                    startupPrefs.edit().putString(KEY_CLEAN_API_SIG, curDbSig).apply();
+                }
             } catch (Throwable t) {
                 Log.w(TAG, "Local API key pre-provisioning skipped: " + t.getMessage());
             }
+        }
+        if (profiler != null) profiler.apiKeyMs = StartupProfiler.elapsedMs(tApi0, System.nanoTime());
 
-            // Preserve & restore native UserData playback progress while server is stopped
+        long tPb0 = System.nanoTime();
+        String savedPbSig = startupPrefs != null ? startupPrefs.getString(KEY_CLEAN_PB_SIG, "") : "";
+        boolean pbFastPathOk = dbFastPathOk && curDbSig.equals(savedPbSig);
+        if (!pbFastPathOk) {
             try {
-                com.fishbowl.app.jellyfin.PlaybackProgressSync.preserveAndRestorePlaybackInDbLocked(
-                        ctx != null ? ctx : appContext);
+                com.fishbowl.app.jellyfin.PlaybackProgressSync.preserveAndRestorePlaybackInDbLocked(effectiveCtx);
+                if (startupPrefs != null && !curDbSig.isEmpty()) {
+                    startupPrefs.edit().putString(KEY_CLEAN_PB_SIG, curDbSig).apply();
+                }
             } catch (Throwable t) {
                 Log.w(TAG, "Native playback progress pre-launch sync skipped: " + t.getMessage());
             }
+        }
+        if (profiler != null) profiler.playbackSyncMs = StartupProfiler.elapsedMs(tPb0, System.nanoTime());
 
+        // Apply safe mobile FFmpeg encoding defaults once for low-RAM Android devices
+        try {
+            JellyfinEncodingConfig.ensureSafeMobileEncodingDefaults(effectiveCtx);
+        } catch (Throwable t) {
+            Log.w(TAG, "Mobile encoding defaults check skipped: " + t.getMessage());
+        }
+
+        final int generation;
+        synchronized (this) {
+            if (stopRequested) { setStateLocked(State.STOPPED); return; }
             generation = launchGeneration.incrementAndGet();
             cancelPendingRecoveryLocked();
             startupStartTimeMs = System.currentTimeMillis();
             listeningStartTimeMs = 0;
             setStateLocked(State.STARTING);
-            appendLogLocked("Launching Jellyfin server process");
+            appendLogLocked("Launching Jellyfin server process" + (dbFastPathOk ? " (fast path)" : ""));
         }
-        if (ctx != null) {
-            JellyfinServerService.ensureForeground(ctx);
+        markShutdownDirty(effectiveCtx);
+        if (effectiveCtx != null) {
+            JellyfinServerService.ensureForeground(effectiveCtx);
         }
         try {
             long freeStorageMb = getAvailableInternalStorageMb();
@@ -944,11 +1138,20 @@ public class JellyfinController {
             }
 
             // §7: Ensure persistent data directory exists
+            long tDir0 = System.nanoTime();
             if (!dataDir.exists()) {
                 dataDir.mkdirs();
             }
-            InstallJournal.recoverIfNeeded(AppPaths.getFilesDir());
-            JellyfinBootstrapper.ensureNativeLibrarySymlinks();
+            long tJournal0 = System.nanoTime();
+            File filesDir = AppPaths.getFilesDir();
+            if (InstallJournal.getJournalFile(filesDir).exists()) {
+                InstallJournal.recoverIfNeeded(filesDir);
+            }
+            if (profiler != null) profiler.journalMs = StartupProfiler.elapsedMs(tJournal0, System.nanoTime());
+
+            long tSym0 = System.nanoTime();
+            JellyfinBootstrapper.ensureNativeLibrarySymlinksIfNeeded();
+            if (profiler != null) profiler.symlinkMs = StartupProfiler.elapsedMs(tSym0, System.nanoTime());
 
             File homeDir     = AppPaths.getHomeDir();
             File configDir   = new File(homeDir, ".config/jellyfin");
@@ -959,16 +1162,6 @@ public class JellyfinController {
             if (!configDir.exists()) configDir.mkdirs();
             if (!cacheDir.exists()) cacheDir.mkdirs();
             if (!logDir.exists()) logDir.mkdirs();
-
-            synchronized (this) {
-                appendLogLocked("dotnet: " + dotnetBin.getAbsolutePath());
-                appendLogLocked("jellyfin.dll: " + jellyfinDll.getAbsolutePath());
-                appendLogLocked("ffmpeg: " + ffmpegBin.getAbsolutePath());
-                appendLogLocked("DATA_DIR: " + dataDir.getAbsolutePath());
-                appendLogLocked("CONFIG_DIR: " + configDir.getAbsolutePath());
-                appendLogLocked("CACHE_DIR: " + cacheDir.getAbsolutePath());
-                appendLogLocked("LOG_DIR: " + logDir.getAbsolutePath());
-            }
 
             // §2: Direct ProcessBuilder, no shell invocation, explicit arguments
             ProcessBuilder pb = new ProcessBuilder(
@@ -1021,7 +1214,8 @@ public class JellyfinController {
             env.put("DOTNET_SYSTEM_NET_HTTP_USESOCKETSHTTPHANDLER", "1");
             env.put("DOTNET_gcServer", "0");
             env.put("DOTNET_gcConcurrent", "1");
-            env.put("DOTNET_GCHighMemPercent", "80");
+            env.put("DOTNET_GCConserveMemory", "9");
+            env.put("DOTNET_GCHighMemPercent", "55");
             env.put("DOTNET_ThreadPool_MinThreads", "4");
             env.put("DOTNET_ThreadPool_MaxThreads", "48");
             env.put("DOTNET_DefaultStackSize", "200000"); // 0x200000 = 2MB (CoreCLR parses DWORD as hex)
@@ -1029,12 +1223,22 @@ public class JellyfinController {
             env.put("DOTNET_EnableWriteXorExecute", "0");
             env.put("DOTNET_TieredCompilation", "1");
             env.put("DOTNET_TieredCompilation_QuickJit", "1");
+            env.put("DOTNET_TC_QuickJitForLoops", "1");
             env.put("DOTNET_TieredPGO", "0");
 
             // §2: Merge stdout+stderr to prevent blocked pipe
             pb.redirectErrorStream(true);
+            if (profiler != null) {
+                profiler.dirEnvMs = StartupProfiler.elapsedMs(tDir0, System.nanoTime());
+            }
 
+            long tSpawn0 = System.nanoTime();
             final Process process = pb.start();
+            long spawnedAtNs = System.nanoTime();
+            if (profiler != null) {
+                profiler.spawnMs = StartupProfiler.elapsedMs(tSpawn0, spawnedAtNs);
+                profiler.processStartedNs = spawnedAtNs;
+            }
             try {
                 java.lang.reflect.Field f = process.getClass().getDeclaredField("pid");
                 f.setAccessible(true);
@@ -1171,8 +1375,9 @@ public class JellyfinController {
         healthCheckExecutor = Executors.newSingleThreadScheduledExecutor();
         final Context ctx = appContext;
         healthCheckFuture = healthCheckExecutor.scheduleAtFixedRate(() -> {
-            boolean ready = isReady();
-            boolean listening = ready || isPortListening(8096);
+            ProbeResult probe = probeStartupReadiness();
+            boolean ready = (probe == ProbeResult.READY);
+            boolean listening = ready || (probe == ProbeResult.LISTENING_NOT_READY);
             int attempt = healthPollAttempt.incrementAndGet();
             boolean dispatchRecovery = false;
             synchronized (JellyfinController.this) {
@@ -1197,6 +1402,16 @@ public class JellyfinController {
                     dispatchRecovery = true;
                 } else if (ready && currentState == State.STARTING) {
                     // 2. HTTP Readiness Confirmation (HTTP 200 on /system/info/public)
+                    long readyNs = System.nanoTime();
+                    StartupProfiler p = activeProfiler;
+                    if (p != null && !p.emitted) {
+                        if (p.firstPortNs == 0L) p.firstPortNs = readyNs;
+                        p.readyNs = readyNs;
+                        p.emitted = true;
+                        String benchLine = p.formatSummary();
+                        persistStartupBench(benchLine);
+                        appendLogLocked(benchLine);
+                    }
                     lastSuccessfulHealthCheckMs = System.currentTimeMillis();
                     autoRestartCount.set(0); // successful start resets crash counter
                     appendLogLocked("Public System Info -> HTTP 200 JSON - server is RUNNING (READY)");
@@ -1208,6 +1423,10 @@ public class JellyfinController {
                     if (listening) {
                         if (listeningStartTimeMs == 0) {
                             listeningStartTimeMs = System.currentTimeMillis();
+                        }
+                        StartupProfiler p = activeProfiler;
+                        if (p != null && p.firstPortNs == 0L) {
+                            p.firstPortNs = System.nanoTime();
                         }
                         currentStage = StartupStage.CHECKING_READINESS;
                         long listeningElapsed = System.currentTimeMillis() - listeningStartTimeMs;
@@ -1224,7 +1443,7 @@ public class JellyfinController {
                             setStateLocked(State.FAILED);
                             recordKillEvent(ctx, "HTTP Readiness Timeout (Hung Server)", -1, listeningElapsed / 1000);
                             dispatchRecovery = true;
-                        } else if (attempt % 10 == 0) {
+                        } else if (attempt % 25 == 0) {
                             appendLogLocked("Port 8096 listening — database migration & startup in progress ("
                                     + (listeningElapsed / 1000) + "s, log active: " + logProgressing + ")...");
                         }
@@ -1307,6 +1526,7 @@ public class JellyfinController {
             setStateLocked(State.STOPPED);
         }
         BackupRestoreManager.autoBackupJellyfinDatabase(appContext);
+        recordCleanDbShutdown(appContext);
     }
 
     /** Wait until port 8096 is released before restart. */
@@ -1452,7 +1672,7 @@ public class JellyfinController {
             return false;
         }
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", 8096), 500);
+            socket.connect(new InetSocketAddress("127.0.0.1", 8096), 200);
             return true; // Connection succeeded, another application is holding port 8096
         } catch (Exception e) {
             return false; // Port is available
@@ -1461,10 +1681,51 @@ public class JellyfinController {
 
     public boolean isPortListening(int port) {
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", port), 250);
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 150);
             return true;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /**
+     * Single-probe startup check avoiding sequential isReady() + isPortListening()
+     * double TCP connects on every poll tick.
+     */
+    private ProbeResult probeStartupReadiness() {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("http://127.0.0.1:8096/system/info/public").openConnection();
+            conn.setConnectTimeout(300);
+            conn.setReadTimeout(450);
+            conn.setRequestMethod("GET");
+            conn.setUseCaches(false);
+            int code = conn.getResponseCode();
+            if (code == 200) {
+                String contentType = conn.getContentType();
+                if (contentType != null && contentType.contains("application/json")) {
+                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                        StringBuilder sb = new StringBuilder();
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            sb.append(line);
+                        }
+                        String body = sb.toString();
+                        if (body.contains("\"ProductName\":\"Jellyfin\"") || body.toLowerCase(Locale.ROOT).contains("jellyfin")) {
+                            return ProbeResult.READY;
+                        }
+                    }
+                }
+            }
+            return ProbeResult.LISTENING_NOT_READY;
+        } catch (java.net.ConnectException e) {
+            return ProbeResult.NOT_LISTENING;
+        } catch (java.net.SocketTimeoutException e) {
+            return ProbeResult.LISTENING_NOT_READY;
+        } catch (Exception e) {
+            return ProbeResult.NOT_LISTENING;
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 

@@ -965,6 +965,9 @@ object DeviceCapabilityAnalyzer {
             "DirectPlayError" -> "Direct Play failed; server switched to transcoding"
             "AnamorphicVideoNotSupported" -> "Anamorphic video not supported"
             "InterlacedVideoNotSupported" -> "Interlaced video not supported"
+            "RefFramesNotSupported" -> "Reference frame count unsupported by client"
+            "SecondaryAudioNotSupported" -> "Secondary audio track unsupported by client"
+            "AudioIsExternal" -> "External audio track requires server muxing"
             else -> clean.replace(Regex("([a-z])([A-Z])"), "$1 $2")
         }
     }

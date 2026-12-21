@@ -271,7 +271,9 @@ public class SimplePlaybackDetailTest {
         assertEquals(PlaybackSession.PlaybackMode.DIRECT_STREAM, pb.getOverallMode());
         assertEquals(PlaybackSession.StreamMode.DIRECT_STREAM, pb.getVideoMode());
         assertEquals(PlaybackSession.StreamMode.DIRECT_STREAM, pb.getAudioMode());
-        assertEquals(0xFFD4D4D8, pb.getOverallMode().getColorHex());
+        assertEquals(PlaybackSession.COLOR_DIRECT_STREAM, pb.getOverallMode().getColorHex());
+        assertEquals(PlaybackSession.COLOR_DIRECT_PLAY, PlaybackSession.PlaybackMode.DIRECT_PLAY.getColorHex());
+        assertEquals(PlaybackSession.COLOR_TRANSCODING, PlaybackSession.PlaybackMode.TRANSCODING.getColorHex());
         assertEquals(50, pb.getProgressPercent());
         assertEquals("01:13:20", pb.getRemainingLabel());
     }
@@ -441,5 +443,55 @@ public class SimplePlaybackDetailTest {
 
         assertEquals("Metadata unavailable", PlaybackSession.fromSession(s2).compactTechnicalSummary());
         assertEquals(2, DeviceCapabilityAnalyzer.deduplicateSessions(Arrays.asList(s1, s1Dup, s2)).size());
+
+        // Verify distinct semantic colors for Direct Play, Direct Stream, Transcoding, HDR, Audio, Subtitle
+        CharSequence colored = PlaybackSession.fromSession(
+                makeSession(
+                        "s-col", "dev-col", "TV", "Jellyfin TV", "1.0",
+                        new JellyfinApiClient.NowPlayingInfo(
+                                "m-col", "Dune", "Movie", 2021, null, null, null, null,
+                                null, null, Collections.emptyList(), null, 90_000_000_000L,
+                                null, null, null, "mkv",
+                                Arrays.asList(hevcHdrVideo(), eac3Audio(), srtSub())
+                        ),
+                        new JellyfinApiClient.PlayStateInfo(false, 10_000_000_000L, "DirectPlay", false, 1, 2),
+                        null
+                )
+        ).coloredTechnicalSummary();
+        android.text.Spanned spanned = (android.text.Spanned) colored;
+        android.text.style.ForegroundColorSpan[] spans =
+                spanned.getSpans(0, spanned.length(), android.text.style.ForegroundColorSpan.class);
+        boolean sawHdr = false;
+        boolean sawAudio = false;
+        boolean sawVideo = false;
+        for (android.text.style.ForegroundColorSpan span : spans) {
+            int c = span.getForegroundColor();
+            if (c == PlaybackSession.COLOR_HDR) sawHdr = true;
+            if (c == PlaybackSession.COLOR_AUDIO) sawAudio = true;
+            if (c == PlaybackSession.COLOR_VIDEO) sawVideo = true;
+        }
+        assertTrue(sawVideo);
+        assertTrue(sawHdr);
+        assertTrue(sawAudio);
+        assertEquals(0xFF22C55E, PlaybackSession.COLOR_DIRECT_PLAY);
+        assertEquals(0xFFFACC15, PlaybackSession.COLOR_TRANSCODING);
+
+        // Verify aspect ratio resolution (explicit + computed) and truthful HDR/DV -> SDR detection
+        assertEquals("16:9", PlaybackSession.resolveAspectRatio(hevcHdrVideo()));
+        JellyfinApiClient.MediaStreamInfo scope = new JellyfinApiClient.MediaStreamInfo(
+                "Video", "hevc", null, null, null, null,
+                3840, 1600, 10, "HDR", "DOVIWithHDR10", null, null,
+                null, null, null, true, false, false, 0, "2.40:1"
+        );
+        assertEquals("2.40:1", PlaybackSession.resolveAspectRatio(scope));
+        assertEquals("Dolby Vision / HDR10 → SDR (tone-mapped)", PlaybackSession.resolveHdrConversionLabel(
+                "Dolby Vision / HDR10", true, "H.264", Collections.emptyList()
+        ));
+        assertEquals("HDR10 → Transcoded (output HDR not reported)", PlaybackSession.resolveHdrConversionLabel(
+                "HDR10", true, "HEVC", Collections.emptyList()
+        ));
+        assertEquals("HDR10 → SDR (tone-mapped)", PlaybackSession.resolveHdrConversionLabel(
+                "HDR10", true, "HEVC", Collections.singletonList("VideoRangeTypeNotSupported")
+        ));
     }
 }

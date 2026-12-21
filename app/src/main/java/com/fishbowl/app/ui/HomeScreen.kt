@@ -256,6 +256,17 @@ class HomeScreen(
         errorDiagnosticCard = buildErrorDiagnosticCard()
         layout.addView(errorDiagnosticCard)
 
+        val bottomDockWrapper = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        val nowPlayingDockHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiStyle.dp(activity, 16), 0, UiStyle.dp(activity, 16), UiStyle.dp(activity, 8))
+            visibility = View.GONE
+        }
+        bottomDockWrapper.addView(nowPlayingDockHost, LinearLayout.LayoutParams(-1, -2))
+
         jellyfinSections = HomeJellyfinSections(
             activity = activity,
             bgExecutor = bgExecutor,
@@ -267,7 +278,7 @@ class HomeScreen(
                     c.startupStage == JellyfinController.StartupStage.READY
             }
         ).also {
-            it.attachSections(layout)
+            it.attachSections(layout, nowPlayingDockHost)
         }
         loadOfflineLibrarySnapshotAsync()
 
@@ -275,7 +286,14 @@ class HomeScreen(
         root.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         val dock = buildActionDock()
-        root.addView(dock, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        bottomDockWrapper.addView(dock, LinearLayout.LayoutParams(-1, -2))
+        bottomDockWrapper.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val targetBottom = (v.height + UiStyle.dp(activity, 12)).coerceAtLeast(UiStyle.dp(activity, 136))
+            if (scroll.paddingBottom != targetBottom) {
+                scroll.setPadding(UiStyle.dp(activity, 20), UiStyle.dp(activity, 16), UiStyle.dp(activity, 20), targetBottom)
+            }
+        }
+        root.addView(bottomDockWrapper, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.BOTTOM
         })
 

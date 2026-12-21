@@ -675,8 +675,8 @@ class QuickConnectActivity : AppCompatActivity() {
                         }
                     }
                     val statusColor = when {
-                        !pb.hasActivePlayback -> UiStyle.COLOR_MUTED_TEXT
-                        pb.isPaused -> 0xFFF59E0B.toInt()
+                        !pb.hasActivePlayback -> PlaybackSession.COLOR_MUTED
+                        pb.isPaused -> PlaybackSession.COLOR_TRANSCODING
                         else -> pb.overallMode.colorHex
                     }
                     val statusLabel = when {
