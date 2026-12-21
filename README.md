@@ -18,6 +18,18 @@
 
 > **Development build:** This README describes the `test/opt` branch. It is an active development and optimization branch, not a published stable release. The app version declared by the project may differ from the latest public release.
 
+<p align="center">
+  <strong>AI DISCLOSURE</strong><br>
+  <span style="color:#d32f2f"><strong>RED NOTICE</strong></span><br>
+  AI tools are used to assist with parts of Fishbowl's development, including code assistance, debugging, documentation, and testing workflows. Changes are reviewed and integrated by the project maintainer.
+</p>
+
+<p align="center">
+  <strong>ANTI-PIRACY NOTICE</strong><br>
+  <span style="color:#d99a00"><strong>YELLOW NOTICE</strong></span><br>
+  Fishbowl is a media-server hosting application. It does not provide, host, distribute, or endorse pirated media or unauthorized access to copyrighted content. Users are responsible for ensuring they have the legal rights to the media they store and stream.
+</p>
+
 ## Overview
 
 Fishbowl packages and manages Jellyfin Server inside an Android application. It uses an ARM64 runtime built for Android's Bionic environment and launches the server as an app-managed process.
