@@ -40,6 +40,52 @@ Fishbowl is an independent project. It is not an official Jellyfin app and is no
 
 This branch focuses on hosting Jellyfin. It does not include or run companion services such as Radarr, Sonarr, Prowlarr, Jackett, Transmission, Bazarr, Seerr, or Lidarr.
 
+## Changes since v1.4.10-beta.2
+
+The work after beta.2 has focused on making service management more predictable, improving diagnostics and security, and reducing startup and playback overhead. The items below distinguish the beta.2 engineering foundation from the later development-branch work.
+
+### Service architecture and reliability
+
+- Introduced a Java/Kotlin hybrid application core using Kotlin 2.1.20 while retaining the existing Java code and Termux/Bionic runtime.
+- Added typed lifecycle and registry contracts for managed services, plus structured success, failure, and skipped results.
+- Replaced an unbounded cached lifecycle executor with bounded worker concurrency (2–4 workers and a 64-task queue).
+- Moved blocking process output and wait operations to a dedicated process-I/O executor to prevent lifecycle worker starvation.
+- Added start/stop deduplication, transition guards, and executor shutdown handling to reduce duplicate processes and thread leaks.
+- Expanded service health assessment beyond process or port checks to include HTTP responsiveness and API readiness, with granular lifecycle states.
+- Updated home-screen widget service launches to use foreground-service intents for compatibility with modern Android foreground-service restrictions.
+
+### Network, diagnostics, and security
+
+- Centralized LAN address discovery with interface prioritization for Wi-Fi, USB/Ethernet, and hotspot interfaces while excluding cellular and virtual tunnel interfaces.
+- Added structured process results and system-resource snapshots.
+- Added lightweight RAM, storage-availability, and thermal monitoring.
+- Moved API-key checks to request headers instead of URL query parameters to reduce credential exposure in logs and traces.
+- Added a copyable Seerr API-key control and streamlined the diagnostics interface.
+
+### Runtime and setup performance
+
+- Added checks to skip redundant companion package archive downloads when the package is already installed.
+- Increased archive extraction buffers from 8 KB to 64 KB and 128 KB for faster extraction.
+- Added startup profiling and fast paths for repeat launches when the runtime marker and required binaries are already present.
+- Cached API-key validation and added a playback-synchronization fast path.
+- Reduced health-check polling to a 200 ms interval in the optimized development branch.
+
+### Interface and playback workflow
+
+- Extracted dashboard status formatting and service brand-color handling into a dedicated presenter.
+- Updated the Now Playing interface and its notification presentation.
+- Adjusted mobile encoding defaults and added startup profiling to help identify launch bottlenecks.
+
+### Build, tests, and compatibility
+
+- Added Kotlin/Java joint compilation to the build workflow.
+- Added automated tests for Java/Kotlin interoperability, lifecycle contracts, health states, and resource snapshots.
+- Added staged Android lint and CI quality checks.
+- Documented architecture boundaries, dependencies, upstream components, and test procedures.
+- The beta.2 modernization report records a successful in-place upgrade from beta.1 on an ARM64 Android 16 device, with application data and the existing runtime preserved.
+
+These notes summarize the documented beta.2 modernization work and the subsequent `test/opt` development work. They are not a claim that every item is newly introduced in the current commit, nor a guarantee that every CI check is currently passing.
+
 ## Requirements
 
 | Requirement | Details |
