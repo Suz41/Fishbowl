@@ -42,7 +42,7 @@ This branch focuses on hosting Jellyfin. It does not include or run companion se
 
 ## Changes since v1.4.10-beta.2
 
-This section documents the engineering changes introduced in the beta.2 modernization and the subsequent optimization work recorded for the `test/opt` development line. It explains what each change does and why it matters. It is not a claim that every item was first introduced in one single commit.
+This section documents changes across the `test/opt` development line after the v1.4.10-beta.2 baseline. Items are attributed to the development line where applicable; they should not be read as features already present in v1.4.10-beta.2.
 
 ### 1. Java and Kotlin hybrid architecture
 
@@ -82,13 +82,15 @@ This section documents the engineering changes introduced in the beta.2 moderniz
 - **Android background restrictions:** This addresses the documented `ForegroundServiceStartNotAllowedException` risk on newer Android versions when a widget attempts to start the server using an ordinary service intent.
 - **Shared network handling:** Widget address handling also uses the centralized network resolver, keeping the displayed connection information aligned with the main app.
 
-### 6. Resource monitoring and diagnostics
+### 6. Resource monitoring and diagnostics (`test/opt`)
 
-- **System resource snapshots:** Added a structured snapshot model with calculated memory utilization, storage metrics, and active-service information.
+This monitoring work belongs to the `test/opt` development line; it should not be attributed to the v1.4.10-beta.2 release.
+
+- **System resource snapshots:** Adds a structured snapshot model with calculated memory utilization, storage metrics, and active-service information.
 - **RAM monitoring:** Samples memory usage and exposes utilization as a percentage for diagnostics.
 - **Storage monitoring:** Tracks available storage and storage thresholds so low-space conditions can be identified.
 - **Thermal monitoring:** Samples device thermal status to provide visibility into heat-related operating conditions.
-- **Dashboard presentation helper:** Extracted service brand-color selection, status-badge presentation, OLED-oriented status styling, and byte formatting into `DashboardPresenter`. This removes presentation-specific formatting from the main activity and makes it easier to maintain.
+- **Dashboard presentation helper:** Extracts service brand-color selection, status-badge presentation, OLED-oriented status styling, and byte formatting into `DashboardPresenter`. This removes presentation-specific formatting from the main activity and makes it easier to maintain.
 
 ### 7. API-key handling and Seerr integration
 
@@ -115,7 +117,7 @@ This section documents the engineering changes introduced in the beta.2 moderniz
 
 - **Joint Kotlin/Java compilation:** The build workflow compiles Kotlin and Java together, checking that the mixed-language application remains buildable.
 - **Interoperability tests:** Added tests for Java-to-Kotlin and Kotlin-to-Java calls.
-- **Lifecycle contract tests:** Added automated coverage for lifecycle result models, service states, resource snapshots, and health-monitor behavior.
+- **Lifecycle contract tests:** Added automated coverage for lifecycle result models, service states, and health-monitor behavior. Resource-monitoring coverage belongs to the `test/opt` development work and should be checked against that branch's current tests.
 - **Staged lint checks:** Added Android lint configuration and CI quality-gate steps. Lint configuration is staged; it should not be interpreted as proof that every lint warning is currently treated as a build failure.
 - **Architecture documentation:** Added engineering documentation covering the hybrid architecture, Termux boundaries, concurrency rules, health states, dependencies, upstream components, testing commands, and diagnostic procedures.
 - **Upstream and dependency records:** Added references for upstream components, versions, patch-maintenance policy, and dependency inventory.
