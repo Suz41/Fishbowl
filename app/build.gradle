@@ -40,7 +40,7 @@ android {
         implementation 'com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava'
 
         implementation "org.apache.commons:commons-compress:1.28.0"
-        implementation "org.tukaani:xz:1.12"
+        implementation "org.tukaani:xz:1.13"
         implementation project(":termux-shared")
     }
 
