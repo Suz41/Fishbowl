@@ -12,130 +12,109 @@
 <p align="center">
   <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=test%2Fopt&style=flat-square&label=Build" alt="Build status"></a>
   <img src="https://img.shields.io/badge/Android-ARM64%20%7C%20API%2021%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android ARM64">
-  <img src="https://img.shields.io/badge/Version-1.4.11--beta.1-orange?style=flat-square" alt="Version 1.4.11 beta 1">
+  <img src="https://img.shields.io/badge/Branch-test%2Fopt-orange?style=flat-square" alt="test/opt branch">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" alt="GPL 3.0 license"></a>
 </p>
 
-> **Development branch:** This README describes `test/opt`. The Android project currently declares version `1.4.11-beta.1` (version code `101418`). This branch is under development and is not a published stable release. The latest published release referenced by this repository is [v1.4.10-beta.2](https://github.com/Suz41/Fishbowl/releases/tag/v1.4.10-beta.2).
+> **Development build:** This README describes the `test/opt` branch. It is an active development and optimization branch, not a published stable release. The app version declared by the project may differ from the latest public release.
 
-## What is Fishbowl?
+## Overview
 
-Fishbowl packages and manages a Jellyfin Server installation inside an Android application. It uses an ARM64 runtime built for Android's Bionic environment and launches the server as an app-managed process.
+Fishbowl packages and manages Jellyfin Server inside an Android application. It uses an ARM64 runtime built for Android's Bionic environment and launches the server as an app-managed process.
 
-The goal is straightforward: turn a compatible Android phone or tablet into a personal media server that can be accessed from browsers and Jellyfin clients on your local network.
+The aim is to turn a compatible Android phone or tablet into a personal media server that can be accessed from browsers and Jellyfin clients on the local network.
 
 Fishbowl is an independent project. It is not an official Jellyfin app and is not affiliated with or endorsed by the Jellyfin project.
 
 ## Features
 
-- **Standalone server:** Runs Jellyfin directly on Android without root, Docker, or virtualization.
-- **Server controls:** Start, stop, and restart the server from the app, with foreground-service supervision and crash recovery.
-- **Local and LAN access:** Open Jellyfin on the device or connect from supported clients on your network.
-- **Media library tools:** Import movies and TV episodes, scan libraries, and manage media stored on the device.
-- **Playback diagnostics:** Inspect connected sessions, playback methods, stream details, and transcoding information reported by Jellyfin.
-- **Media repair:** Inspect Matroska files and remux supported files with stream copy, without re-encoding.
-- **Backup and restore:** Create and restore Fishbowl data backups, with recovery support during setup.
-- **Dashboard caching:** Keep previously loaded library information and artwork available when the server is stopped.
-- **Android integration:** Includes a foreground service, Quick Settings tile, home-screen widget, and Android TV launcher support.
+### Server and device integration
+- Standalone Jellyfin Server runtime for ARM64 Android.
+- No root access, Docker, or separate computer required.
+- In-app start, stop, and restart controls.
+- Foreground-service supervision and server-state handling.
+- Local access and LAN address detection.
+- Quick Settings tile, home-screen widget, and Android TV launcher support.
 
-This branch focuses on hosting Jellyfin. It does not include or run companion services such as Radarr, Sonarr, Prowlarr, Jackett, Transmission, Bazarr, Seerr, or Lidarr.
+### Media management
+- Import movies and TV episodes.
+- Scan and manage media libraries stored on the device.
+- Browse cached library information and artwork when the server is stopped.
+- Inspect active Jellyfin sessions, playback methods, stream details, and transcoding information.
+- Inspect Matroska files and remux supported media with stream copy, without re-encoding.
+- Backup and restore Fishbowl data.
 
-## Changes since v1.4.10-beta.2
+### Playback and diagnostics
+- Now Playing interface and playback notification updates.
+- Playback-session synchronization optimizations.
+- Server readiness checks that distinguish process state, port availability, HTTP response, and API readiness.
+- Structured process and service diagnostic information.
 
-This section documents changes across the `test/opt` development line after the v1.4.10-beta.2 baseline. Items are attributed to the development line where applicable; they should not be read as features already present in v1.4.10-beta.2.
+### Resource diagnostics
+- Internal RAM usage sampling and utilization calculations.
+- Available-storage metrics and low-space threshold checks.
+- Android thermal-status sampling.
+- Structured system-resource snapshots and active-service information.
 
-### 1. Java and Kotlin hybrid architecture
+Resource monitoring is an internal diagnostics capability. It should not be interpreted as a promise of a complete, continuously updating user-facing hardware-monitor dashboard.
 
-- **Kotlin added alongside Java:** Integrated Kotlin 2.1.20 and the Android Kotlin Gradle plugin. Existing Java components and the Termux/Bionic runtime remain in place; this is an incremental migration, not a complete rewrite.
-- **Shared core packages:** Added dedicated `core`, `services`, `diagnostics`, `process`, `storage`, and `ui` packages to separate application configuration, lifecycle rules, monitoring, process results, storage outcomes, and presentation logic.
-- **Typed runtime configuration:** Added an immutable `RuntimeConfig` model for shared application constants, default ports, and concurrency limits.
-- **Structured operation results:** Added typed result models for service lifecycle and storage operations. Service operations can explicitly report `Success`, `Failure`, or `Skipped` instead of relying only on loosely interpreted strings or booleans.
-- **Java/Kotlin interoperability:** Added a bridge and automated tests to verify that Java code can call Kotlin APIs and Kotlin code can consume existing Java utilities.
+## Development-line improvements
 
-### 2. Service lifecycle and process execution
+The following describes the engineering and optimization work in `test/opt`. It is not a changelog for v1.4.10-beta.2.
 
-- **Explicit lifecycle contracts:** Added service lifecycle and registry interfaces defining start, stop, restart, state inspection, service discovery, and status reporting. This gives service management a consistent contract.
-- **Bounded lifecycle executor:** Replaced the cached, effectively unbounded worker model with a bounded thread pool configured for 2–4 lifecycle workers and a queue capacity of 64 tasks. This limits thread growth and reduces memory spikes when multiple operations are requested together.
-- **Separate process-I/O workers:** Long-running stdout/stderr readers and blocking process-wait operations run in a dedicated process-I/O executor. Lifecycle workers therefore remain available for short start/stop/readiness operations instead of being occupied by continuous output streams.
-- **Duplicate-operation protection:** Start and stop requests are guarded during state transitions. Repeated requests are deduplicated or rejected cleanly rather than launching duplicate processes or competing lifecycle operations.
-- **Executor cleanup:** Added explicit shutdown handling so worker threads can be released during teardown and restart, reducing the risk of thread leaks.
-- **Structured process information:** Added `ProcessResult` to represent exit status, standard output, standard error, and execution duration in a consistent form.
+### Startup and runtime setup
+- **Existing-runtime fast path:** Checks the runtime marker and required binaries so an already-installed runtime can avoid unnecessary extraction and setup work.
+- **Reduced repeated setup:** Checks whether required package components are already installed before downloading or extracting them again.
+- **Extraction throughput:** Uses larger extraction buffers to reduce small-buffer overhead during archive unpacking.
+- **Startup profiling:** Adds timing instrumentation to help identify expensive launch stages and measure optimization results.
 
-### 3. Multi-stage service health monitoring
+### Service lifecycle and concurrency
+- **Bounded lifecycle workers:** Uses a bounded executor for service lifecycle operations to prevent uncontrolled thread creation during repeated or concurrent requests.
+- **Dedicated process I/O:** Separates long-running stdout/stderr handling and process waiting from short lifecycle operations.
+- **Duplicate-operation protection:** Guards start and stop transitions to avoid competing requests and duplicate process launches.
+- **Explicit cleanup:** Shuts down managed executors during teardown to reduce thread leaks.
+- **Structured results:** Uses typed lifecycle and process-result models to represent success, failure, skipped operations, exit codes, output, and execution duration.
 
-- **More than a process check:** A running process or open TCP port is not treated as proof that Jellyfin is ready. The health monitor separately evaluates process state, port occupancy, HTTP responsiveness, and API readiness.
-- **HTTP response validation:** The beta.2 health-check implementation validates HTTP response codes; documented accepted readiness responses include 200–399, 401, and 409. This avoids reporting a service as healthy merely because something has bound the port.
-- **Eight lifecycle states:** Added a granular service-health state model and immutable health snapshots so the app can represent different stages of startup, readiness, failure, and shutdown instead of reducing everything to a binary running/stopped state.
-- **Credential-aware readiness checks:** API credentials are supplied through request headers for health/API checks rather than being embedded in URL query strings.
-- **Faster optimized polling:** The optimized development line documents a 200 ms health-check polling interval to make state changes visible more quickly while the service is starting.
+### Health monitoring
+- **Multi-stage readiness:** Evaluates process state, port occupancy, HTTP responsiveness, and API readiness independently.
+- **Granular service states:** Represents service startup, readiness, failure, and shutdown through a dedicated state model.
+- **HTTP validation:** Uses HTTP response validation rather than treating an open TCP port as proof that Jellyfin is ready.
+- **Responsive polling:** The optimized development line uses a shorter health-check polling interval to make state transitions visible sooner.
 
-### 4. Network and LAN address detection
+### Network handling
+- **Centralized LAN resolution:** Uses a shared network utility for the app, server service, and widget.
+- **Interface prioritization:** Prefers Wi-Fi, USB/Ethernet, and hotspot interfaces for local network address selection.
+- **Address filtering:** Avoids selecting cellular and virtual/tunnel interfaces as the preferred LAN address.
 
-- **One network-resolution path:** Added `NetworkUtils` and routed LAN address display and service/widget address lookups through a shared implementation instead of several independent interface-enumeration methods.
-- **Interface prioritization:** The resolver prioritizes Wi-Fi interfaces (`wlan*`), then USB/Ethernet-style interfaces (`rndis*`, `usb*`, `eth*`), followed by hotspot interfaces (`ap*`, `softap*`).
-- **Avoids misleading addresses:** Cellular interfaces such as `rmnet*`, `ccmni*`, and `pdp*), along with virtual/tunnel interfaces such as `tun*`, Tailscale, and dummy interfaces, are filtered out of the preferred LAN-address result.
-- **Consistent display and access:** The same resolved LAN address is used by the main app, Jellyfin server service, and home-screen widgets, reducing inconsistent URLs across the UI.
+### Resource and device diagnostics
+- **RAM:** Samples memory usage and calculates utilization for diagnostics.
+- **Storage:** Tracks available storage and configured thresholds to identify low-space conditions.
+- **Thermal state:** Samples Android thermal status.
+- **System snapshots:** Groups resource and active-service information into a structured model.
+- **Presentation separation:** Uses dedicated presentation helpers for status styling, badges, and byte formatting.
 
-### 5. Android foreground-service and widget reliability
+These models provide diagnostic data. The availability of a particular value on screen depends on the UI surface that consumes it.
 
-- **Modern widget launch behavior:** Home-screen widgets now use `PendingIntent.getForegroundService()` when starting the Jellyfin foreground service.
-- **Android background restrictions:** This addresses the documented `ForegroundServiceStartNotAllowedException` risk on newer Android versions when a widget attempts to start the server using an ordinary service intent.
-- **Shared network handling:** Widget address handling also uses the centralized network resolver, keeping the displayed connection information aligned with the main app.
+### Playback workflow
+- **Synchronization fast path:** Avoids repeating playback synchronization work when the relevant state is already available.
+- **Validation reuse:** Reuses validated API-key state where appropriate to reduce repeated checks.
+- **Now Playing updates:** Refines the in-app playback view and its related notification presentation.
+- **Mobile-oriented encoding defaults:** Adjusts encoding defaults for mobile-device usage. Actual playback and transcoding still depend on the source media, client support, codecs, and device capability.
 
-### 6. Resource monitoring and diagnostics (`test/opt`)
+### Application architecture
+- **Java/Kotlin hybrid:** Kotlin is integrated alongside the existing Java application rather than replacing the project wholesale.
+- **Separated responsibilities:** Core configuration, service contracts, diagnostics, process handling, storage results, and UI presentation are organized into dedicated packages.
+- **Typed configuration:** Shared runtime constants, default ports, and concurrency limits are represented in a configuration model.
+- **Java/Kotlin interoperability:** Bridge code and tests support interaction between existing Java components and newer Kotlin code.
 
-This monitoring work belongs to the `test/opt` development line; it should not be attributed to the v1.4.10-beta.2 release.
+### Android reliability and security
+- **Foreground-service widget launches:** Widgets use foreground-service launch behavior to align with modern Android background execution restrictions.
+- **Header-based API credentials:** API-key checks use request headers rather than putting credentials in URL query parameters.
+- **Consistent network display:** The app, service, and widget use the same network-resolution implementation.
 
-- **System resource snapshots:** Adds a structured snapshot model with calculated memory utilization, storage metrics, and active-service information.
-- **RAM monitoring:** Samples memory usage and exposes utilization as a percentage for diagnostics.
-- **Storage monitoring:** Tracks available storage and storage thresholds so low-space conditions can be identified.
-- **Thermal monitoring:** Samples device thermal status to provide visibility into heat-related operating conditions.
-- **Dashboard presentation helper:** Extracts service brand-color selection, status-badge presentation, OLED-oriented status styling, and byte formatting into `DashboardPresenter`. This removes presentation-specific formatting from the main activity and makes it easier to maintain.
+## What Fishbowl does not provide
 
-### 7. API-key handling and Seerr integration
-
-- **Header-based API-key transmission:** The beta.2 modernization moved API-key checks from URL query parameters to the `X-Api-Key` request header. Query-string credentials can be copied into URLs, logs, browser history, and diagnostic traces; header-based transmission reduces that exposure.
-- **Copyable Seerr API key:** Added a UI control to copy the configured Seerr API key without manually exposing or retyping it.
-- **Diagnostics cleanup:** The diagnostics area was streamlined as part of the same UI maintenance work.
-
-### 8. Runtime installation and extraction performance
-
-- **Skip redundant companion package downloads:** Setup checks whether a companion Debian package is already installed before downloading its archive again. This avoids unnecessary network transfer and repeated setup work.
-- **Larger extraction buffers:** Archive extraction buffers were increased from 8 KB to 64 KB and 128 KB in the documented modernization work, reducing small-buffer overhead during unpacking.
-- **Repeat-launch fast path:** The optimized development work adds a check for the runtime marker and required binaries. When the existing runtime is already present, Fishbowl can bypass unnecessary setup/extraction work rather than treating every launch like a first installation.
-- **Startup profiling:** Startup timing instrumentation was added to help identify slow launch stages and measure optimization work. Profiling is diagnostic; it does not itself guarantee a particular startup time.
-
-### 9. Playback and Now Playing workflow
-
-- **Playback synchronization fast path:** The optimized development work adds a fast path for playback synchronization to avoid repeating unnecessary work when the relevant playback state is already available.
-- **Cached API-key validation:** Reuses a previously validated API-key result where appropriate instead of repeatedly performing the same validation during the workflow.
-- **Now Playing interface updates:** The Now Playing presentation was updated to improve the in-app view of active playback.
-- **Notification presentation:** The related playback notification presentation was also updated so the notification and in-app playback surface remain aligned.
-- **Mobile encoding defaults:** Encoding defaults were adjusted for mobile-device usage. Actual playback and transcoding behavior still depends on the source media, selected client, codec support, and device capability.
-
-### 10. Build pipeline, tests, and engineering documentation
-
-- **Joint Kotlin/Java compilation:** The build workflow compiles Kotlin and Java together, checking that the mixed-language application remains buildable.
-- **Interoperability tests:** Added tests for Java-to-Kotlin and Kotlin-to-Java calls.
-- **Lifecycle contract tests:** Added automated coverage for lifecycle result models, service states, and health-monitor behavior. Resource-monitoring coverage belongs to the `test/opt` development work and should be checked against that branch's current tests.
-- **Staged lint checks:** Added Android lint configuration and CI quality-gate steps. Lint configuration is staged; it should not be interpreted as proof that every lint warning is currently treated as a build failure.
-- **Architecture documentation:** Added engineering documentation covering the hybrid architecture, Termux boundaries, concurrency rules, health states, dependencies, upstream components, testing commands, and diagnostic procedures.
-- **Upstream and dependency records:** Added references for upstream components, versions, patch-maintenance policy, and dependency inventory.
-
-### 11. Verification recorded for v1.4.10-beta.2
-
-The beta.2 engineering report records the following verification results:
-
-- Gradle help/build configuration completed successfully.
-- Java/Kotlin interoperability unit tests passed.
-- Service lifecycle contract unit tests passed.
-- Debug ARM64 APK assembly completed successfully.
-- In-place installation over beta.1 succeeded using `adb install -r`.
-- The app launched on an ARM64 Vivo/iQOO device running Android 16 (API 36), with the application process remaining active and no startup crash reported.
-- The upgrade preserved Jellyfin configuration, companion XML files, and the existing Termux/Bionic runtime tree without requiring app-data removal or runtime re-extraction.
-- The bytecode target remained Java 8, consistent with the project's Android API 21 minimum.
-
-These are results recorded by the beta.2 engineering report, not a statement that the current `test/opt` branch has just rerun every test. Check the Actions tab and the current build output for the latest CI status.
+Fishbowl is focused on hosting Jellyfin Server on Android. It does not bundle or run companion automation/download services such as Radarr, Sonarr, Prowlarr, Jackett, Transmission, Bazarr, Seerr, or Lidarr.
 
 ## Requirements
 
@@ -145,35 +124,36 @@ These are results recorded by the beta.2 engineering report, not a statement tha
 | Minimum Android | Android 5.0 (API 21) |
 | Target Android SDK | API 28 |
 | Compile SDK | API 36 |
-| NDK | `29.0.14206865` |
 | Install location | Internal storage |
 
-Only ARM64 devices are supported by the current build configuration. Actual performance depends on the device's CPU, memory, storage speed, Android background-process restrictions, and media being served or transcoded.
+Only ARM64 devices are supported by the current build configuration. Actual performance depends on CPU, available memory, storage speed, Android background restrictions, network conditions, and the media being served or transcoded.
 
-## Getting started
+## Installation
 
-1. Download the APK from the [Releases](https://github.com/Suz41/Fishbowl/releases) page.
-2. Install Fishbowl and open it.
-3. Complete the initial runtime setup and grant the permissions requested by Android.
-4. Allow unrestricted battery usage if your device aggressively stops background apps.
-5. Start the Jellyfin Server from the Home screen.
-6. Open Jellyfin in Fishbowl, or connect from another device using the address and port shown in the app.
+1. Open the repository's [Actions](https://github.com/Suz41/Fishbowl/actions) page or [Releases](https://github.com/Suz41/Fishbowl/releases) page.
+2. Select a build or release appropriate for testing.
+3. Install the APK on a compatible ARM64 Android device.
+4. Open Fishbowl and complete the initial runtime setup.
+5. Grant the permissions requested by Android.
+6. Start Jellyfin Server from the app.
+7. Connect locally or use the LAN address and port shown by Fishbowl.
 
 The default Jellyfin HTTP port is `8096`.
 
-**Important:** Keep the app's data intact if you want to preserve the installed runtime, Jellyfin configuration, database, and media-server settings. Create a backup before reinstalling or clearing app data.
+**Development builds may contain incomplete features or regressions.** Back up important Fishbowl data before installing a test build. Avoid clearing app data unless you intend to remove the installed runtime and server configuration.
 
 ## Building from source
 
 ### Build environment
-
 - JDK 17
-- Gradle Wrapper 9.5.1
-- Android Gradle Plugin 8.13.2
-- Kotlin 2.1.20
-- Android NDK 29.0.14206865
+- Gradle Wrapper
+- Android Gradle Plugin
+- Kotlin plugin
+- Android NDK configured by the project
 
-### Clone the development branch
+Use the versions declared in the repository's Gradle build files and version catalog, rather than substituting newer versions independently.
+
+### Clone the branch
 
 ```bash
 git clone --branch test/opt https://github.com/Suz41/Fishbowl.git
@@ -182,11 +162,7 @@ cd Fishbowl
 
 ### Build and test
 
-On Linux or macOS:
-
 ```bash
-chmod +x gradlew
-
 # Compile Kotlin and Java
 ./gradlew :app:compileDebugKotlin :app:compileDebugJavaWithJavac
 
@@ -198,9 +174,6 @@ chmod +x gradlew
 
 # Build the debug APK
 ./gradlew assembleDebug
-
-# Validate release compilation (not a production-signed release)
-./gradlew assembleRelease -PvalidateReleaseCompilation=true
 ```
 
 The debug APK is generated under:
@@ -209,41 +182,37 @@ The debug APK is generated under:
 app/build/outputs/apk/debug/
 ```
 
-The release validation build is for checking compilation only. A production release must be signed with the project's configured release keystore. Do not distribute a validation APK as a production release.
+A debug build is intended for development and testing. A distributable production release must be built and signed using the project's release configuration.
 
 ## Project structure
 
-The Android application is primarily written in Kotlin and Java.
-
-- `app/src/main/java/` — application, server lifecycle, Jellyfin API, UI, media tools, and diagnostics.
+- `app/src/main/java/` — application code, server lifecycle, Jellyfin integration, UI, media tools, and diagnostics.
 - `app/src/main/res/` — Android layouts, drawables, resources, and configuration.
 - `app/src/main/assets/` — bundled runtime and bootstrap assets.
 - `app/src/test/` — unit tests.
-- `.github/workflows/` — GitHub Actions build workflow.
+- `.github/workflows/` — GitHub Actions workflows.
 
 ## Privacy and security
 
-- Fishbowl is designed to run locally on the Android device. This repository does not describe a Fishbowl-hosted cloud service.
-- Jellyfin access and network exposure depend on the server and network configuration chosen by the user.
-- Keep your device, Jellyfin account, backups, and network access secure.
+- Fishbowl is designed to run locally on the Android device; this repository does not describe a Fishbowl-hosted cloud service.
+- Jellyfin access and network exposure depend on the server and network configuration selected by the user.
+- Protect your device, Jellyfin account, API keys, backups, and network access.
 - Do not expose the Jellyfin port directly to the public internet unless you understand and have configured the necessary network security.
 - Report security issues privately using the instructions in [SECURITY.md](SECURITY.md).
 
-## Credits and acknowledgements
+## Credits
 
-Fishbowl is built on the work of many open-source projects and their maintainers. Thank you to the developers and contributors who make these tools available.
+- [Jellyfin](https://jellyfin.org/) — the media server at the core of Fishbowl.
+- [Termux](https://termux.dev/) and [termux-packages](https://github.com/termux/termux-packages) — Android userland packages and runtime foundations.
+- [Microsoft .NET](https://dotnet.microsoft.com/) — the .NET runtime used by the server.
+- [Jellyfin FFmpeg](https://github.com/jellyfin/jellyfin-ffmpeg) — media probing and transcoding tools.
+- [AndroidX](https://developer.android.com/jetpack/androidx) and [Material Components](https://github.com/material-components/material-components-android) — Android platform and UI libraries.
+- [CameraX](https://developer.android.com/training/camerax) and [Google ML Kit](https://developers.google.com/ml-kit) — camera and recognition capabilities.
+- [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/) and [XZ for Java](https://tukaani.org/xz/java.html) — archive handling.
 
-- **[Jellyfin](https://jellyfin.org/)** — the free software media server at the core of Fishbowl.
-- **[Termux](https://termux.dev/) and [termux-packages](https://github.com/termux/termux-packages)** — Android userland packages and foundational runtime work.
-- **[Microsoft .NET](https://dotnet.microsoft.com/)** — the .NET runtime used by the server.
-- **[Jellyfin FFmpeg](https://github.com/jellyfin/jellyfin-ffmpeg)** — media probing, remuxing, and transcoding tools.
-- **[AndroidX](https://developer.android.com/jetpack/androidx)** and **[Material Components](https://github.com/material-components/material-components-android)** — Android UI and platform libraries.
-- **[CameraX](https://developer.android.com/training/camerax)** and **[Google ML Kit](https://developers.google.com/ml-kit)** — camera, text-recognition, and barcode-scanning capabilities.
-- **[Apache Commons Compress](https://commons.apache.org/proper/commons-compress/)** and **[XZ for Java](https://tukaani.org/xz/java.html)** — archive handling.
+Additional component notices and license information are maintained in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
-Additional component notices, upstream source references, and license information are maintained in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
-
-### Project maintainer
+## Maintainer
 
 **Sujal Achari** — [@Suz41](https://github.com/Suz41)
 
