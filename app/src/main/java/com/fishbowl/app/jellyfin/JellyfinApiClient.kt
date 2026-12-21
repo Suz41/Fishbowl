@@ -18,6 +18,7 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -1184,6 +1185,90 @@ object JellyfinApiClient {
     }
 
     @JvmStatic
+    fun isQuickConnectEnabled(context: Context?): ApiResult<Boolean> {
+        val resp = rawRequest("GET", "/QuickConnect/Enabled", null, null, CONNECT_TIMEOUT_MS, 5000)
+        if (resp.code in 200..299) {
+            val enabled = resp.body.trim().equals("true", ignoreCase = true)
+            return ApiResult(true, resp.code, AuthStatus.READY, enabled)
+        }
+        if (resp.code <= 0) {
+            return ApiResult(
+                success = false,
+                statusCode = if (resp.timedOut) 408 else 0,
+                authStatus = AuthStatus.SERVER_OFFLINE,
+                errorMessage = resp.error.ifEmpty { "Jellyfin server unreachable." }
+            )
+        }
+        return ApiResult(
+            success = false,
+            statusCode = resp.code,
+            authStatus = AuthStatus.FAILED,
+            errorMessage = resp.error
+        )
+    }
+
+    /**
+     * Resolves the Jellyfin user ID to authorize a Quick Connect request for.
+     * Required when authenticating with Fishbowl's persistent API key, since API keys
+     * are not bound to a single user session.
+     */
+    @JvmStatic
+    fun resolveQuickConnectUser(context: Context?): ApiUserInfo? {
+        val cachedId = getCachedUserId(context)
+        val cachedName = getCachedUsername(context)
+        val usersRes = getUsers(context)
+        if (usersRes.success) {
+            val users = usersRes.data.orEmpty()
+            val match = when {
+                !cachedId.isNullOrBlank() -> users.firstOrNull { it.id == cachedId }
+                !cachedName.isNullOrBlank() -> users.firstOrNull { it.name.equals(cachedName, ignoreCase = true) }
+                else -> null
+            } ?: users.firstOrNull { it.isAdmin } ?: users.firstOrNull()
+            if (match != null) return match
+        }
+        return if (!cachedId.isNullOrBlank()) {
+            ApiUserInfo(cachedId, cachedName.orEmpty().ifBlank { "Admin" }, true)
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Authorizes a pending client Quick Connect code on the local Jellyfin server using
+     * Fishbowl's existing authenticated API client. Never logs tokens, passwords, or codes.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun authorizeQuickConnect(
+        context: Context?,
+        code: String,
+        userId: String? = null
+    ): ApiResult<Boolean> {
+        val cleanCode = QuickConnectHelper.normalizeCode(code)
+        if (cleanCode.isEmpty()) {
+            return ApiResult(false, 400, AuthStatus.READY, false, "Quick Connect code is empty.")
+        }
+        val targetUserId = userId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolveQuickConnectUser(context)?.id?.trim()?.takeIf { it.isNotEmpty() }
+        val encodedCode = URLEncoder.encode(cleanCode, "UTF-8")
+        val endpoint = if (!targetUserId.isNullOrEmpty()) {
+            "/QuickConnect/Authorize?code=$encodedCode&userId=${URLEncoder.encode(targetUserId, "UTF-8")}"
+        } else {
+            "/QuickConnect/Authorize?code=$encodedCode"
+        }
+        return executeAuthenticated(context, "POST", endpoint, "") { body ->
+            val trimmed = body.trim()
+            if (trimmed.equals("true", ignoreCase = true)) {
+                true
+            } else if (trimmed.equals("false", ignoreCase = true)) {
+                false
+            } else {
+                throw IllegalStateException("Unexpected response from Jellyfin")
+            }
+        }
+    }
+
+    @JvmStatic
     fun getSessions(context: Context?): ApiResult<List<SessionInfo>> {
         return executeAuthenticated(context, "GET", "/Sessions", null) { body ->
             val arr = if (body.isBlank()) JSONArray() else JSONArray(body)
@@ -1866,6 +1951,14 @@ object JellyfinApiClient {
         }
 
         if (resp.code <= 0) {
+            if (resp.timedOut) {
+                return ApiResult(
+                    success = false,
+                    statusCode = 408,
+                    authStatus = AuthStatus.FAILED,
+                    errorMessage = resp.error.ifEmpty { "Request timed out." }
+                )
+            }
             persistStatus(context, AuthStatus.SERVER_OFFLINE)
             return ApiResult(
                 success = false,
@@ -1951,7 +2044,8 @@ object JellyfinApiClient {
     private data class RawHttpResponse(
         val code: Int,
         val body: String,
-        val error: String = ""
+        val error: String = "",
+        val timedOut: Boolean = false
     )
 
     private fun rawRequest(
@@ -1989,6 +2083,8 @@ object JellyfinApiClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = readStreamSafe(stream)
             RawHttpResponse(code, body, if (code in 200..299) "" else body)
+        } catch (t: SocketTimeoutException) {
+            RawHttpResponse(0, "", t.message ?: "Request timed out", timedOut = true)
         } catch (t: Throwable) {
             RawHttpResponse(0, "", t.message ?: t.javaClass.simpleName)
         } finally {

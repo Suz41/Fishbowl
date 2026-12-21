@@ -422,6 +422,7 @@ public final class FishbowlActivity extends AppCompatActivity
         healthHandler.removeCallbacksAndMessages(null);
         mainHandler.removeCallbacksAndMessages(null);
         if (homeScreen != null) homeScreen.cancelTimers();
+        if (logsScreen != null) logsScreen.destroy();
         bgExecutor.shutdown();
         super.onDestroy();
     }
@@ -563,11 +564,27 @@ public final class FishbowlActivity extends AppCompatActivity
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v" + BuildConfig.VERSION_NAME + " • JF v12.4.0");
+        verBadge.setText("v" + BuildConfig.VERSION_NAME);
         verBadge.setTextSize(10f);
         verBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         verBadge.setTextColor(UiStyle.COLOR_MUTED_TEXT);
-        header.addView(verBadge);
+        LinearLayout.LayoutParams verParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        verParams.rightMargin = UiStyle.dp(this, 10);
+        header.addView(verBadge, verParams);
+
+        ImageView btnQuickConnect = new ImageView(this);
+        btnQuickConnect.setImageResource(R.drawable.ic_quick_connect);
+        btnQuickConnect.setColorFilter(Color.WHITE);
+        btnQuickConnect.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        btnQuickConnect.setPadding(UiStyle.dp(this, 6), UiStyle.dp(this, 6), UiStyle.dp(this, 6), UiStyle.dp(this, 6));
+        btnQuickConnect.setContentDescription("Connect Device");
+        btnQuickConnect.setClickable(true);
+        btnQuickConnect.setFocusable(true);
+        btnQuickConnect.setBackground(UiStyle.rowRippleDrawable(this));
+        btnQuickConnect.setOnClickListener(v ->
+                startActivity(com.fishbowl.app.devices.QuickConnectActivity.createIntent(this)));
+        header.addView(btnQuickConnect, new LinearLayout.LayoutParams(UiStyle.dp(this, 34), UiStyle.dp(this, 34)));
 
         rootHeader.addView(header);
 

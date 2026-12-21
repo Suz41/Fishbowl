@@ -25,6 +25,14 @@ android {
 
         implementation "org.apache.commons:commons-compress:1.28.0"
         implementation "org.tukaani:xz:1.12"
+
+        // On-device Quick Connect scanner (CameraX + bundled ML Kit OCR & QR models)
+        implementation "androidx.camera:camera-core:1.4.2"
+        implementation "androidx.camera:camera-camera2:1.4.2"
+        implementation "androidx.camera:camera-lifecycle:1.4.2"
+        implementation "androidx.camera:camera-view:1.4.2"
+        implementation "com.google.mlkit:text-recognition:16.0.1"
+        implementation "com.google.mlkit:barcode-scanning:17.3.0"
     }
 
     defaultConfig {

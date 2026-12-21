@@ -11,7 +11,11 @@
     <uses-feature
         android:name="android.software.leanback"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
 
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
@@ -103,6 +107,13 @@
             android:name="com.fishbowl.app.devices.DisplayProbeActivity"
             android:exported="false"
             android:label="Display Probe"
+            android:theme="@style/Theme.Fishbowl.NoActionBar"
+            android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection" />
+        <activity
+            android:name="com.fishbowl.app.devices.QuickConnectActivity"
+            android:exported="false"
+            android:label="Connect Device"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Fishbowl.NoActionBar"
             android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection" />
 

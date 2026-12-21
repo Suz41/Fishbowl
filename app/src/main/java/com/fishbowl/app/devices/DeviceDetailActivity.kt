@@ -30,11 +30,9 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Simple Connected Device view showing only:
- * 1. Basic Jellyfin session device info
- * 2. Active playback info, playback codecs, and transcoding details
- *
- * Performs zero device hardware probing, zero codec catalog inference, and zero LAN listeners.
+ * Detailed view for a connected Jellyfin client powered by the shared `PlaybackSession` model.
+ * Strictly displays actual Jellyfin `/Sessions` & media-stream metadata (never fabricates
+ * codec, HDR, Dolby Atmos, or hardware-acceleration values).
  */
 class DeviceDetailActivity : AppCompatActivity() {
 
@@ -55,16 +53,24 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     private var currentSession: JellyfinApiClient.SessionInfo? = null
-    private var currentConn: ConnectionSessionInfo? = null
-    private var currentPlayback: PlaybackCompatibilityReport? = null
+    private var currentPlaybackSession: PlaybackSession? = null
     private var currentJfPlayback: JellyfinPlaybackInfo? = null
     private var isAdminUser = false
     private var clientDisconnected = false
     private var staleFromCache = false
+    private var fetchedAtMs = 0L
 
     private lateinit var deviceInfoContainer: LinearLayout
     private lateinit var playbackContainer: LinearLayout
     private var headerStatusTv: TextView? = null
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed || clientDisconnected) return
+            currentSession?.let { refreshSession(it) }
+            mainHandler.postDelayed(this, 10_000L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,12 +82,24 @@ class DeviceDetailActivity : AppCompatActivity() {
         setContentView(buildRootView())
 
         val initial = currentSession ?: return
-        currentConn = DeviceCapabilityAnalyzer.buildConnectionInfo(initial)
-        currentPlayback = DeviceCapabilityAnalyzer.analyzeCurrentPlayback(initial)
+        currentPlaybackSession = PlaybackSession.fromSession(initial)
         currentJfPlayback = JellyfinPlaybackDetector.detectFromSession(initial)
+        fetchedAtMs = System.currentTimeMillis()
         renderAll()
-
         refreshSession(initial)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        mainHandler.removeCallbacks(pollRunnable)
+        if (currentSession != null && !clientDisconnected) {
+            mainHandler.postDelayed(pollRunnable, 10_000L)
+        }
+    }
+
+    override fun onStop() {
+        mainHandler.removeCallbacks(pollRunnable)
+        super.onStop()
     }
 
     @Suppress("DEPRECATION")
@@ -188,8 +206,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             val refreshBtn = TextView(this).apply {
                 text = "REFRESH"
                 textSize = 9.5f
-                typeface = Typeface.MONOSPACE
-                setTypeface(typeface, Typeface.BOLD)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
                 setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
                 setPadding(dp(10), dp(6), dp(10), dp(6))
                 background = UiStyle.borderedRoundedDrawable(
@@ -198,9 +215,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                     dp(1),
                     dp(6)
                 )
-                setOnClickListener {
-                    currentSession?.let { refreshSession(it) }
-                }
+                setOnClickListener { currentSession?.let { refreshSession(it) } }
             }
             row.addView(refreshBtn)
         }
@@ -239,20 +254,18 @@ class DeviceDetailActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {}
 
-            val conn: ConnectionSessionInfo
-            val pb: PlaybackCompatibilityReport?
+            val pbSession: PlaybackSession
             val jfPb: JellyfinPlaybackInfo
             val isStale: Boolean
 
             if (!sessionsCallSucceeded) {
                 isStale = true
-                conn = currentConn ?: DeviceCapabilityAnalyzer.buildConnectionInfo(baseSession)
+                pbSession = currentPlaybackSession ?: PlaybackSession.fromSession(baseSession)
                 val cached = DeviceCapabilityStore.loadLastJellyfinPlaybackInfo(this, deviceId)
                     ?: currentJfPlayback
                 jfPb = (cached ?: JellyfinPlaybackDetector.detectFromSession(baseSession)).copy(
                     staleFromCache = true
                 )
-                pb = currentPlayback
             } else {
                 isStale = false
                 var streamsOverride: List<JellyfinApiClient.MediaStreamInfo>? = null
@@ -268,21 +281,12 @@ class DeviceDetailActivity : AppCompatActivity() {
                         }
                     } catch (_: Throwable) {}
                 }
-                conn = DeviceCapabilityAnalyzer.buildConnectionInfo(session, disconnected = disconnected)
-                pb = if (disconnected) {
-                    PlaybackCompatibilityReport(
-                        hasActivePlayback = false,
-                        playbackStatus = "Disconnected",
-                        verdictLabel = "Nothing Playing",
-                        explanation = "This device is no longer connected."
-                    )
-                } else {
-                    DeviceCapabilityAnalyzer.analyzeCurrentPlayback(
-                        session = session,
-                        nowPlayingStreamsOverride = streamsOverride,
-                        nowPlayingContainerOverride = containerOverride
-                    )
-                }
+                pbSession = PlaybackSession.fromSession(
+                    session = session,
+                    streamsOverride = streamsOverride,
+                    containerOverride = containerOverride,
+                    disconnected = disconnected
+                )
                 jfPb = JellyfinPlaybackDetector.detectFromSession(
                     session = session,
                     streamsOverride = streamsOverride,
@@ -296,13 +300,18 @@ class DeviceDetailActivity : AppCompatActivity() {
 
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
-                if (sessionsCallSucceeded) currentSession = session
-                currentConn = conn
-                currentPlayback = pb
+                if (sessionsCallSucceeded) {
+                    currentSession = session
+                    fetchedAtMs = System.currentTimeMillis()
+                }
+                currentPlaybackSession = pbSession
                 currentJfPlayback = jfPb
                 isAdminUser = admin
                 clientDisconnected = disconnected
                 staleFromCache = isStale
+                if (disconnected) {
+                    mainHandler.removeCallbacks(pollRunnable)
+                }
                 renderAll()
             }
         }
@@ -310,50 +319,44 @@ class DeviceDetailActivity : AppCompatActivity() {
 
     private fun renderAll() {
         val session = currentSession ?: return
-        val conn = currentConn ?: DeviceCapabilityAnalyzer.buildConnectionInfo(session)
-        val jfPb = currentJfPlayback ?: JellyfinPlaybackDetector.detectFromSession(session)
-        renderDeviceInfoSection(session, conn)
-        renderPlaybackSection(currentPlayback, jfPb)
+        val pb = currentPlaybackSession ?: PlaybackSession.fromSession(session, disconnected = clientDisconnected)
+        renderDeviceInfoSection(pb)
+        renderPlaybackSection(pb)
     }
 
-    private fun renderDeviceInfoSection(
-        session: JellyfinApiClient.SessionInfo,
-        conn: ConnectionSessionInfo
-    ) {
+    private fun renderDeviceInfoSection(pb: PlaybackSession) {
         deviceInfoContainer.removeAllViews()
-        deviceInfoContainer.addView(buildSectionTitle("DEVICE INFO", null))
+        deviceInfoContainer.addView(buildSectionTitleWithStatus("DEVICE INFO", "").first)
 
         val panel = createCardPanel()
-        val clientLabel = listOfNotNull(
-            session.client.takeIf { it.isNotBlank() },
-            session.applicationVersion?.takeIf { it.isNotBlank() }
-        ).joinToString(" ").ifBlank { "Unknown" }
-
-        val statusColor = when (conn.connectionStatus) {
-            "Playing" -> UiStyle.COLOR_SUCCESS
-            "Paused" -> UiStyle.COLOR_WARNING
-            "Disconnected" -> UiStyle.COLOR_DANGER
-            else -> UiStyle.COLOR_PRIMARY_TEXT
+        val clientLabel = if (pb.applicationVersion != "Unknown") {
+            "${pb.clientName} ${pb.applicationVersion}"
+        } else {
+            pb.clientName
         }
 
-        addRow(panel, "Device Name", session.deviceName.ifBlank { "Unknown" }, isFirst = true)
+        val statusColor = when (pb.connectionState) {
+            "Playing" -> UiStyle.COLOR_PRIMARY_TEXT
+            "Paused" -> 0xFFF59E0B.toInt()
+            "Disconnected" -> 0xFFF43F5E.toInt()
+            else -> UiStyle.COLOR_MUTED_TEXT
+        }
+
+        addRow(panel, "Device Name", pb.deviceName, isFirst = true)
+        addRow(panel, "Device Type", pb.deviceType)
         addRow(panel, "Client", clientLabel)
-        addRow(panel, "User", conn.userName)
-        addRow(panel, "Connection", conn.connectionType)
-        addRow(panel, "IP Address", conn.ipAddress)
-        addRow(panel, "Status", conn.connectionStatus, valueColor = statusColor)
-        addRow(panel, "Last Activity", conn.lastActivityLabel)
+        addRow(panel, "User", pb.userName)
+        addRow(panel, "Connection", pb.connectionType)
+        addRow(panel, "IP Address", pb.ipAddress)
+        addRow(panel, "Status", pb.connectionState, valueColor = statusColor)
         deviceInfoContainer.addView(panel)
     }
 
-    private fun renderPlaybackSection(
-        pb: PlaybackCompatibilityReport?,
-        jfPb: JellyfinPlaybackInfo
-    ) {
+    private fun renderPlaybackSection(pb: PlaybackSession) {
         playbackContainer.removeAllViews()
         val metaText = when {
             staleFromCache -> "Cached"
-            jfPb.fetchedAtMs > 0L -> formatClock(jfPb.fetchedAtMs)
+            fetchedAtMs > 0L -> formatClock(fetchedAtMs)
             else -> ""
         }
         val (hdr, statusTv) = buildSectionTitleWithStatus("PLAYBACK & TRANSCODING", metaText)
@@ -364,21 +367,17 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         if (staleFromCache) {
             panel.addView(TextView(this).apply {
-                text = "Connection issue: showing last saved playback info."
+                text = "Connection issue: showing last available playback telemetry."
                 textSize = 10f
                 typeface = Typeface.MONOSPACE
-                setTextColor(UiStyle.COLOR_WARNING)
+                setTextColor(0xFFF59E0B.toInt())
                 setPadding(0, 0, 0, dp(8))
             })
         }
 
-        val useCachedJfOnly = staleFromCache && jfPb.hasActivePlayback && (pb == null || !pb.hasActivePlayback)
-        val hasPlayback = if (useCachedJfOnly) jfPb.hasActivePlayback else (pb?.hasActivePlayback == true)
-
-        if (!hasPlayback) {
-            val stateLabel = if (clientDisconnected) "Disconnected" else (pb?.playbackStatus ?: jfPb.playbackState)
-            val pillColor = if (clientDisconnected) UiStyle.COLOR_DANGER else UiStyle.COLOR_SECONDARY_TEXT
-            panel.addView(buildTitlePillRow("Nothing Playing", stateLabel, pillColor))
+        if (!pb.hasActivePlayback) {
+            val pillColor = if (clientDisconnected) 0xFFF43F5E.toInt() else UiStyle.COLOR_MUTED_TEXT
+            panel.addView(buildTitlePillRow("Nothing Playing", pb.connectionState, pillColor))
             panel.addView(TextView(this).apply {
                 text = if (clientDisconnected) {
                     "This device is no longer connected."
@@ -389,81 +388,77 @@ class DeviceDetailActivity : AppCompatActivity() {
                 setTextColor(UiStyle.COLOR_MUTED_TEXT)
                 setPadding(0, dp(6), 0, dp(2))
             })
-        } else if (useCachedJfOnly) {
-            val pillColor = if (jfPb.playbackState.equals("Paused", ignoreCase = true)) {
-                UiStyle.COLOR_WARNING
-            } else {
-                UiStyle.COLOR_SUCCESS
-            }
-            panel.addView(buildTitlePillRow(jfPb.mediaTitle, jfPb.playbackState, pillColor))
-            addProgressBlock(panel, jfPb.playbackPosition, jfPb.playbackDuration, jfPb.progressPermille)
-
-            addRow(panel, "Playback Method", jfPb.playMethod, valueColor = playMethodColor(jfPb.playMethod))
-            addRow(panel, "Container", cleanUnknown(jfPb.sourceContainer))
-            addRow(panel, "Video Codec", cleanUnknown(jfPb.videoCodec))
-            addRow(panel, "Source Resolution", cleanUnknown(jfPb.sourceVideoResolution))
-            addRow(panel, "Output Resolution", cleanUnknown(jfPb.actualOutputResolution))
-            addRow(panel, "HDR Format", cleanUnknown(jfPb.mediaHdrFormat))
-            addRow(panel, "Audio", cleanUnknown(jfPb.audioCodecAndChannels))
-            addRow(panel, "Subtitle Track", cleanUnknown(jfPb.selectedSubtitleTrack))
-            addRow(panel, "Subtitle Format", cleanUnknown(jfPb.subtitleFormat))
-
-            addTranscodingSubheader(panel)
-            jfPb.transcodingProgress?.takeIf { it.isNotBlank() }?.let {
-                addRow(panel, "Transcoding Progress", it)
-            }
-            addRow(panel, "Transcoding Reason", jfPb.transcodingReason.ifBlank { "None" })
-        } else if (pb != null) {
-            val pillColor = if (pb.playbackStatus.equals("Paused", ignoreCase = true)) {
-                UiStyle.COLOR_WARNING
-            } else {
-                UiStyle.COLOR_SUCCESS
-            }
-            panel.addView(buildTitlePillRow(pb.mediaTitle ?: jfPb.mediaTitle, pb.playbackStatus, pillColor))
-            addProgressBlock(panel, pb.playbackPosition, pb.playbackDuration, pb.playbackProgressPermille)
-
-            val bitDepthAndHdr = formatBitDepthAndHdr(pb.sourceBitDepth, pb.sourceHdrFormat)
-            val reasonText = when {
-                pb.transcodeReasons.isNotEmpty() -> pb.transcodeReasons.joinToString("; ")
-                jfPb.transcodingReason.isNotBlank() && jfPb.transcodingReason != "None" -> jfPb.transcodingReason
-                else -> "None"
-            }
-
-            addRow(panel, "Playback Method", pb.playMethod, valueColor = playMethodColor(pb.playMethod))
-            addRow(panel, "Container", cleanUnknown(pb.sourceContainer))
-            addRow(panel, "Video Codec", cleanUnknown(pb.sourceVideoCodec))
-            addRow(panel, "Source Resolution", cleanUnknown(pb.sourceResolution))
-            addRow(panel, "Output Resolution", cleanUnknown(jfPb.actualOutputResolution))
-            addRow(panel, "Video Bitrate", cleanUnknown(pb.sourceVideoBitrate))
-            addRow(panel, "Frame Rate", cleanUnknown(pb.sourceFrameRate))
-            addRow(panel, "Bit Depth / HDR", bitDepthAndHdr)
-            addRow(panel, "Audio Codec", cleanUnknown(pb.sourceAudioCodec))
-            addRow(panel, "Audio Channels", cleanUnknown(pb.sourceAudioChannels))
-            addRow(panel, "Audio Bitrate", cleanUnknown(pb.sourceAudioBitrate))
-            addRow(panel, "Subtitle Track", cleanUnknown(pb.selectedSubtitleTrack))
-            addRow(panel, "Subtitle Format", cleanUnknown(pb.sourceSubtitleFormat))
-
-            addTranscodingSubheader(panel)
-            val verdictColor = when (pb.verdictStatus) {
-                CapabilityStatus.SUPPORTED -> UiStyle.COLOR_SUCCESS
-                CapabilityStatus.PARTIAL -> UiStyle.COLOR_WARNING
-                else -> UiStyle.COLOR_PRIMARY_TEXT
-            }
-            addRow(panel, "Stream Verdict", pb.verdictLabel, valueColor = verdictColor)
-            addRow(panel, "Video Pipeline", cleanUnknown(pb.videoAction))
-            addRow(panel, "Audio Pipeline", cleanUnknown(pb.audioAction))
-            addRow(panel, "Subtitle Pipeline", cleanUnknown(pb.subtitleAction))
-            pb.hardwareAccel?.takeIf { it.isNotBlank() }?.let {
-                addRow(panel, "HW Acceleration", it)
-            }
-            pb.transcodingProgress?.takeIf { it.isNotBlank() }?.let {
-                addRow(panel, "Transcoding Progress", it)
-            }
-            pb.transcodeOutputSummary?.takeIf { it.isNotBlank() }?.let {
-                addRow(panel, "Transcode Output", it)
-            }
-            addRow(panel, "Transcoding Reason", reasonText)
+            playbackContainer.addView(panel)
+            return
         }
+
+        val modeColor = pb.overallMode.colorHex
+        panel.addView(buildTitlePillRow(pb.mediaTitle, pb.overallMode.label, modeColor))
+        addProgressBlock(panel, pb)
+
+        // Stream pipeline modes
+        addSubheader(panel, "STREAMS")
+        addRow(panel, "Overall Mode", pb.overallMode.label, isFirst = true, valueColor = modeColor)
+        addRow(panel, "Video", pb.videoMode.label, valueColor = streamModeColor(pb.videoMode))
+        addRow(panel, "Audio", pb.audioMode.label, valueColor = streamModeColor(pb.audioMode))
+        addRow(panel, "Subtitle", pb.subtitleMode.label, valueColor = subtitleModeColor(pb.subtitleMode))
+
+        // Video diagnostics
+        addSubheader(panel, "VIDEO")
+        addRow(panel, "Container", pb.sourceVideo.container, isFirst = true)
+        addRow(panel, "Source Codec", pb.sourceVideo.codec)
+        addRow(panel, "Resolution", pb.sourceVideo.resolution)
+        addRow(panel, "Bitrate", pb.sourceVideo.bitrate)
+        addRow(panel, "Frame Rate", pb.sourceVideo.frameRate)
+        addRow(panel, "Bit Depth", pb.sourceVideo.bitDepth)
+        addRow(panel, "HDR Format", pb.sourceVideo.hdrFormat)
+        pb.outputVideo?.let { ov ->
+            addRow(panel, "Output Codec", ov.codec, valueColor = 0xFFF59E0B.toInt())
+            addRow(panel, "Output Resolution", ov.resolution)
+            addRow(panel, "Output Bitrate", ov.bitrate)
+            addRow(panel, "Encoding", ov.encodingMode)
+            ov.transcodeProgress?.let { addRow(panel, "Transcode Progress", it) }
+        }
+
+        // Audio diagnostics
+        addSubheader(panel, "AUDIO")
+        addRow(panel, "Source Codec", pb.sourceAudio.codec, isFirst = true)
+        addRow(panel, "Channels", pb.sourceAudio.channelsLabel)
+        addRow(panel, "Bitrate", pb.sourceAudio.bitrate)
+        addRow(panel, "Selected Track", pb.sourceAudio.trackLabel)
+        addRow(panel, "Language", pb.sourceAudio.language)
+        addRow(panel, "Dolby Atmos", if (pb.sourceAudio.dolbyAtmosExplicit) "Reported" else "Not reported")
+        pb.outputAudio?.let { oa ->
+            addRow(panel, "Output Codec", oa.codec, valueColor = 0xFFF59E0B.toInt())
+            addRow(panel, "Output Channels", oa.channelsLabel)
+            addRow(panel, "Output Bitrate", oa.bitrate)
+        }
+
+        // Subtitle diagnostics
+        addSubheader(panel, "SUBTITLES")
+        addRow(panel, "Selected Track", pb.subtitle.trackLabel, isFirst = true)
+        addRow(panel, "Format", pb.subtitle.format)
+        addRow(panel, "Language", pb.subtitle.language)
+        addRow(panel, "Source", pb.subtitle.sourceKind)
+        addRow(panel, "Delivery", pb.subtitle.mode.label, valueColor = subtitleModeColor(pb.subtitle.mode))
+
+        // Hardware acceleration & transcode reasons
+        addSubheader(panel, "HARDWARE ACCELERATION")
+        val enabledStr = when (pb.hardwareAccel.enabled) {
+            true -> "Enabled"
+            false -> "Disabled (Software)"
+            null -> pb.hardwareAccel.backend
+        }
+        addRow(panel, "HW Acceleration", enabledStr, isFirst = true)
+        addRow(panel, "Backend", pb.hardwareAccel.backend)
+        addRow(panel, "Decoder", pb.hardwareAccel.decoder)
+        addRow(panel, "Encoder", pb.hardwareAccel.encoder)
+        pb.transcodingProgressLabel?.let { addRow(panel, "Transcode Progress", it) }
+        addRow(
+            panel,
+            "Transcode Reason",
+            if (pb.transcodeReasons.isNotEmpty()) pb.transcodeReasons.joinToString("; ") else "None"
+        )
 
         playbackContainer.addView(panel)
 
@@ -482,10 +477,6 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildSectionTitle(title: String, meta: String?): View {
-        return buildSectionTitleWithStatus(title, meta ?: "").first
-    }
-
     private fun buildSectionTitleWithStatus(title: String, meta: String): Pair<View, TextView> {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -496,8 +487,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             text = title
             textSize = 11f
             letterSpacing = 0.1f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
         }, LinearLayout.LayoutParams(0, -2, 1.0f))
 
@@ -514,13 +504,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     private fun createCardPanel(): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = UiStyle.borderedRoundedDrawable(
-                UiStyle.COLOR_CARD,
-                UiStyle.borderColor(),
-                dp(1),
-                dp(10)
-            )
-            setPadding(dp(14), dp(10), dp(14), dp(12))
+            setPadding(0, dp(2), 0, dp(6))
         }
     }
 
@@ -532,7 +516,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         }
         row.addView(TextView(this).apply {
             text = title
-            textSize = 13.5f
+            textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
         }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = dp(10) })
@@ -541,50 +525,50 @@ class DeviceDetailActivity : AppCompatActivity() {
             text = pillText.uppercase(Locale.ROOT)
             textSize = 9f
             letterSpacing = 0.06f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(pillColor)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            background = UiStyle.borderedRoundedDrawable(
-                UiStyle.colorWithAlpha(pillColor, 28),
-                UiStyle.colorWithAlpha(pillColor, 90),
-                dp(1),
-                dp(6)
-            )
         })
         return row
     }
 
-    private fun addProgressBlock(container: LinearLayout, position: String, duration: String, permille: Int) {
+    private fun addProgressBlock(container: LinearLayout, pb: PlaybackSession) {
         container.addView(TextView(this).apply {
-            text = "$position / $duration"
+            text = "${pb.positionLabel} / ${pb.durationLabel}  (${pb.progressPercent}%)"
             textSize = 10.5f
             typeface = Typeface.MONOSPACE
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            setPadding(0, dp(4), 0, dp(4))
+            setPadding(0, dp(4), 0, dp(2))
         })
+        if (pb.remainingLabel != "Unknown") {
+            container.addView(TextView(this).apply {
+                text = "Remaining: ${pb.remainingLabel}"
+                textSize = 10.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                setPadding(0, 0, 0, dp(6))
+            })
+        }
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
-            progress = permille.coerceIn(0, 1000)
-            progressTintList = ColorStateList.valueOf(UiStyle.COLOR_SUCCESS)
-            progressBackgroundTintList = ColorStateList.valueOf(UiStyle.borderColor())
+            progress = pb.progressPermille.coerceIn(0, 1000)
+            progressTintList = ColorStateList.valueOf(pb.overallMode.colorHex)
+            progressBackgroundTintList = ColorStateList.valueOf(0xFF27272A.toInt())
         }
-        container.addView(bar, LinearLayout.LayoutParams(-1, dp(5)).apply { bottomMargin = dp(8) })
+        container.addView(bar, LinearLayout.LayoutParams(-1, dp(3)).apply { bottomMargin = dp(8) })
     }
 
-    private fun addTranscodingSubheader(container: LinearLayout) {
+    private fun addSubheader(container: LinearLayout, title: String) {
         container.addView(UiStyle.createHairlineDivider(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply {
-                topMargin = dp(6)
+                topMargin = dp(8)
                 bottomMargin = dp(8)
             }
         })
         container.addView(TextView(this).apply {
-            text = "TRANSCODING"
+            text = title
             textSize = 10f
             letterSpacing = 0.1f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(UiStyle.COLOR_MUTED_TEXT)
             setPadding(0, 0, 0, dp(4))
         })
@@ -600,15 +584,12 @@ class DeviceDetailActivity : AppCompatActivity() {
         if (!isFirst) {
             container.addView(UiStyle.createHairlineDivider(this))
         }
-        val resolvedColor = valueColor ?: if (value == "Unknown" || value == "None") {
-            UiStyle.COLOR_MUTED_TEXT
-        } else {
-            UiStyle.COLOR_PRIMARY_TEXT
-        }
+        val muted = value == "Unknown" || value == "None" || value == "Not reported" || value == "Not applicable"
+        val resolvedColor = valueColor ?: if (muted) UiStyle.COLOR_MUTED_TEXT else UiStyle.COLOR_PRIMARY_TEXT
         container.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(7), 0, dp(7))
+            setPadding(0, dp(6), 0, dp(6))
 
             addView(TextView(this@DeviceDetailActivity).apply {
                 text = label
@@ -626,24 +607,22 @@ class DeviceDetailActivity : AppCompatActivity() {
         })
     }
 
-    private fun playMethodColor(method: String): Int {
-        return when {
-            method.contains("Direct", ignoreCase = true) -> UiStyle.COLOR_SUCCESS
-            method.contains("Transcod", ignoreCase = true) -> UiStyle.COLOR_WARNING
-            else -> UiStyle.COLOR_PRIMARY_TEXT
+    private fun streamModeColor(mode: PlaybackSession.StreamMode): Int {
+        return when (mode) {
+            PlaybackSession.StreamMode.DIRECT_PLAY -> UiStyle.COLOR_PRIMARY_TEXT
+            PlaybackSession.StreamMode.DIRECT_STREAM -> 0xFFD4D4D8.toInt()
+            PlaybackSession.StreamMode.TRANSCODING -> 0xFFF59E0B.toInt()
+            else -> UiStyle.COLOR_MUTED_TEXT
         }
     }
 
-    private fun formatBitDepthAndHdr(bitDepth: String, hdr: String): String {
-        val parts = listOfNotNull(
-            bitDepth.takeIf { it.isNotBlank() && it != "Unknown" },
-            hdr.takeIf { it.isNotBlank() && it != "Unknown" }
-        )
-        return if (parts.isEmpty()) "Unknown" else parts.joinToString(" · ")
-    }
-
-    private fun cleanUnknown(value: String): String {
-        return if (value.isBlank() || value == "Not exposed by device API") "Unknown" else value
+    private fun subtitleModeColor(mode: PlaybackSession.SubtitleMode): Int {
+        return when (mode) {
+            PlaybackSession.SubtitleMode.DIRECT -> UiStyle.COLOR_PRIMARY_TEXT
+            PlaybackSession.SubtitleMode.TRANSCODING,
+            PlaybackSession.SubtitleMode.BURNED_IN -> 0xFFF59E0B.toInt()
+            else -> UiStyle.COLOR_MUTED_TEXT
+        }
     }
 
     private fun confirmTerminate(session: JellyfinApiClient.SessionInfo) {
@@ -693,6 +672,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     private fun dp(value: Int): Int = UiStyle.dp(this, value)
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(pollRunnable)
         super.onDestroy()
         playbackExecutor.shutdownNow()
     }

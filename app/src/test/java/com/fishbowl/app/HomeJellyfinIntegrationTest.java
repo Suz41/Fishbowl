@@ -489,16 +489,16 @@ public class HomeJellyfinIntegrationTest {
             assertEquals("CONNECTED DEVICES must be hidden until connected", View.GONE, devicesSection.getVisibility());
             assertEquals("NOW PLAYING must be hidden until playing", View.GONE, nowPlayingSection.getVisibility());
 
-            // Idle session reveals CONNECTED DEVICES but keeps NOW PLAYING hidden
+            // Idle session keeps both Home CONNECTED DEVICES (moved to Connect Device) and NOW PLAYING hidden
             JellyfinApiClient.SessionInfo idleSession = new JellyfinApiClient.SessionInfo(
                     "s_idle", "d1", "Chrome", "Jellyfin Web", "12.4", "u1", "suz", "192.168.1.5",
                     true, null, System.currentTimeMillis(), false, null, null, null, null
             );
             sections.updateSessions(Collections.singletonList(idleSession));
-            assertEquals(View.VISIBLE, devicesSection.getVisibility());
+            assertEquals("CONNECTED DEVICES moved off Home", View.GONE, devicesSection.getVisibility());
             assertEquals(View.GONE, nowPlayingSection.getVisibility());
 
-            // Playing session reveals both CONNECTED DEVICES and NOW PLAYING
+            // Playing session reveals NOW PLAYING on Home while keeping CONNECTED DEVICES off Home
             JellyfinApiClient.SessionInfo playingSession = new JellyfinApiClient.SessionInfo(
                     "s_play", "d2", "Samsung TV", "Jellyfin Tizen", "1.8", "u1", "suz", "192.168.1.8",
                     true, null, System.currentTimeMillis(), true,
@@ -510,7 +510,7 @@ public class HomeJellyfinIntegrationTest {
                     null, null
             );
             sections.updateSessions(Collections.singletonList(playingSession));
-            assertEquals(View.VISIBLE, devicesSection.getVisibility());
+            assertEquals("CONNECTED DEVICES moved off Home", View.GONE, devicesSection.getVisibility());
             assertEquals(View.VISIBLE, nowPlayingSection.getVisibility());
 
             // Clearing live runtime sessions hides both sections again

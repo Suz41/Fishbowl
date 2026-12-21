@@ -44,7 +44,24 @@ public class JellyfinServerService extends Service implements JellyfinController
     public  static final String ACTION_KEEP_ALIVE     = "com.fishbowl.app.KEEP_ALIVE";
     public  static final String CHANNEL_ID            = "fishbowl_server_service_v2";
     private static final String LEGACY_CHANNEL_ID     = "fishbowl_server_service";
+    private static final String LEGACY_PLAYBACK_CHANNEL_ID = "fishbowl_playback_monitor";
     private static final int    NOTIFICATION_ID       = 1001;
+    private static final int    LEGACY_PLAYBACK_NOTIF_ID = 1002;
+    private static final long   PLAYBACK_POLL_ACTIVE_MS = 10_000L;
+    private static final long   PLAYBACK_POLL_IDLE_MS   = 20_000L;
+    private volatile boolean playbackMonitorActive = false;
+    private volatile java.util.List<com.fishbowl.app.devices.PlaybackSession> activePlaybackSessions = java.util.Collections.emptyList();
+    private final Runnable playbackPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!playbackMonitorActive || controller == null || !controller.isRunning()) {
+                activePlaybackSessions = java.util.Collections.emptyList();
+                cancelLegacyPlaybackNotification();
+                return;
+            }
+            networkExecutor.execute(JellyfinServerService.this::pollAndUpdatePlaybackNotification);
+        }
+    };
 
     /**
      * Ensures the foreground service is running so status-bar and lock-screen notifications
@@ -191,6 +208,7 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     @Override
     public void onDestroy() {
+        stopPlaybackMonitoring();
         unregisterNetworkMonitor();
         networkExecutor.shutdownNow();
         controller.removeListener(this);
@@ -282,10 +300,23 @@ public class JellyfinServerService extends Service implements JellyfinController
                     expandedText = fullUrl;
                 }
 
-                Notification notification = buildNotification(title, shortText, expandedText, subText, iconRes, jfRunning, jfRunning, isInitializing, isFailed);
+                Notification notification;
+                java.util.List<com.fishbowl.app.devices.PlaybackSession> playing = activePlaybackSessions;
+                if (jfRunning && playing != null && !playing.isEmpty()) {
+                    notification = buildUnifiedPlaybackNotification(playing);
+                } else {
+                    notification = buildNotification(title, shortText, expandedText, subText, iconRes, jfRunning, jfRunning, isInitializing, isFailed);
+                }
+                cancelLegacyPlaybackNotification();
                 promoteToForeground(notification);
+                if (jfRunning) {
+                    startPlaybackMonitoring();
+                } else {
+                    stopPlaybackMonitoring();
+                }
                 com.fishbowl.app.widget.FishbowlWidgetProvider.updateAllWidgets(getApplicationContext());
             } else if (isFailed && hasStarted) {
+                stopPlaybackMonitoring();
                 serviceStartTimeMs = 0;
                 releaseLocks();
                 String err = (controller != null && controller.getLastError() != null) ? controller.getLastError() : "Server stopped unexpectedly";
@@ -294,6 +325,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                 promoteToForeground(failNotif);
                 com.fishbowl.app.widget.FishbowlWidgetProvider.updateAllWidgets(getApplicationContext());
             } else if (hasStarted) {
+                stopPlaybackMonitoring();
                 serviceStartTimeMs = 0;
                 hasStarted = false;
                 releaseLocks();
@@ -568,19 +600,202 @@ public class JellyfinServerService extends Service implements JellyfinController
                     // Replace old channel whose lockscreen visibility was cached as VISIBILITY_NO_OVERRIDE (-1000)
                     nm.deleteNotificationChannel(LEGACY_CHANNEL_ID);
                 } catch (Throwable ignored) {}
+                try {
+                    // Remove legacy second playback notification channel (merged into NOTIFICATION_ID 1001)
+                    nm.deleteNotificationChannel(LEGACY_PLAYBACK_CHANNEL_ID);
+                } catch (Throwable ignored) {}
+                try {
+                    nm.cancel(LEGACY_PLAYBACK_NOTIF_ID);
+                } catch (Throwable ignored) {}
             }
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
                     "Jellyfin Media Server",
                     NotificationManager.IMPORTANCE_DEFAULT
             );
-            channel.setDescription("Jellyfin media server and background supervision");
+            channel.setDescription("Jellyfin media server and active client playback status");
             channel.setShowBadge(false);
             channel.enableVibration(false);
             channel.enableLights(false);
             channel.setSound(null, null);
             channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             if (nm != null) nm.createNotificationChannel(channel);
+        }
+    }
+
+    private void startPlaybackMonitoring() {
+        if (playbackMonitorActive) return;
+        playbackMonitorActive = true;
+        lockHandler.removeCallbacks(playbackPollRunnable);
+        lockHandler.postDelayed(playbackPollRunnable, 2000L);
+    }
+
+    private void stopPlaybackMonitoring() {
+        playbackMonitorActive = false;
+        activePlaybackSessions = java.util.Collections.emptyList();
+        lockHandler.removeCallbacks(playbackPollRunnable);
+        cancelLegacyPlaybackNotification();
+    }
+
+    private void cancelLegacyPlaybackNotification() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(LEGACY_PLAYBACK_NOTIF_ID);
+        } catch (Throwable ignored) {}
+    }
+
+    private boolean canPostNotifications() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private void pollAndUpdatePlaybackNotification() {
+        boolean hasActive = false;
+        try {
+            cancelLegacyPlaybackNotification();
+            if (!canPostNotifications() || controller == null || !controller.isRunning()) {
+                activePlaybackSessions = java.util.Collections.emptyList();
+                return;
+            }
+            com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<java.util.List<com.fishbowl.app.jellyfin.JellyfinApiClient.SessionInfo>> res =
+                    com.fishbowl.app.jellyfin.JellyfinApiClient.getSessions(getApplicationContext());
+            if (!res.getSuccess() || res.getData() == null) {
+                return;
+            }
+            java.util.List<com.fishbowl.app.devices.PlaybackSession> active = new java.util.ArrayList<>();
+            for (com.fishbowl.app.jellyfin.JellyfinApiClient.SessionInfo s :
+                    com.fishbowl.app.devices.DeviceCapabilityAnalyzer.deduplicateSessions(res.getData())) {
+                if (s.getNowPlaying() != null) {
+                    active.add(com.fishbowl.app.devices.PlaybackSession.fromSession(s));
+                }
+            }
+            boolean changedFromEmpty = activePlaybackSessions.isEmpty() != active.isEmpty();
+            activePlaybackSessions = active;
+            if (active.isEmpty()) {
+                if (changedFromEmpty) {
+                    updateNotificationState();
+                }
+            } else {
+                hasActive = true;
+                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.notify(NOTIFICATION_ID, buildUnifiedPlaybackNotification(active));
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Playback notification poll failed: " + t.getMessage());
+        } finally {
+            if (playbackMonitorActive && controller != null && controller.isRunning()) {
+                long delay = hasActive ? PLAYBACK_POLL_ACTIVE_MS : PLAYBACK_POLL_IDLE_MS;
+                lockHandler.removeCallbacks(playbackPollRunnable);
+                lockHandler.postDelayed(playbackPollRunnable, delay);
+            }
+        }
+    }
+
+    private Notification buildUnifiedPlaybackNotification(java.util.List<com.fishbowl.app.devices.PlaybackSession> sessions) {
+        Intent stopIntent = new Intent(this, JellyfinServerService.class);
+        stopIntent.setAction(ACTION_STOP);
+        PendingIntent stopPi = PendingIntent.getService(
+                this, 1, stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Intent webIntent = new Intent(this, JellyfinWebActivity.class);
+        webIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent webPi = PendingIntent.getActivity(
+                this, 2, webIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        if (sessions.size() == 1) {
+            com.fishbowl.app.devices.PlaybackSession pb = sessions.get(0);
+            Intent detailIntent = com.fishbowl.app.devices.DeviceDetailActivity.createIntent(this, pb.getSourceSession());
+            detailIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent pi = PendingIntent.getActivity(
+                    this, 10, detailIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+            String modeLabel = pb.isPaused() ? "Paused" : pb.getOverallMode().getLabel();
+            String remText = "Unknown".equals(pb.getRemainingLabel()) ? "" : " · -" + pb.getRemainingLabel();
+            String tech = pb.compactTechnicalSummary();
+            String line1 = pb.getDeviceName() + " · " + modeLabel + remText;
+            String big = line1 + "\n" + pb.getPositionLabel() + " / " + pb.getDurationLabel()
+                    + ("Metadata unavailable".equals(tech) ? "" : "\n" + tech);
+
+            NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setContentTitle(pb.getMediaTitle())
+                    .setContentText(line1)
+                    .setSubText(modeLabel)
+                    .setSmallIcon(R.drawable.ic_notification_jellyfin)
+                    .setContentIntent(pi)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setSilent(true)
+                    .setColor(pb.getOverallMode().getColorHex())
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                    .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setStyle(new NotificationCompat.BigTextStyle().setBigContentTitle(pb.getMediaTitle()).bigText(big))
+                    .addAction(R.drawable.ic_open_in_browser, "Open", webPi)
+                    .addAction(R.drawable.ic_stop, "Stop", stopPi);
+
+            if (pb.getDurationTicks() != null && pb.getDurationTicks() > 0L) {
+                b.setProgress(1000, Math.max(0, Math.min(1000, pb.getProgressPermille())), false);
+            }
+            Notification publicVersion = new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setContentTitle(pb.getMediaTitle())
+                    .setContentText(line1)
+                    .setSmallIcon(R.drawable.ic_notification_jellyfin)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                    .build();
+            b.setPublicVersion(publicVersion);
+            return b.build();
+        } else {
+            Intent openIntent = new Intent(this, FishbowlActivity.class);
+            openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(
+                    this, 11, openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+            NotificationCompat.InboxStyle inbox = new NotificationCompat.InboxStyle()
+                    .setBigContentTitle(sessions.size() + " playing");
+            for (int i = 0; i < Math.min(sessions.size(), 5); i++) {
+                com.fishbowl.app.devices.PlaybackSession pb = sessions.get(i);
+                String modeLabel = pb.isPaused() ? "Paused" : pb.getOverallMode().getLabel();
+                String rem = "Unknown".equals(pb.getRemainingLabel()) ? "" : " · -" + pb.getRemainingLabel();
+                inbox.addLine(pb.getMediaTitle() + " · " + pb.getDeviceName() + " · " + modeLabel + rem);
+            }
+
+            Notification publicVersion = new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setContentTitle(sessions.size() + " streams playing")
+                    .setContentText("Connected clients streaming media")
+                    .setSmallIcon(R.drawable.ic_notification_jellyfin)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                    .build();
+
+            return new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setContentTitle(sessions.size() + " streams playing")
+                    .setContentText("Connected clients streaming media")
+                    .setSubText("Now Playing")
+                    .setSmallIcon(R.drawable.ic_notification_jellyfin)
+                    .setContentIntent(pi)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setSilent(true)
+                    .setColor(Color.WHITE)
+                    .setStyle(inbox)
+                    .setPublicVersion(publicVersion)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                    .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .addAction(R.drawable.ic_open_in_browser, "Open", webPi)
+                    .addAction(R.drawable.ic_stop, "Stop", stopPi)
+                    .build();
         }
     }
 

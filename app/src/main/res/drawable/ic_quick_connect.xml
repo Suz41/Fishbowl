@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Converted from user-supplied plug-connect-solid-svgrepo-com.svg in pure white -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 25.6,25.6 L 22.2,29 L 19,25.8 L 22.4,22.4 a 2,2 0 0,0 -2.8,-2.8 L 16.2,23 L 14.9,21.7 a 1.9,1.9 0 0,0 -2.8,0 l -3,3 a 9.8,9.8 0 0,0 -3,7 a 9.1,9.1 0 0,0 1.8,5.6 L 4.6,40.6 a 1.9,1.9 0 0,0 0,2.8 a 1.9,1.9 0 0,0 2.8,0 l 3.2,-3.2 a 10.1,10.1 0 0,0 5.9,1.9 a 10.2,10.2 0 0,0 7.1,-2.9 l 3,-3 a 2,2 0 0,0 0.6,-1.4 a 1.7,1.7 0 0,0 -0.6,-1.4 L 25,31.8 l 3.4,-3.4 a 2,2 0 0,0 -2.8,-2.8 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 43.4,4.6 a 1.9,1.9 0 0,0 -2.8,0 L 37.2,8 a 10,10 0 0,0 -13,0.9 l -3,3 a 2,2 0 0,0 -0.6,1.4 a 1.7,1.7 0 0,0 0.6,1.4 L 32.9,26.4 a 1.9,1.9 0 0,0 2.8,0 l 3,-2.9 a 9.9,9.9 0 0,0 2.9,-7.1 A 10.4,10.4 0 0,0 40,10.9 l 3.4,-3.5 A 1.9,1.9 0 0,0 43.4,4.6 Z" />
+</vector>
