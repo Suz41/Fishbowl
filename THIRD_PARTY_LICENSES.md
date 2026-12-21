@@ -1,8 +1,12 @@
 # Third-Party Licenses & Open Source Attributions
 
-Fishbowl is free software licensed under the **GNU General Public License v3.0 (GPLv3)**. See [`LICENSE`](LICENSE) for the complete license terms.
+## Project license
 
-This document provides full attribution, licensing details, and source code disclosures for all open-source libraries, runtimes, and bundled binary components included in or interfaced with Fishbowl.
+Fishbowl's original project code is licensed under **GNU GPL version 3 only (GPL-3.0-only)**. The canonical license text is in [`LICENSE`](LICENSE). Project copyright attribution is documented in [`COPYRIGHT.md`](COPYRIGHT.md).
+
+The project license does not relicense third-party components. Each dependency, runtime, bundled asset, and upstream-derived file remains subject to its own applicable license and preserved notices. Where a source file contains an SPDX identifier or upstream copyright header, that file-specific notice takes precedence for identifying its licensing terms.
+
+This document records third-party attributions and license information. Component presence and versions can vary by branch, build configuration, and distribution; verify the actual contents of a specific APK before treating this inventory as a definitive bill of materials.
 
 ---
 
