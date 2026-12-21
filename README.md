@@ -230,8 +230,14 @@ Additional component notices and license information are maintained in [THIRD_PA
 
 Fishbowl is an independent community project and is not affiliated with, endorsed by, or sponsored by Jellyfin, Google, or Microsoft.
 
-## License
+## License and copyright
 
-Fishbowl is licensed under the [GNU General Public License v3.0](LICENSE).
+<sup>SPDX-License-Identifier: GPL-3.0-only</sup>
 
-See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for third-party notices and component licensing details.
+Fishbowl's original project code is licensed under the **GNU General Public License, version 3 only (GPL-3.0-only)**. The complete, unmodified license text is in [LICENSE](LICENSE).
+
+Copyright (C) 2026 Sujal Achari and Fishbowl contributors.
+
+Third-party components retain their own copyright notices and licenses. The project-wide GPL notice does not replace or override those component-specific terms. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for the available attribution and license information.
+
+When redistributing a modified build, comply with the GPLv3 requirements, including providing the Corresponding Source where required and preserving applicable notices.
