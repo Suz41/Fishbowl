@@ -1,8 +1,7 @@
 package com.fishbowl.app.diagnostics
 
 /**
- * Lightweight point-in-time snapshot of device storage, RAM headroom, thermal state,
- * and active resource profile.
+ * Point-in-time storage, RAM and thermal diagnostics.
  */
 data class SystemResourceSnapshot @JvmOverloads constructor(
     val internalStorageFreeBytes: Long,
@@ -12,7 +11,6 @@ data class SystemResourceSnapshot @JvmOverloads constructor(
     val timestampMs: Long = System.currentTimeMillis(),
     val totalRamBytes: Long = 0L,
     val availRamBytes: Long = 0L,
-    val activeProfileName: String = "Balanced"
 ) {
     val isStorageLow: Boolean
         get() = internalStorageFreeBytes < (200L * 1024L * 1024L)

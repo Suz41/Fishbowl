@@ -269,32 +269,6 @@ public final class JellyfinEncodingConfig {
         saveEncodingXml(opts);
     }
 
-    public static synchronized boolean applyResourceProfile(Context context, com.fishbowl.app.core.ResourceProfile profile) {
-        if (profile == null) return false;
-        com.fishbowl.app.core.ResourceProfile.setSelectedProfile(context, profile);
-        if (!profile.getUpdatesEncodingXmlOnSelect()) {
-            // Balanced leaves the user's proven reliable encoding.xml defaults untouched.
-            return true;
-        }
-        EncodingOptions opts = loadEncodingConfig(context);
-        // Never overwrite an explicitly configured hardware acceleration backend.
-        if (HW_ACCEL_NONE.equalsIgnoreCase(opts.hardwareAccelerationType)) {
-            opts.enableHardwareEncoding = false;
-        }
-        opts.threadCount = profile.getFfmpegThreads();
-        opts.maxMuxingQueueSize = profile.getFfmpegMaxMuxQueue();
-        opts.enableThrottling = profile.getFfmpegEnableThrottling();
-        opts.throttleDelaySeconds = profile.getFfmpegThrottleDelaySec();
-        opts.segmentKeepSeconds = profile.getFfmpegSegmentKeepSec();
-        // Always keep subtitle extraction enabled so ASS/SSA/VTT/SRT playback works cleanly.
-        opts.enableSubtitleExtraction = true;
-        if (opts.fallbackFontPath == null || opts.fallbackFontPath.isEmpty()) {
-            opts.fallbackFontPath = detectSystemFallbackFont();
-            opts.enableFallbackFont = !opts.fallbackFontPath.isEmpty();
-        }
-        return saveEncodingXml(opts);
-    }
-
     /**
      * Rolls back the temporary mobile_playback_defaults_v1 migration for devices that ran
      * test/opt (threads=2, mux=512, throttling=true, segmentKeep=180, preset=ultrafast,

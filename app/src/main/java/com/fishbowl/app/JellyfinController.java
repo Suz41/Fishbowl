@@ -222,7 +222,7 @@ public class JellyfinController {
         } catch (Throwable ignored) {}
     }
 
-    private void recordStartupBenchmark(String profileLabel) {
+    private void recordStartupBenchmark(String memoryLabel) {
         long nowNano = System.nanoTime();
         long portMs = portFirstSeenNano > 0L && processLaunchedNano > 0L
                 ? Math.max(0L, (portFirstSeenNano - processLaunchedNano) / 1_000_000L) : -1L;
@@ -232,7 +232,7 @@ public class JellyfinController {
                 ? Math.max(0L, (nowNano - startupRequestNano) / 1_000_000L) : -1L;
         String summary = String.format(Locale.US,
                 "Last start (%s%s): total %.2fs · pre-launch %dms (db=%dms api=%dms sync=%dms sym=%dms env=%dms) · proc=%dms · port=%dms · http=%dms",
-                profileLabel,
+                memoryLabel,
                 benchFastPathUsed ? ", fast" : "",
                 totalMs / 1000.0,
                 benchQueueWaitMs + benchRuntimeValidateMs + benchDbVerifyMs + benchApiKeyMs + benchPlaybackSyncMs + benchJournalSymlinkMs + benchDirEnvMs,
@@ -1140,24 +1140,9 @@ public class JellyfinController {
                 appendLogLocked("DATA_DIR: " + dataDir.getAbsolutePath());
             }
 
-            // Resolve user-selected resource profile with optional thermal-aware safety cap
-            com.fishbowl.app.core.ResourceProfile selectedProfile =
-                    com.fishbowl.app.core.ResourceProfile.getSelectedProfile(effectiveCtx);
-            int thermalStatus = (effectiveCtx != null)
-                    ? new com.fishbowl.app.diagnostics.ResourceMonitor(effectiveCtx).getThermalStatus()
-                    : -1;
-            final com.fishbowl.app.core.ResourceProfile effectiveProfile =
-                    com.fishbowl.app.core.ResourceProfile.resolveEffectiveProfile(
-                            selectedProfile,
-                            thermalStatus,
-                            com.fishbowl.app.core.ResourceProfile.isThermalCapEnabled(effectiveCtx)
-                    );
+            int gcThreshold = com.fishbowl.app.core.ServerResources.startupThreshold(effectiveCtx);
             synchronized (this) {
-                appendLogLocked("Resource profile: " + effectiveProfile.getDisplayName()
-                        + (effectiveProfile != selectedProfile ? " (thermal step-down from " + selectedProfile.getDisplayName() + ")" : "")
-                        + " | GC=" + effectiveProfile.getGcHighMemPercent() + "%"
-                        + (effectiveProfile.getGcHeapHardLimitPercent() != null ? " cap=" + effectiveProfile.getGcHeapHardLimitPercent() + "%" : "")
-                        + " | Pool=" + effectiveProfile.getThreadPoolMinThreads() + "-" + effectiveProfile.getThreadPoolMaxThreads());
+                appendLogLocked("Automatic GC high memory threshold: " + gcThreshold + "%");
             }
 
             // §2: Direct ProcessBuilder, no shell invocation, explicit arguments
@@ -1204,7 +1189,7 @@ public class JellyfinController {
             } else {
                 env.put("OPENSSL_CONF", "/dev/null");
             }
-            env.putAll(com.fishbowl.app.core.ResourceProfile.buildDotnetEnv(effectiveProfile));
+            env.putAll(com.fishbowl.app.core.ServerResources.buildDotnetEnv(gcThreshold));
 
             // §2: Merge stdout+stderr to prevent blocked pipe
             pb.redirectErrorStream(true);
@@ -1239,7 +1224,7 @@ public class JellyfinController {
 
             readOutput(process);
             monitorExit(process, generation, effectiveCtx);
-            startHealthCheck(process, generation, effectiveProfile.getShortLabel());
+            startHealthCheck(process, generation, "GC " + gcThreshold + "%");
 
         } catch (Exception e) {
             synchronized (this) {
@@ -1345,7 +1330,7 @@ public class JellyfinController {
 
     // ── Health check (§3: sole RUNNING signal; stop polling once healthy) ──────
 
-    private synchronized void startHealthCheck(final Process process, final int generation, final String profileLabel) {
+    private synchronized void startHealthCheck(final Process process, final int generation, final String memoryLabel) {
         cancelHealthCheckLocked();
         healthPollAttempt.set(0);
         listeningStartTimeMs = 0;
@@ -1388,7 +1373,7 @@ public class JellyfinController {
                     setStateLocked(State.RUNNING);
                     // §3/§12: Stop polling once healthy — avoid unnecessary background polling
                     cancelHealthCheckLocked();
-                    recordStartupBenchmark(profileLabel);
+                    recordStartupBenchmark(memoryLabel);
                     return;
                 } else if (currentState == State.STARTING) {
                     if (listening) {

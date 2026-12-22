@@ -20,9 +20,7 @@ import android.widget.Toast
 import com.fishbowl.app.FishbowlQuickSettingsTileService
 import com.fishbowl.app.JellyfinBootstrapper
 import com.fishbowl.app.JellyfinController
-import com.fishbowl.app.JellyfinEncodingConfig
 import com.fishbowl.app.UpdateManager
-import com.fishbowl.app.core.ResourceProfile
 import com.fishbowl.app.diagnostics.BugReportHelper
 import com.fishbowl.app.diagnostics.ResourceMonitor
 import com.fishbowl.app.importer.DownloadDetectionManager
@@ -60,8 +58,6 @@ class SettingsScreen(
     private var updateActionBtn: Button? = null
     private var updateForceDownloadBtn: Button? = null
     private var resourceMonitorSummaryTv: TextView? = null
-    private var resourceProfileDescTv: TextView? = null
-    private val profileButtons = LinkedHashMap<ResourceProfile, Button>()
 
     fun buildView(): View {
         val scroll = ScrollView(activity).apply {
@@ -143,7 +139,7 @@ class SettingsScreen(
         storageScreen.refreshStorageBar(bgExecutor)
         aboutScreen.refreshRuntimeStatusUI()
         refreshPermissions(AppPermissionManager.getStatus(activity))
-        refreshResourceProfileUI()
+        refreshResourceSummary()
         val uMgr = UpdateManager.getInstance(activity)
         if (uMgr.currentState == UpdateManager.State.IDLE) {
             uMgr.checkForUpdates(activity, false)
@@ -678,51 +674,6 @@ class SettingsScreen(
     private fun buildStreamingSection(): View {
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
-        content.addView(TextView(activity).apply {
-            text = "RESOURCE PROFILE"
-            textSize = 10f
-            letterSpacing = 0.1f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_MUTED_TEXT)
-            setPadding(0, 0, 0, UiStyle.dp(activity, 6))
-        })
-
-        val seg = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiStyle.borderedRoundedDrawable(
-                UiStyle.COLOR_SURFACE_ELEVATED,
-                UiStyle.borderColor(),
-                UiStyle.dp(activity, 1),
-                UiStyle.dp(activity, 8)
-            )
-            setPadding(UiStyle.dp(activity, 2), UiStyle.dp(activity, 2), UiStyle.dp(activity, 2), UiStyle.dp(activity, 2))
-        }
-        profileButtons.clear()
-        ResourceProfile.values().forEach { profile ->
-            val btn = createSegmentButton(profile.shortLabel) {
-                val ok = JellyfinEncodingConfig.applyResourceProfile(activity, profile)
-                refreshResourceProfileUI()
-                val note = if (controller?.isRunning == true) {
-                    "${profile.displayName} saved. Restart Jellyfin to apply."
-                } else {
-                    "${profile.displayName} profile active."
-                }
-                Toast.makeText(activity, if (ok) note else "Saved .NET profile (encoding.xml unchanged).", Toast.LENGTH_LONG).show()
-            }
-            profileButtons[profile] = btn
-            seg.addView(btn, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 30), 1.0f))
-        }
-        content.addView(seg, LinearLayout.LayoutParams(-1, -2))
-
-        resourceProfileDescTv = TextView(activity).apply {
-            textSize = 10.5f
-            setTextColor(UiStyle.COLOR_MUTED_TEXT)
-            setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 4))
-        }
-        content.addView(resourceProfileDescTv)
-
         resourceMonitorSummaryTv = TextView(activity).apply {
             textSize = 10.5f
             typeface = Typeface.MONOSPACE
@@ -731,14 +682,6 @@ class SettingsScreen(
         }
         content.addView(resourceMonitorSummaryTv)
 
-        content.addView(buildSwitchRow(
-            "Thermal-Aware Cap",
-            "Step down threads when device runs hot",
-            ResourceProfile.isThermalCapEnabled(activity)
-        ) { checked ->
-            ResourceProfile.setThermalCapEnabled(activity, checked)
-            refreshResourceProfileUI()
-        })
         content.addView(UiStyle.createHairlineDivider(activity))
 
         val specs = listOf(
@@ -752,31 +695,23 @@ class SettingsScreen(
             content.addView(UiStyle.createSpecRow(activity, k, v))
             if (idx < specs.lastIndex) content.addView(UiStyle.createHairlineDivider(activity))
         }
-        refreshResourceProfileUI()
+        refreshResourceSummary()
         return UiStyle.buildCollapsibleCard(
             activity,
             "Playback & Codecs",
             "",
             content,
             false,
-            Runnable { refreshResourceProfileUI() }
+            Runnable { refreshResourceSummary() }
         )
     }
 
-    private fun refreshResourceProfileUI() {
-        val selected = ResourceProfile.getSelectedProfile(activity)
-        profileButtons.forEach { (profile, btn) ->
-            UiStyle.styleToggleButton(activity, btn, profile == selected)
-        }
+    private fun refreshResourceSummary() {
         val monitor = ResourceMonitor(activity)
         val snap = monitor.captureSnapshot()
-        val rec = monitor.getRecommendedProfile()
-        val eff = monitor.getEffectiveProfile()
         val thermalLabel = monitor.getThermalLabel(snap.thermalStatus)
-        val suffix = if (eff != selected) " · Effective: ${eff.shortLabel} (thermal)" else ""
-        resourceProfileDescTv?.text = "${selected.description} Recommended for this device: ${rec.displayName}."
         val benchLine = controller?.lastStartupTimingSummary?.takeIf { it.isNotEmpty() }?.let { "\n$it" }.orEmpty()
-        resourceMonitorSummaryTv?.text = "RAM: ${snap.availRamMb} MB free / ${snap.totalRamMb} MB · Thermal: $thermalLabel$suffix$benchLine"
+        resourceMonitorSummaryTv?.text = "RAM: ${snap.availRamMb} MB free / ${snap.totalRamMb} MB · Thermal: $thermalLabel$benchLine"
     }
 
     private fun buildUpdatesSection(): View {

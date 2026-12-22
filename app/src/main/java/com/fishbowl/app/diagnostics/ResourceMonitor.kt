@@ -6,17 +6,14 @@ import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
 import com.fishbowl.app.JellyfinController
-import com.fishbowl.app.core.ResourceProfile
 
 /**
- * Lightweight on-demand diagnostics monitor for storage thresholds, RAM headroom,
- * thermal state, and effective resource profile resolution.
- * Uses zero background polling loops or WakeLocks.
+ * On-demand storage, RAM and thermal diagnostics.
  */
 class ResourceMonitor(private val context: Context) {
 
     /**
-     * Captures a point-in-time diagnostics snapshot of storage, RAM, thermal state, and active profile.
+     * Captures storage, RAM and thermal state on demand.
      */
     fun captureSnapshot(): SystemResourceSnapshot {
         var internalStorageFree = 0L
@@ -30,13 +27,6 @@ class ResourceMonitor(private val context: Context) {
 
         val ram = DiagnosticsOptimizer.getRamHealth(context)
         val thermal = getThermalStatus()
-        val selected = ResourceProfile.getSelectedProfile(context)
-        val effective = ResourceProfile.resolveEffectiveProfile(
-            selected = selected,
-            thermalStatus = thermal,
-            thermalCapEnabled = ResourceProfile.isThermalCapEnabled(context)
-        )
-
         val activeServices = try {
             if (JellyfinController.getInstance()?.isRunning == true) 1 else 0
         } catch (_: Exception) {
@@ -51,20 +41,6 @@ class ResourceMonitor(private val context: Context) {
             timestampMs = System.currentTimeMillis(),
             totalRamBytes = ram.totalBytes,
             availRamBytes = ram.availBytes,
-            activeProfileName = effective.displayName
-        )
-    }
-
-    fun getRecommendedProfile(): ResourceProfile {
-        val ram = DiagnosticsOptimizer.getRamHealth(context)
-        return ResourceProfile.recommendForDevice(ram.totalBytes)
-    }
-
-    fun getEffectiveProfile(): ResourceProfile {
-        return ResourceProfile.resolveEffectiveProfile(
-            selected = ResourceProfile.getSelectedProfile(context),
-            thermalStatus = getThermalStatus(),
-            thermalCapEnabled = ResourceProfile.isThermalCapEnabled(context)
         )
     }
 

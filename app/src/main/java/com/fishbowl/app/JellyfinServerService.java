@@ -47,8 +47,6 @@ public class JellyfinServerService extends Service implements JellyfinController
     private static final String LEGACY_PLAYBACK_CHANNEL_ID = "fishbowl_playback_monitor";
     private static final int    NOTIFICATION_ID       = 1001;
     private static final int    LEGACY_PLAYBACK_NOTIF_ID = 1002;
-    private static final long   PLAYBACK_POLL_ACTIVE_MS = 5_000L;
-    private static final long   PLAYBACK_POLL_IDLE_MS   = 15_000L;
     private volatile boolean playbackMonitorActive = false;
     private volatile boolean lastWasRunning = false;
     private volatile long lastScanNotifUpdateMs = 0L;
@@ -878,7 +876,8 @@ public class JellyfinServerService extends Service implements JellyfinController
             Log.w(TAG, "Playback notification poll failed: " + t.getMessage());
         } finally {
             if (playbackMonitorActive && controller != null && controller.isRunning()) {
-                long delay = hasActive ? PLAYBACK_POLL_ACTIVE_MS : PLAYBACK_POLL_IDLE_MS;
+                long delay = com.fishbowl.app.core.ServerResources.pollDelayMs(
+                        hasActive, !hasActive && new com.fishbowl.app.diagnostics.ResourceMonitor(this).isThermalThrottling());
                 lockHandler.removeCallbacks(playbackPollRunnable);
                 lockHandler.postDelayed(playbackPollRunnable, delay);
             }
