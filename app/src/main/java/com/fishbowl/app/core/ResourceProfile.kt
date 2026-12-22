@@ -194,9 +194,10 @@ enum class ResourceProfile(
             env["DOTNET_SYSTEM_NET_HTTP_USESOCKETSHTTPHANDLER"] = "1"
             env["DOTNET_gcServer"] = "0"
             env["DOTNET_gcConcurrent"] = "1"
-            env["DOTNET_GCHighMemPercent"] = profile.gcHighMemPercent.toString()
+            // CoreCLR parses GC environment values as hexadecimal.
+            env["DOTNET_GCHighMemPercent"] = profile.gcHighMemPercent.toString(16)
             profile.gcHeapHardLimitPercent?.let {
-                env["DOTNET_GCHeapHardLimitPercent"] = it.toString()
+                env["DOTNET_GCHeapHardLimitPercent"] = it.toString(16)
             }
             env["DOTNET_ThreadPool_MinThreads"] = profile.threadPoolMinThreads.toString()
             env["DOTNET_ThreadPool_MaxThreads"] = profile.threadPoolMaxThreads.toString()

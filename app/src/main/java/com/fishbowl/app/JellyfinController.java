@@ -1445,7 +1445,12 @@ public class JellyfinController {
 
     // ── Stop (§1: kills process tree including child FFmpeg) ───────────────────
 
+    static boolean canCacheShutdown(boolean exitedBeforeTimeout, int exitCode, boolean portStillBound) {
+        return exitedBeforeTimeout && exitCode == 0 && !portStillBound;
+    }
+
     private void stopAndWait() {
+        clearCleanDbSignature(appContext);
         Process process;
         synchronized (this) {
             stopRequested = true;
@@ -1473,8 +1478,9 @@ public class JellyfinController {
         // which terminates Jellyfin and its child FFmpeg processes
         process.destroy();
 
+        boolean exited = false;
         try {
-            boolean exited = process.waitFor(STOP_TIMEOUT_S, TimeUnit.SECONDS);
+            exited = process.waitFor(STOP_TIMEOUT_S, TimeUnit.SECONDS);
             if (!exited) {
                 synchronized (this) { appendLogLocked("Process did not exit in time — force killing"); }
                 process.destroyForcibly();
@@ -1484,16 +1490,19 @@ public class JellyfinController {
             Thread.currentThread().interrupt();
         }
 
+        boolean portStillBound;
         synchronized (this) {
             jellyfinProcess = null;
             shutdownProcessWorkers();
-            boolean portStillBound = isHealthy();
+            portStillBound = isHealthy();
             appendLogLocked("Server stopped. Port 8096 released: " + !portStillBound);
             lastError = null;
             setStateLocked(State.STOPPED);
         }
         BackupRestoreManager.autoBackupJellyfinDatabase(appContext);
-        recordCleanDbSignature(appContext);
+        if (canCacheShutdown(exited, exited ? process.exitValue() : -1, portStillBound)) {
+            recordCleanDbSignature(appContext);
+        }
     }
 
     /** Wait until port 8096 is released before restart. */

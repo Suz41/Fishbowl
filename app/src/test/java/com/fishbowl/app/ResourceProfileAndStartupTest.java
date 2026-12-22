@@ -72,22 +72,34 @@ public class ResourceProfileAndStartupTest {
     }
 
     @Test
+    public void onlySuccessfulGracefulExitAllowsFastStartup() {
+        assertTrue(JellyfinController.canCacheShutdown(true, 0, false));
+        assertFalse(JellyfinController.canCacheShutdown(false, 0, false));
+        assertFalse(JellyfinController.canCacheShutdown(true, 1, false));
+        assertFalse(JellyfinController.canCacheShutdown(true, 0, true));
+    }
+
+    @Test
     public void buildDotnetEnv_configuresGcHeapStackAndThreadPoolsPerProfile() {
+        Map<String, String> low = ResourceProfile.buildDotnetEnv(ResourceProfile.LOW);
+        assertEquals("46", low.get("DOTNET_GCHighMemPercent"));
+        assertEquals("2d", low.get("DOTNET_GCHeapHardLimitPercent"));
+
         Map<String, String> ultra = ResourceProfile.buildDotnetEnv(ResourceProfile.ULTRA_LOW);
-        assertEquals("60", ultra.get("DOTNET_GCHighMemPercent"));
-        assertEquals("35", ultra.get("DOTNET_GCHeapHardLimitPercent"));
+        assertEquals("3c", ultra.get("DOTNET_GCHighMemPercent"));
+        assertEquals("23", ultra.get("DOTNET_GCHeapHardLimitPercent"));
         assertEquals("16", ultra.get("DOTNET_ThreadPool_MaxThreads"));
         assertEquals("100000", ultra.get("DOTNET_DefaultStackSize"));
         assertEquals("1", ultra.get("DOTNET_TieredCompilation_QuickJitForLoops"));
 
         Map<String, String> balanced = ResourceProfile.buildDotnetEnv(ResourceProfile.BALANCED);
-        assertEquals("80", balanced.get("DOTNET_GCHighMemPercent"));
+        assertEquals("50", balanced.get("DOTNET_GCHighMemPercent"));
         assertNull(balanced.get("DOTNET_GCHeapHardLimitPercent"));
         assertEquals("48", balanced.get("DOTNET_ThreadPool_MaxThreads"));
         assertEquals("200000", balanced.get("DOTNET_DefaultStackSize"));
 
         Map<String, String> perf = ResourceProfile.buildDotnetEnv(ResourceProfile.PERFORMANCE);
-        assertEquals("85", perf.get("DOTNET_GCHighMemPercent"));
+        assertEquals("55", perf.get("DOTNET_GCHighMemPercent"));
         assertEquals("64", perf.get("DOTNET_ThreadPool_MaxThreads"));
     }
 

@@ -48,6 +48,13 @@ class StorageScreen(private val activity: Activity) {
          */
         @JvmStatic
         fun isSymbolicLink(file: File): Boolean {
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                try {
+                    return java.nio.file.Files.isSymbolicLink(file.toPath())
+                } catch (_: SecurityException) {
+                    // Try the platform stat call when NIO access is restricted.
+                }
+            }
             try {
                 val stat = Os.lstat(file.absolutePath)
                 if (stat != null && stat.st_mode != 0) {

@@ -559,6 +559,19 @@ public class PlaybackProgressSyncTest {
         );
         assertTrue(PlaybackProgressSync.hasCrashPlaybackSnapshot(context));
 
+        // Simulate a failed transaction, then an idle poll before the next launch.
+        rw = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE);
+        try {
+            rw.execSQL("CREATE TRIGGER fail_resume BEFORE UPDATE ON UserData " +
+                    "BEGIN SELECT RAISE(ABORT, 'write failed'); END");
+            assertEquals(0, PlaybackProgressSync.restoreCrashSnapshotsIntoDbLocked(context, dbFile));
+            PlaybackProgressSync.recordActivePlaybackSnapshots(context, java.util.Collections.emptyList());
+            assertTrue(PlaybackProgressSync.hasCrashPlaybackSnapshot(context));
+            rw.execSQL("DROP TRIGGER fail_resume");
+        } finally {
+            rw.close();
+        }
+
         int restored = PlaybackProgressSync.restoreCrashSnapshotsIntoDbLocked(context, dbFile);
         assertEquals(1, restored);
         assertFalse(PlaybackProgressSync.hasCrashPlaybackSnapshot(context));

@@ -792,7 +792,7 @@ public class JellyfinServerService extends Service implements JellyfinController
         boolean hasActive = false;
         try {
             cancelLegacyPlaybackNotification();
-            if (!canPostNotifications() || controller == null || !controller.isRunning()) {
+            if (controller == null || !controller.isRunning()) {
                 activePlaybackSessions = java.util.Collections.emptyList();
                 return;
             }
@@ -825,6 +825,13 @@ public class JellyfinServerService extends Service implements JellyfinController
             com.fishbowl.app.jellyfin.PlaybackProgressSync.recordActivePlaybackSnapshots(
                     getApplicationContext(), crashSnapshots
             );
+            hasActive = !active.isEmpty();
+            if (!canPostNotifications()) {
+                lockHandler.removeCallbacks(notificationTickRunnable);
+                notifAnchorKey = "";
+                activePlaybackSessions = java.util.Collections.emptyList();
+                return;
+            }
             boolean changedFromEmpty = activePlaybackSessions.isEmpty() != active.isEmpty();
             activePlaybackSessions = active;
             if (active.isEmpty()) {
@@ -834,7 +841,6 @@ public class JellyfinServerService extends Service implements JellyfinController
                     updateNotificationState();
                 }
             } else {
-                hasActive = true;
                 Long overrideTicks = null;
                 if (active.size() == 1) {
                     com.fishbowl.app.devices.PlaybackSession pb = active.get(0);

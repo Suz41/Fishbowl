@@ -93,8 +93,8 @@ object PlaybackProgressSync {
     @JvmStatic
     fun hasCrashPlaybackSnapshot(context: Context?): Boolean {
         val dir = context?.filesDir ?: return false
-        val f = File(dir, CRASH_SNAPSHOT_FILE)
-        return f.isFile && f.length() > 2L
+        return listOf(CRASH_SNAPSHOT_FILE, "$CRASH_SNAPSHOT_FILE.pending")
+            .any { File(dir, it).let { f -> f.isFile && f.length() > 2L } }
     }
 
     /**
@@ -173,8 +173,20 @@ object PlaybackProgressSync {
         dbFileOverride: File? = null
     ): Int {
         val dir = context?.filesDir ?: return 0
-        val file = File(dir, CRASH_SNAPSHOT_FILE)
-        if (!file.isFile || file.length() <= 2L) return 0
+        // Keep failed restores separate so an idle session poll cannot erase them.
+        val pending = File(dir, "$CRASH_SNAPSHOT_FILE.pending")
+        val previous = restoreSnapshotFile(context, dbFileOverride, pending)
+        synchronized(CRASH_LOCK) {
+            val active = File(dir, CRASH_SNAPSHOT_FILE)
+            if (pending.exists() || !active.isFile || !active.renameTo(pending)) return previous
+            lastCrashWrittenMap = emptyMap()
+            lastCrashWriteMs = 0L
+        }
+        return previous + restoreSnapshotFile(context, dbFileOverride, pending)
+    }
+
+    private fun restoreSnapshotFile(context: Context, dbFileOverride: File?, file: File): Int {
+        if (!file.isFile) return 0
         if (JellyfinApiClient.isDatabaseWriteBlocked()) return 0
 
         val snapshots = ArrayList<CrashPlaybackSnapshot>()
@@ -196,6 +208,7 @@ object PlaybackProgressSync {
                     }
                 }
             } catch (t: Throwable) {
+                if (t is java.io.IOException) return 0
                 Log.d(TAG, "Unreadable crash playback snapshot cleared: ${t.message}")
                 file.delete()
                 return 0
@@ -295,14 +308,13 @@ object PlaybackProgressSync {
                 executePragma(db, "PRAGMA wal_checkpoint(TRUNCATE);")
             } catch (t: Throwable) {
                 Log.w(TAG, "Crash playback snapshot restore skipped: ${t.message}")
+                return 0
             } finally {
                 try { db?.close() } catch (_: Throwable) {}
             }
         }
         synchronized(CRASH_LOCK) {
-            lastCrashWrittenMap = emptyMap()
-            lastCrashWriteMs = 0L
-            if (file.exists()) file.delete()
+            file.delete()
         }
         if (restored > 0) {
             Log.i(TAG, "Restored $restored interrupted playback position(s) from crash snapshot.")
