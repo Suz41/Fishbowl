@@ -92,9 +92,75 @@ Fishbowl runs Jellyfin through a foreground service. Switching apps or swiping F
 - **Automatic scans** — Startup, app-open, and drive reconnection scans wait until Jellyfin reports no playback. After observing playback, Fishbowl waits at least 60 seconds from the last active sample. Low memory, severe heat, or less than 200 MiB of free internal storage can delay scans further.
 - **Removable storage** — The service listens for drive removal even with the app closed. It requests cancellation of Fishbowl scans and blocks cleanup on affected paths. Reconnecting the same mount path queues a rescan. If Android assigns a different path, check **Media Storage** before scanning.
 
-### Benchmarks
+### Real-World Benchmarks & Stability
 
-**On-device results are pending.** Startup time, idle resource use, streaming capacity, and screen-off endurance depend on the Android host, library, network, and client.
+The reported server startup time was **12.69 seconds** on an **iQOO Z9x 5G**, a budget Android smartphone with **4 GB of RAM**. The phone hosted Jellyfin without dedicated server hardware.
+
+| Test device | Configuration |
+| --- | --- |
+| Model | iQOO Z9x 5G |
+| Processor | Qualcomm Snapdragon 6 Gen 1 |
+| Architecture | ARM64 |
+| RAM | 4 GB |
+| Storage | 128 GB |
+| Jellyfin Server | 12.4.0 |
+| FFmpeg | 7.1.4 |
+
+> **Build verification pending.** The installed Fishbowl build could not be matched to a Git commit. These device measurements remain unattributed to any branch.
+
+#### Startup performance
+
+| Metric | Reported result |
+| --- | ---: |
+| **Total server startup** | **12.69 s** |
+| Pre-launch preparation | 14 ms |
+| Process launch | 2 ms |
+| Port availability | 2.28 s |
+| Database fast path | Successful |
+| HTTP readiness | `200 OK` |
+| Initial library scan | 10 s |
+| Subsequent library scan | 8 s |
+
+Port availability marks when the server began listening. HTTP readiness confirms that the server responded successfully. Library scan times are reported separately from startup.
+
+#### Background stability
+
+The endurance test began on **December 22, 2026, at 20:49:58 IST (UTC+05:30)**. The following observations cover the test up to the latest report.
+
+| Condition or observation | Reported status |
+| --- | --- |
+| App and display | Fishbowl in the background, screen on |
+| Network | Wi-Fi hotspot enabled with a TV connected |
+| Power | Tested while charging and on battery |
+| Server workload | Idle |
+| Server restarts | 0 reported so far |
+| Fatal crashes | None reported in the supplied logs |
+| Reported server uptime | Pending |
+| Independently verified availability | Pending |
+| Screen-off endurance | Pending |
+
+The start time and restart count alone cannot establish continuous availability. Independent verification requires timestamped checks from another device, including any failed checks or gaps in monitoring.
+
+#### Resource consumption
+
+| Metric | Idle | During playback |
+| --- | ---: | ---: |
+| Server RAM usage (MiB) | Pending | Pending |
+| CPU usage (%) | Pending | Pending |
+| Battery drain while unplugged (percentage points/hour) | Pending | Pending |
+
+#### Playback performance
+
+The TV was connected during the idle test. Streaming measurements require a separate playback session.
+
+| Playback mode | Time to first frame | Buffering events | Session duration |
+| --- | ---: | ---: | ---: |
+| Direct Play | Pending | Pending | Pending |
+| Direct Stream | Pending | Pending | Pending |
+| Transcoding | Pending | Pending | Pending |
+
+<details>
+<summary>How to repeat the benchmarks</summary>
 
 #### Measure server startup
 
@@ -117,9 +183,11 @@ Compare five starts with the same device and library. Record the median and rang
 3. Repeat while switching apps on the host, swiping Fishbowl out of Recents, and locking the screen. Note interruptions, server restarts, and whether playback resumes at the correct position.
 4. For endurance testing, keep the host powered and ventilated for 26 hours. Stream across hours 23 and 24 to cover wake-lock renewal and the original timeout. Check playback on the client as well as server health. A successful health check alone cannot confirm uninterrupted streaming.
 
-#### Verified build results
+</details>
 
-At [`4e257fa5`](https://github.com/Suz41/Fishbowl/commit/4e257fa5), the ARM64 debug APK measured **150.4 MiB** (157,710,411 bytes). All **270 JVM unit tests passed** with zero skipped. These checks include simulated Android lifecycle and storage events. The 26-hour test above has yet to run on hardware.
+#### Separate build and unit test results
+
+At [`4e257fa5`](https://github.com/Suz41/Fishbowl/commit/4e257fa5), the ARM64 debug APK measured **150.4 MiB** (157,710,411 bytes). All **270 JVM unit tests passed** with zero skipped. These checks include simulated Android lifecycle and storage events. These build results do not identify the APK installed on the test phone.
 
 ### Building From Source
 
