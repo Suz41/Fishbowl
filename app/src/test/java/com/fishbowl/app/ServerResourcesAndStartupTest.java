@@ -79,6 +79,8 @@ public class ServerResourcesAndStartupTest {
             Map<String, String> env = ServerResources.buildDotnetEnv(threshold);
             assertEquals(threshold, Integer.parseInt(env.get("DOTNET_GCHighMemPercent"), 16));
             assertNull(env.get("DOTNET_GCHeapHardLimitPercent"));
+            assertEquals("4", env.get("DOTNET_ThreadPool_ForceMinWorkerThreads"));
+            assertEquals("30", env.get("DOTNET_ThreadPool_ForceMaxWorkerThreads"));
             assertEquals("200000", env.get("DOTNET_DefaultStackSize"));
         }
     }

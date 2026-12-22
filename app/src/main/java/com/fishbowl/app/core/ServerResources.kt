@@ -42,8 +42,8 @@ object ServerResources {
         "DOTNET_gcConcurrent" to "1",
         // CoreCLR reads numeric GC environment variables in hexadecimal.
         "DOTNET_GCHighMemPercent" to highMemoryPercent.toString(16),
-        "DOTNET_ThreadPool_MinThreads" to "4",
-        "DOTNET_ThreadPool_MaxThreads" to "48",
+        "DOTNET_ThreadPool_ForceMinWorkerThreads" to "4",
+        "DOTNET_ThreadPool_ForceMaxWorkerThreads" to 48.toString(16),
         "DOTNET_DefaultStackSize" to "200000",
         "COMPlus_DefaultStackSize" to "200000",
         "DOTNET_EnableWriteXorExecute" to "0",
