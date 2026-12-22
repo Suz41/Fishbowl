@@ -1,78 +1,77 @@
 <p align="center">
-  <img src="art/fishbowl_logo.svg" width="88" alt="Fishbowl logo">
+  <img src="art/fishbowl_logo.svg" width="120" height="120" alt="Fishbowl Logo" />
 </p>
 
 <h1 align="center">Fishbowl</h1>
 
 <p align="center">
-  A standalone Jellyfin Server host for ARM64 Android.<br>
-  No root, Docker, or separate computer required.
+  <b>Standalone Jellyfin Server 12.4.0 Host for Android ARM64</b><br>
+  <i>Run your personal media server directly on Android without root, Docker, or a separate computer.</i>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=test%2Fopt&style=flat-square&label=Build" alt="Build status"></a>
-  <img src="https://img.shields.io/badge/Version-v1.4.11--beta.1-white?style=flat-square" alt="Version">
-  <img src="https://img.shields.io/badge/Android-ARM64%20%7C%20API%2021%2B-3DDC84?style=flat-square" alt="Android ARM64">
-  <img src="https://img.shields.io/badge/Branch-test%2Fopt-orange?style=flat-square" alt="test/opt branch">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-blue?style=flat-square" alt="GPL-3.0-only"></a>
+  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=test%2Fopt&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/tree/test/opt"><img src="https://img.shields.io/badge/Branch-test%2Fopt-orange?style=flat-square" alt="Branch test/opt" /></a>
+  <img src="https://img.shields.io/badge/Version-v1.4.11--beta.1-00A4DC?style=flat-square" alt="Version" />
+  <a href="https://jellyfin.org"><img src="https://img.shields.io/badge/Jellyfin%20Core-12.4.0-9B59B6?style=flat-square&logo=jellyfin&logoColor=white" alt="Jellyfin" /></a>
+  <a href="https://dotnet.microsoft.com"><img src="https://img.shields.io/badge/.NET-10.0%20ARM64-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET" /></a>
+  <img src="https://img.shields.io/badge/Platform-Android%20ARM64-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-F1C40F?style=flat-square" alt="License" /></a>
 </p>
 
-> [!NOTE]
-> This README tracks the `test/opt` development branch (`v1.4.11-beta.1` codebase). Fishbowl is an independent community project and is not affiliated with or endorsed by Jellyfin.
+---
 
-> [!CAUTION]
-> **AI Disclosure** — AI tools (including Google DeepMind Antigravity and Gemini CLI) assist with parts of Fishbowl's code, debugging, testing workflows, and documentation. Changes are reviewed and tested by the maintainer.
+## Overview
 
-> [!WARNING]
-> **Anti-Piracy Notice** — Fishbowl is solely a personal media-server host. It does not provide, host, index, distribute, or endorse pirated or unauthorized copyrighted content. You are responsible for ensuring you have legal rights to all media you store and stream.
+Fishbowl hosts **Jellyfin Server 12.4.0** directly on ARM64 Android using Microsoft .NET 10.0 and FFmpeg 7.1.4-Jellyfin, giving you a self-contained media server accessible from browsers, phones, and Smart TVs on your local network.
 
-## Features
+- **Unprivileged Execution:** Runs in standard Android user space with no root, Docker, or unlocked bootloader required.
+- **Standalone Jellyfin Focus:** Dedicated purely to hosting Jellyfin Server — no companion automation or torrent daemons are bundled on `test/opt`.
+- **On-Device Quick Connect Scanner:** Authorize TVs and Jellyfin clients by scanning numeric codes or QR codes directly with the camera, or entering the code manually.
+- **Live Playback Monitoring:** Track active sessions, Direct Play / Direct Stream / Transcoding status, HDR/DV-to-SDR conversions, color-coded codecs, aspect ratios, and live playback progress.
+- **Direct Library & MKV Tools:** Manage multi-path Jellyfin libraries online or offline, repair MKV containers without re-encoding, and run recursive library health checks in the background.
+- **Local-First & Resilient:** No Fishbowl-operated cloud service, with selective backups, scheduled auto-backups, offline library browsing, and automatic database health recovery.
 
-- **Standalone Jellyfin 12.4.0 host** on ARM64 Android with start, stop, restart, foreground service supervision, Quick Settings tile, home-screen widget, and local/LAN access detection.
-- **Connect Device scanner** to authorize TVs and Jellyfin clients by scanning on-screen Quick Connect numeric codes or QR codes (offline on-device) or entering codes manually.
-- **Live playback monitoring** with Direct Play, Direct Stream, and Transcoding status, stream conversion details, aspect ratio, transcoding reasons, color-coded codecs, and live elapsed/remaining progress.
-- **Direct library and storage management** for multi-path Jellyfin libraries online or offline, drive capacity overview, folder picking, and automatic sync/scan.
-- **Media Importer with MKV Repair & Health Check** for importing movies/episodes, stream-copy remuxing without re-encoding, and recursive library health scans running reliably in the background.
-- **Logs and Terminal mode** combining minimalist live server logs with an interactive diagnostic shell inside the app.
-- **Backup, restore, and offline browsing** supporting selective backups, SAF folder selection, scheduled auto-backups, reinstall recovery, and cached library browsing while the server is stopped.
+---
 
 ## What's New Since v1.4.10-beta.2
 
-- **Jellyfin-only focus**: Removed bundled companion automation and download apps (Radarr, Sonarr, Prowlarr, Jackett, Transmission, Bazarr, Seerr, and Lidarr) for a smaller, simpler app dedicated to hosting Jellyfin Server.
-- **Redesigned OLED UI and Setup**: Minimalist pure-black 3-tab interface (`Home`, `Logs`, `Settings`), redesigned logo-first Runtime Setup screen with live installation animation and full permissions visibility, consistent buttons and toggles, color-coded About screen, and live 1-second server uptime ticker.
-- **Quick Connect Camera Scanner (OCR + QR)**: Added `Connect Device` in the top-right header to authorize Jellyfin clients directly from Fishbowl with simultaneous on-device numeric code and QR scanning, aligned viewfinder cropping, contrast-enhanced second-pass digit recognition, manual pinch and slider zoom, gentle auto-zoom with focus settle, automatic retry, manual code entry, auto-return to Home after connecting, and a dedicated Connected Devices list.
-- **Upgraded Playback Monitoring**: Larger `Now Playing` card docked above the Home server controls and a refreshed `Device Detail` screen featuring semantic codec colors, HDR/Dolby Vision to SDR conversion lines, aspect ratio, transcoding reason explanations, and smooth 1-second live playback tickers.
-- **Unified Adaptive Notification**: Replaced duplicate playback notifications with one ongoing lockscreen-visible notification using transparent native-adaptive styling, rounded portrait poster artwork, color-coded playback details, live progress, and active library scan status.
-- **Multi-Path Library Manager & Refined Media Storage**: Add or remove Jellyfin libraries and assign multiple folders per library directly in `Media Storage` whether the server is online or offline (changes sync and scan automatically). Includes cleaner drive cards with capacity bars and folder previews, hides the storage access card once granted, shows live scan progress across Media Storage, Home (with clear paused-restart feedback), and the ongoing notification, and limits automatic app-open scans to once per launch.
-- **Background MKV Repair & Library Health Check**: Consolidated into a single tool inside `Media Importer` backed by a foreground service with WakeLock support, accurate live progress tracking (zero-re-encode stream copy that keeps original codecs), and recursive health checks (`Healthy`, `Warning`, `Broken`) that also run automatically after a successful Home `Scan Library`.
-- **Logs Terminal Mode**: Added a `TERM` toggle inside the `Logs` tab providing quick diagnostic commands (`url`, `status`, `health`, `sessions`, `server`, `port`, `heal-db`, `user`, `storage`, `logs`) and a redacted shell fallback for fixing connection or server issues on-device.
-- **Offline Library Cache & Stronger Recovery**: Cached library browsing and artwork when Jellyfin is stopped, selective `v3` backups with SAF support, scheduled auto-backups, automatic reinstall recovery for databases/plugins, and Jellyfin-native playback progress preservation.
-- **Faster Setup & Reliability**: Leaner runtime packaging and faster repeat setup checks, automatic database health verification, network-change recovery, and cleaner Home-screen widget and notification actions.
+- **Standalone Jellyfin-Only App:** Removed bundled companion services (Radarr, Sonarr, Prowlarr, Jackett, Transmission, Bazarr, Seerr, and Lidarr) for a much leaner, simpler server host.
+- **Redesigned OLED UI & Setup:** Minimal pure-black 3-tab shell (`Home`, `Logs`, `Settings`), logo-first Runtime Setup screen with live install animation and full permission visibility, consistent buttons and toggles, color-coded About screen, and a live 1-second server uptime ticker.
+- **Quick Connect Camera Scanner (OCR + QR):** Added `Connect Device` in the top-right header with simultaneous on-device numeric OCR and QR scanning, aligned viewfinder cropping, contrast-enhanced second-pass digit reading, manual pinch and slider zoom, gentle auto-zoom with focus settle, auto-retry, manual entry fallback, auto-return to Home after connecting, and a hosted `Connected Devices` list.
+- **Upgraded Playback Monitoring & Diagnostics:** Expanded `Now Playing` card docked above Home server controls and a matching `Device Detail` view showing playback mode, stream conversions (including HDR/Dolby Vision to SDR), aspect ratio, transcoding reasons, semantic codec colors, and smooth 1-second live elapsed/remaining tickers.
+- **Unified Adaptive Notification:** Consolidated into a single ongoing lockscreen-visible notification with transparent native-adaptive styling, rounded portrait poster artwork, color-coded playback details, live progress, and library scan status.
+- **Multi-Path Library Manager & Refined Media Storage:** Create or remove Jellyfin libraries and manage multiple folder paths per library directly inside `Media Storage` whether Jellyfin is online or offline (auto-syncs and scans when online), with cleaner drive cards, capacity bars, folder previews, hidden storage access card when granted, once-per-launch app-open scans, and live scan progress across Media Storage, Home (explaining when Restart is paused), and the ongoing notification.
+- **Background MKV Repair & Library Health Check:** Consolidated into one tool inside `Media Importer` powered by a foreground service with WakeLock support, accurate live remux progress tracking (zero-re-encode stream copy preserving original codecs), and recursive health scans (`Healthy`, `Warning`, `Broken`) that also run automatically after a successful Home `Scan Library`.
+- **Logs Terminal Mode:** Toggleable `TERM` mode inside Tab 2 offering diagnostic commands (`url`, `status`, `health`, `sessions`, `server`, `port`, `heal-db`, `user`, `storage`, `logs`) plus a redacted shell fallback for troubleshooting directly on-device.
+- **Offline Library Cache & Recovery:** Browse cached libraries and artwork when Jellyfin is stopped, create selective `v3` backups with SAF folder selection, schedule auto-backups, recover databases and plugins after reinstall, and preserve native Jellyfin playback progress.
+- **Faster Setup & Reliability:** Leaner runtime packaging, faster repeat setup checks, automatic database health checks, network-change recovery, and updated Quick Settings tile and Home-screen widget controls.
 
-## Requirements
+---
 
-| Requirement | Details |
-| :--- | :--- |
-| Architecture | ARM64 (`arm64-v8a`) |
-| Android Version | Android 5.0+ (API 21 min, API 28 target, API 36 compile) |
-| Install Location | Internal storage |
+## Quick Start
 
-> [!TIP]
-> Transcoding runs in software on CPU; Direct Play is recommended for smooth playback of high-bitrate and 4K/HDR media.
+### Prerequisites
+- **Device:** 64-bit ARM (`arm64-v8a` / ARMv8)
+- **Android:** Android 5.0+ (API 21 min, API 28 target, API 36 compile; Android 11–16 recommended)
+- **Memory:** 3 GB RAM minimum (4 GB+ recommended)
+- **Default Port:** `8096` (HTTP on loopback and local LAN)
 
-## Installation
+> **Playback note:** Transcoding runs in software on CPU. Direct Play is recommended for smooth playback of high-bitrate and 4K/HDR media.
 
+### Installation
 1. Download a build from [Releases](https://github.com/Suz41/Fishbowl/releases) or [Actions](https://github.com/Suz41/Fishbowl/actions).
-2. Install the APK on an ARM64 Android device.
-3. Open Fishbowl, complete the initial runtime setup, and grant requested permissions.
-4. Start Jellyfin Server and connect via the local or LAN address shown in the app (default port `8096`).
+2. Install the APK on a compatible ARM64 Android device and grant requested permissions:
+   - **All-Files Access:** Required to index and manage media libraries on shared storage.
+   - **Notifications:** Required to show server status, live playback, scan, and repair notifications.
+   - **Battery Optimization Exemption:** Set battery usage to **Unrestricted** for reliable background hosting.
+   - **Camera (optional):** Requested only when scanning TV Quick Connect codes.
+3. Open Fishbowl and let the initial runtime setup finish.
+4. Tap **Start Server**, then tap **Open Jellyfin** or connect from any Jellyfin client using the address shown in the app.
 
-Back up your Fishbowl data before installing development builds from `test/opt`.
+> Back up important Fishbowl data before installing development builds from `test/opt`.
 
-## Building From Source
-
-Requires JDK 17+, Android SDK/NDK matching the Gradle files, and the bundled Gradle Wrapper.
-
+### Building From Source
 ```bash
 git clone --branch test/opt https://github.com/Suz41/Fishbowl.git
 cd Fishbowl
@@ -80,17 +79,49 @@ cd Fishbowl
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
 ```
+Debug APKs are generated in `app/build/outputs/apk/debug/`.
 
-Debug APKs are written to `app/build/outputs/apk/debug/`.
+---
 
-## Privacy & Security
+## Disclaimers & Disclosures
 
-- Runs locally on your device with no Fishbowl-operated cloud service.
-- Do not expose port `8096` directly to the public internet without proper network protection.
-- Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
+> [!WARNING]
+> **Lawful Media & Anti-Piracy Policy**
+>
+> Fishbowl is a personal media-server hosting utility intended solely for lawful home-network use with self-owned, personal, Creative Commons, or public-domain media. It does not provide, host, index, distribute, or endorse pirated media, torrents, or unauthorized access to copyrighted content. Users are solely responsible for complying with all applicable copyright and intellectual property laws in their jurisdiction.
 
-## Maintainer & License
+> [!IMPORTANT]
+> **AI-Assisted Development Disclosure**
+>
+> Parts of Fishbowl's code, bug fixes, refactoring, tests, and documentation are developed with the assistance of AI tools (including Google DeepMind Antigravity and Gemini CLI). All changes undergo maintainer review, automated unit testing, and testing on physical ARM64 Android devices.
 
-Maintained by **Sujal Achari** ([@Suz41](https://github.com/Suz41)).
+> [!NOTE]
+> **Privacy & Security**
+>
+> Fishbowl runs locally with no Fishbowl-operated cloud service. The optional Quick Connect camera scanner uses Google ML Kit on-device models (see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for Google's ML Kit terms regarding diagnostic metrics). Avoid exposing port `8096` directly to the public internet without proper network security, and report vulnerabilities privately via [SECURITY.md](SECURITY.md).
 
-Original Fishbowl code is licensed under **GPL-3.0-only** — see [LICENSE](LICENSE), [COPYRIGHT.md](COPYRIGHT.md), and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for third-party notices (including Jellyfin, Termux packages, .NET, FFmpeg, AndroidX, CameraX, ML Kit, Apache Commons Compress, and XZ for Java).
+---
+
+## Credits & Acknowledgements
+
+Fishbowl builds on the work of the following projects and libraries:
+
+- **[Jellyfin Project](https://jellyfin.org):** Media streaming server core (`12.4.0`, GPL-2.0).
+- **[Microsoft .NET](https://dotnet.microsoft.com):** ARM64 .NET runtime (`10.0.12`, MIT).
+- **[Jellyfin FFmpeg](https://github.com/jellyfin/jellyfin-ffmpeg):** Media probing, remuxing, and transcoding (`7.1.4-Jellyfin`, LGPL-2.1+ / GPL-2.0+).
+- **[Termux Packages](https://github.com/termux/termux-packages):** ARM64 Android Bionic userland libraries (SQLite, OpenSSL, ICU, FreeType, Fontconfig).
+- **[AndroidX](https://developer.android.com/jetpack/androidx) & [Material Components](https://github.com/material-components/material-components-android):** Core Android platform, UI, and CameraX `1.4.2` libraries (Apache-2.0).
+- **[Google ML Kit](https://developers.google.com/ml-kit):** On-device Text Recognition (`16.0.1`) and Barcode Scanning (`17.3.0`) for Quick Connect (Google ML Kit Terms of Service).
+- **[Kotlin](https://kotlinlang.org):** Kotlin standard library (`2.1.20`, Apache-2.0).
+- **[Apache Commons Compress](https://commons.apache.org/proper/commons-compress/):** Archive handling (`1.28.0`, Apache-2.0).
+- **[XZ for Java](https://tukaani.org/xz/java.html):** XZ decompression (`1.12`, 0BSD / Public Domain).
+
+---
+
+## License & Project Status
+
+- **Project License:** Original Fishbowl code is licensed under the **GNU General Public License, version 3 only (`GPL-3.0-only`)** — see [LICENSE](LICENSE).
+- **Copyright:** Copyright (C) 2026 Sujal Achari and Fishbowl contributors — see [COPYRIGHT.md](COPYRIGHT.md).
+- **Third-Party Notices:** Complete component licenses, upstream source links, and trademark disclaimers are maintained in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Third-party components remain governed by their own licenses.
+- **Affiliation:** Independent community project, not affiliated with, endorsed by, or sponsored by Jellyfin, Microsoft, Termux, or Google LLC.
+- **Maintainer:** **Sujal Achari** ([@Suz41](https://github.com/Suz41)).
