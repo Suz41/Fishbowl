@@ -208,13 +208,9 @@ object FishbowlTerminalEngine {
         val startMs = controller.serverStartTimeMs
         if (startMs > 0L && state == JellyfinController.State.RUNNING) {
             val sec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
-            appendLine("Uptime:      ${sec}s")
+            append("Uptime:      ${sec}s")
         } else {
-            appendLine("Uptime:      0s")
-        }
-        val bench = controller.lastStartupBench
-        if (!bench.isNullOrBlank()) {
-            append("Last bench:  $bench")
+            append("Uptime:      0s")
         }
     }
 

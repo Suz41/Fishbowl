@@ -97,3 +97,34 @@ data class StorageCheckResult(
     val requiredBytes: Long,
     val message: String
 )
+
+enum class LibraryHealthStatus {
+    HEALTHY,
+    WARNING,
+    BROKEN
+}
+
+data class LibraryFileHealthItem(
+    val file: File,
+    val displayName: String,
+    val relativePath: String,
+    val category: String,
+    val sizeBytes: Long,
+    val extension: String,
+    val status: LibraryHealthStatus,
+    val issueSummary: String,
+    val seekHeadHealthy: Boolean? = null,
+    val canRepairContainer: Boolean = false,
+    val inspectionReport: MkvInspectionReport? = null
+)
+
+data class LibraryHealthReport(
+    val scannedAtMs: Long,
+    val totalFiles: Int,
+    val healthyCount: Int,
+    val warningCount: Int,
+    val brokenCount: Int,
+    val items: List<LibraryFileHealthItem>,
+    val scannedRoots: List<String> = emptyList(),
+    val cancelled: Boolean = false
+)

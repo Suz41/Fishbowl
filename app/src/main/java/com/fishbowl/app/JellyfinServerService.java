@@ -47,10 +47,71 @@ public class JellyfinServerService extends Service implements JellyfinController
     private static final String LEGACY_PLAYBACK_CHANNEL_ID = "fishbowl_playback_monitor";
     private static final int    NOTIFICATION_ID       = 1001;
     private static final int    LEGACY_PLAYBACK_NOTIF_ID = 1002;
-    private static final long   PLAYBACK_POLL_ACTIVE_MS = 10_000L;
-    private static final long   PLAYBACK_POLL_IDLE_MS   = 20_000L;
+    private static final long   PLAYBACK_POLL_ACTIVE_MS = 5_000L;
+    private static final long   PLAYBACK_POLL_IDLE_MS   = 15_000L;
     private volatile boolean playbackMonitorActive = false;
+    private volatile boolean lastWasRunning = false;
+    private volatile long lastScanNotifUpdateMs = 0L;
+    private volatile int lastScanNotifPct = Integer.MIN_VALUE;
+    private final com.fishbowl.app.jellyfin.PendingLibraryStore.LiveStatusListener scanNotifListener =
+            this::onLibraryScanStatusChanged;
+
+    private void onLibraryScanStatusChanged(com.fishbowl.app.jellyfin.PendingLibraryStore.LiveScanStatus status) {
+        if (controller == null || !controller.isRunning()) return;
+        java.util.List<com.fishbowl.app.devices.PlaybackSession> playing = activePlaybackSessions;
+        if (playing != null && !playing.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        if (status.getActive()) {
+            int pct = status.getPercent();
+            boolean pctJump = pct >= 0 && lastScanNotifPct >= 0 && Math.abs(pct - lastScanNotifPct) >= 2;
+            if (lastScanNotifPct != Integer.MIN_VALUE && !pctJump && (now - lastScanNotifUpdateMs) < 450L) {
+                return;
+            }
+            lastScanNotifUpdateMs = now;
+            lastScanNotifPct = pct;
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null && canPostNotifications()) {
+                nm.notify(NOTIFICATION_ID, buildLibraryScanNotification(status));
+            }
+        } else {
+            lastScanNotifPct = Integer.MIN_VALUE;
+            lastScanNotifUpdateMs = 0L;
+            updateNotificationState();
+        }
+    }
     private volatile java.util.List<com.fishbowl.app.devices.PlaybackSession> activePlaybackSessions = java.util.Collections.emptyList();
+    private volatile String notifAnchorKey = "";
+    private volatile long notifAnchorTicks = 0L;
+    private volatile long notifAnchorElapsedMs = 0L;
+    private volatile String cachedNotifPosterId = null;
+    private volatile String cachedNotifPosterTag = null;
+    private volatile android.graphics.Bitmap cachedNotifPortraitBmp = null;
+    private volatile android.graphics.Bitmap cachedNotifSquareBmp = null;
+    private final Runnable notificationTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!playbackMonitorActive || controller == null || !controller.isRunning()) return;
+            java.util.List<com.fishbowl.app.devices.PlaybackSession> snap = activePlaybackSessions;
+            if (snap.size() != 1) return;
+            com.fishbowl.app.devices.PlaybackSession pb = snap.get(0);
+            if (pb.isPaused()) return;
+            if (!isScreenInteractive()) {
+                lockHandler.postDelayed(this, 2000L);
+                return;
+            }
+            long nowMs = android.os.SystemClock.elapsedRealtime();
+            long elapsedMs = Math.max(0L, Math.min(60_000L, nowMs - notifAnchorElapsedMs));
+            long liveTicks = notifAnchorTicks + (elapsedMs * (com.fishbowl.app.ui.HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L));
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null && canPostNotifications()) {
+                    nm.notify(NOTIFICATION_ID, buildUnifiedPlaybackNotification(snap, liveTicks));
+                }
+            } catch (Throwable ignored) {}
+            long delayMs = Math.max(250L, Math.min(1000L, 1000L - (nowMs % 1000L)));
+            lockHandler.postDelayed(this, delayMs);
+        }
+    };
     private final Runnable playbackPollRunnable = new Runnable() {
         @Override
         public void run() {
@@ -131,6 +192,7 @@ public class JellyfinServerService extends Service implements JellyfinController
         controller.setContext(getApplicationContext());
         controller.addListener(this);
         registerNetworkMonitor();
+        com.fishbowl.app.jellyfin.PendingLibraryStore.addLiveStatusListener(scanNotifListener);
         PasswordResetManager.getInstance(getApplicationContext()).startMonitoring();
         promoteToForeground(buildNotification("Jellyfin Server", "Starting...", false));
     }
@@ -209,6 +271,7 @@ public class JellyfinServerService extends Service implements JellyfinController
     @Override
     public void onDestroy() {
         stopPlaybackMonitoring();
+        com.fishbowl.app.jellyfin.PendingLibraryStore.removeLiveStatusListener(scanNotifListener);
         unregisterNetworkMonitor();
         networkExecutor.shutdownNow();
         controller.removeListener(this);
@@ -302,8 +365,12 @@ public class JellyfinServerService extends Service implements JellyfinController
 
                 Notification notification;
                 java.util.List<com.fishbowl.app.devices.PlaybackSession> playing = activePlaybackSessions;
+                com.fishbowl.app.jellyfin.PendingLibraryStore.LiveScanStatus scanStatus =
+                        com.fishbowl.app.jellyfin.PendingLibraryStore.getLiveStatus();
                 if (jfRunning && playing != null && !playing.isEmpty()) {
                     notification = buildUnifiedPlaybackNotification(playing);
+                } else if (jfRunning && scanStatus.getActive()) {
+                    notification = buildLibraryScanNotification(scanStatus);
                 } else {
                     notification = buildNotification(title, shortText, expandedText, subText, iconRes, jfRunning, jfRunning, isInitializing, isFailed);
                 }
@@ -311,7 +378,14 @@ public class JellyfinServerService extends Service implements JellyfinController
                 promoteToForeground(notification);
                 if (jfRunning) {
                     startPlaybackMonitoring();
+                    if (!lastWasRunning) {
+                        lastWasRunning = true;
+                        com.fishbowl.app.jellyfin.PendingLibraryStore.triggerAutoSyncAndScanAsync(
+                                getApplicationContext(), "server_start"
+                        );
+                    }
                 } else {
+                    lastWasRunning = false;
                     stopPlaybackMonitoring();
                 }
                 com.fishbowl.app.widget.FishbowlWidgetProvider.updateAllWidgets(getApplicationContext());
@@ -492,6 +566,53 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     // -- Notification helpers --------------------------------------------------
 
+    private Notification buildLibraryScanNotification(com.fishbowl.app.jellyfin.PendingLibraryStore.LiveScanStatus status) {
+        Intent storageIntent = new Intent(this, JellyfinStorageActivity.class);
+        storageIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pi = PendingIntent.getActivity(
+                this, 20, storageIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Intent stopIntent = new Intent(this, JellyfinServerService.class);
+        stopIntent.setAction(ACTION_STOP);
+        PendingIntent stopPi = PendingIntent.getService(
+                this, 1, stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        int pct = status.getPercent();
+        boolean indeterminate = pct <= 0;
+        String title = status.isSyncingLibs() ? "Syncing Jellyfin Libraries" : "Scanning Jellyfin Library";
+        String body = status.getMessage().isEmpty() ? "Updating media library..." : status.getMessage();
+        String sub = indeterminate ? (status.isSyncingLibs() ? "Syncing" : "Scanning") : (pct + "%");
+
+        Notification publicVersion = new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSmallIcon(R.drawable.ic_notification_jellyfin)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                .build();
+
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSubText(sub)
+                .setSmallIcon(R.drawable.ic_notification_jellyfin)
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setColor(0xFFFACC15)
+                .setProgress(100, Math.max(0, Math.min(100, pct)), indeterminate)
+                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setPublicVersion(publicVersion)
+                .addAction(R.drawable.ic_stop, "Stop", stopPi)
+                .build();
+    }
+
     private Notification buildNotification(String title, String text, boolean isRunning) {
         return buildNotification(title, text, null, isRunning ? "Online" : "Starting", R.drawable.ic_notification_jellyfin, isRunning, isRunning, false, false);
     }
@@ -633,8 +754,23 @@ public class JellyfinServerService extends Service implements JellyfinController
     private void stopPlaybackMonitoring() {
         playbackMonitorActive = false;
         activePlaybackSessions = java.util.Collections.emptyList();
+        notifAnchorKey = "";
+        cachedNotifPosterId = null;
+        cachedNotifPosterTag = null;
+        cachedNotifPortraitBmp = null;
+        cachedNotifSquareBmp = null;
         lockHandler.removeCallbacks(playbackPollRunnable);
+        lockHandler.removeCallbacks(notificationTickRunnable);
         cancelLegacyPlaybackNotification();
+    }
+
+    private boolean isScreenInteractive() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
     private void cancelLegacyPlaybackNotification() {
@@ -675,14 +811,44 @@ public class JellyfinServerService extends Service implements JellyfinController
             boolean changedFromEmpty = activePlaybackSessions.isEmpty() != active.isEmpty();
             activePlaybackSessions = active;
             if (active.isEmpty()) {
+                lockHandler.removeCallbacks(notificationTickRunnable);
+                notifAnchorKey = "";
                 if (changedFromEmpty) {
                     updateNotificationState();
                 }
             } else {
                 hasActive = true;
+                Long overrideTicks = null;
+                if (active.size() == 1) {
+                    com.fishbowl.app.devices.PlaybackSession pb = active.get(0);
+                    long nowMs = android.os.SystemClock.elapsedRealtime();
+                    String key = pb.getSessionId() + ":" + pb.getMediaTitle();
+                    if (key.equals(notifAnchorKey) && !pb.isPaused()) {
+                        long predicted = notifAnchorTicks + (Math.max(0L, nowMs - notifAnchorElapsedMs)
+                                * (com.fishbowl.app.ui.HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L));
+                        if (Math.abs(pb.getPositionTicks() - predicted) > 3L * com.fishbowl.app.ui.HomeJellyfinFormatter.TICKS_PER_SECOND) {
+                            notifAnchorTicks = pb.getPositionTicks();
+                            notifAnchorElapsedMs = nowMs;
+                        }
+                        overrideTicks = notifAnchorTicks + (Math.max(0L, nowMs - notifAnchorElapsedMs)
+                                * (com.fishbowl.app.ui.HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L));
+                    } else {
+                        notifAnchorKey = key;
+                        notifAnchorTicks = pb.getPositionTicks();
+                        notifAnchorElapsedMs = nowMs;
+                        overrideTicks = pb.getPositionTicks();
+                    }
+                    lockHandler.removeCallbacks(notificationTickRunnable);
+                    if (!pb.isPaused()) {
+                        lockHandler.postDelayed(notificationTickRunnable, 1000L);
+                    }
+                } else {
+                    lockHandler.removeCallbacks(notificationTickRunnable);
+                    notifAnchorKey = "";
+                }
                 NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
                 if (nm != null) {
-                    nm.notify(NOTIFICATION_ID, buildUnifiedPlaybackNotification(active));
+                    nm.notify(NOTIFICATION_ID, buildUnifiedPlaybackNotification(active, overrideTicks));
                 }
             }
         } catch (Throwable t) {
@@ -696,7 +862,26 @@ public class JellyfinServerService extends Service implements JellyfinController
         }
     }
 
-    private Notification buildUnifiedPlaybackNotification(java.util.List<com.fishbowl.app.devices.PlaybackSession> sessions) {
+    private Notification buildUnifiedPlaybackNotification(
+            java.util.List<com.fishbowl.app.devices.PlaybackSession> sessions
+    ) {
+        Long overrideTicks = null;
+        if (sessions.size() == 1) {
+            com.fishbowl.app.devices.PlaybackSession pb = sessions.get(0);
+            String key = pb.getSessionId() + ":" + pb.getMediaTitle();
+            if (key.equals(notifAnchorKey) && !pb.isPaused()) {
+                long nowMs = android.os.SystemClock.elapsedRealtime();
+                overrideTicks = notifAnchorTicks + (Math.max(0L, Math.min(60_000L, nowMs - notifAnchorElapsedMs))
+                        * (com.fishbowl.app.ui.HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L));
+            }
+        }
+        return buildUnifiedPlaybackNotification(sessions, overrideTicks);
+    }
+
+    private Notification buildUnifiedPlaybackNotification(
+            java.util.List<com.fishbowl.app.devices.PlaybackSession> sessions,
+            Long overridePositionTicks
+    ) {
         Intent stopIntent = new Intent(this, JellyfinServerService.class);
         stopIntent.setAction(ACTION_STOP);
         PendingIntent stopPi = PendingIntent.getService(
@@ -716,34 +901,76 @@ public class JellyfinServerService extends Service implements JellyfinController
                     this, 10, detailIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
+            int uiNightMask = getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            boolean isLightShade = (uiNightMask == android.content.res.Configuration.UI_MODE_NIGHT_NO);
+
             String modeLabel = pb.isPaused() ? "PAUSED" : pb.getOverallMode().getLabel().toUpperCase(java.util.Locale.ROOT);
-            int modeColor = pb.isPaused() ? com.fishbowl.app.devices.PlaybackSession.COLOR_TRANSCODING : pb.getOverallMode().getColorHex();
-            String remText = "Unknown".equals(pb.getRemainingLabel()) ? "" : " · Rem " + pb.getRemainingLabel();
-            String timeLine = pb.getPositionLabel() + " / " + pb.getDurationLabel() + " · " + pb.getProgressPercent() + "%" + remText;
+            int modeColor;
+            if (isLightShade) {
+                modeColor = (pb.isPaused() || pb.getOverallMode() == com.fishbowl.app.devices.PlaybackSession.PlaybackMode.TRANSCODING)
+                        ? 0xFFB45309
+                        : (pb.getOverallMode() == com.fishbowl.app.devices.PlaybackSession.PlaybackMode.DIRECT_STREAM
+                        ? 0xFF0369A1
+                        : 0xFF15803D);
+            } else {
+                modeColor = pb.isPaused() ? com.fishbowl.app.devices.PlaybackSession.COLOR_TRANSCODING : pb.getOverallMode().getColorHex();
+            }
+            Long totalTicks = pb.getDurationTicks();
+            long rawPosTicks = overridePositionTicks != null ? overridePositionTicks : pb.getPositionTicks();
+            long cappedPosTicks = (totalTicks != null && totalTicks > 0L)
+                    ? Math.max(0L, Math.min(rawPosTicks, totalTicks))
+                    : Math.max(0L, rawPosTicks);
+            String livePosLabel = com.fishbowl.app.ui.HomeJellyfinFormatter.formatTicksHms(cappedPosTicks);
+            String liveDurLabel = (totalTicks != null && totalTicks > 0L)
+                    ? com.fishbowl.app.ui.HomeJellyfinFormatter.formatTicksHms(totalTicks)
+                    : pb.getDurationLabel();
+            int permille = com.fishbowl.app.ui.HomeJellyfinFormatter.formatProgressPermille(cappedPosTicks, totalTicks);
+            int livePct = Math.max(0, Math.min(100, permille / 10));
+            String liveRemLabel = (totalTicks != null && totalTicks > 0L)
+                    ? com.fishbowl.app.ui.HomeJellyfinFormatter.formatTicksHms(Math.max(0L, totalTicks - cappedPosTicks))
+                    : "Unknown";
+            String remText = "Unknown".equals(liveRemLabel) ? "" : " · Rem " + liveRemLabel;
+            String timeLine = livePosLabel + " / " + liveDurLabel + " · " + livePct + "%" + remText;
             String deviceLine = pb.getDeviceName() + " · " + pb.getClientName();
-            CharSequence coloredSpecs = pb.coloredTechnicalSummary();
-            CharSequence coloredConv = pb.conversionSummaryColored();
+            CharSequence coloredSpecs = pb.coloredTechnicalSummary(isLightShade);
+            CharSequence coloredConv = pb.conversionSummaryColored(isLightShade);
             String line1 = pb.getDeviceName() + " · " + (pb.isPaused() ? "Paused" : pb.getOverallMode().getLabel()) + remText;
 
             android.graphics.Bitmap portraitPoster = null;
             android.graphics.Bitmap squarePoster = null;
-            if (pb.getPosterItemId() != null && !pb.getPosterItemId().isEmpty()) {
-                portraitPoster = com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterPortraitSync(
-                        getApplicationContext(),
-                        pb.getPosterItemId(),
-                        pb.getPosterImageTag(),
-                        180,
-                        270
-                );
-                squarePoster = com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterSync(
-                        getApplicationContext(),
-                        pb.getPosterItemId(),
-                        pb.getPosterImageTag(),
-                        192
-                );
+            String posterId = pb.getPosterItemId();
+            String posterTag = pb.getPosterImageTag();
+            if (posterId != null && !posterId.isEmpty()) {
+                if (Objects.equals(posterId, cachedNotifPosterId)
+                        && Objects.equals(posterTag, cachedNotifPosterTag)
+                        && cachedNotifPortraitBmp != null && !cachedNotifPortraitBmp.isRecycled()) {
+                    portraitPoster = cachedNotifPortraitBmp;
+                    squarePoster = cachedNotifSquareBmp;
+                } else {
+                    portraitPoster = roundBitmapCorners(
+                            com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterPortraitSync(
+                                    getApplicationContext(),
+                                    posterId,
+                                    posterTag,
+                                    180,
+                                    270
+                            ),
+                            16f
+                    );
+                    squarePoster = com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterSync(
+                            getApplicationContext(),
+                            posterId,
+                            posterTag,
+                            192
+                    );
+                    cachedNotifPosterId = posterId;
+                    cachedNotifPosterTag = posterTag;
+                    cachedNotifPortraitBmp = portraitPoster;
+                    cachedNotifSquareBmp = squarePoster;
+                }
             }
 
-            int permille = Math.max(0, Math.min(1000, pb.getProgressPermille()));
             int activeBarId = (pb.isPaused() || pb.getOverallMode() == com.fishbowl.app.devices.PlaybackSession.PlaybackMode.TRANSCODING)
                     ? R.id.np_progress_yellow
                     : (pb.getOverallMode() == com.fishbowl.app.devices.PlaybackSession.PlaybackMode.DIRECT_STREAM
@@ -755,7 +982,7 @@ public class JellyfinServerService extends Service implements JellyfinController
             compactRv.setTextViewText(R.id.np_mode, modeLabel);
             compactRv.setTextColor(R.id.np_mode, modeColor);
             compactRv.setTextViewText(R.id.np_specs, coloredConv != null ? coloredConv : coloredSpecs);
-            compactRv.setTextViewText(R.id.np_time, pb.getPositionLabel() + " / " + pb.getDurationLabel() + remText);
+            compactRv.setTextViewText(R.id.np_time, livePosLabel + " / " + liveDurLabel + remText);
             compactRv.setViewVisibility(R.id.np_progress_green, android.view.View.GONE);
             compactRv.setViewVisibility(R.id.np_progress_blue, android.view.View.GONE);
             compactRv.setViewVisibility(R.id.np_progress_yellow, android.view.View.GONE);
@@ -870,6 +1097,24 @@ public class JellyfinServerService extends Service implements JellyfinController
                     .addAction(R.drawable.ic_open_in_browser, "Open", webPi)
                     .addAction(R.drawable.ic_stop, "Stop", stopPi)
                     .build();
+        }
+    }
+
+    private android.graphics.Bitmap roundBitmapCorners(android.graphics.Bitmap src, float radiusPx) {
+        if (src == null || src.isRecycled()) return null;
+        try {
+            int w = src.getWidth();
+            int h = src.getHeight();
+            android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(out);
+            android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            android.graphics.RectF rect = new android.graphics.RectF(0f, 0f, w, h);
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, paint);
+            paint.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN));
+            canvas.drawBitmap(src, 0f, 0f, paint);
+            return out;
+        } catch (Throwable ignored) {
+            return src;
         }
     }
 

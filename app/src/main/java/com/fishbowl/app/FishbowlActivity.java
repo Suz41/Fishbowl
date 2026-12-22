@@ -107,6 +107,7 @@ public final class FishbowlActivity extends AppCompatActivity
     private boolean hasStartedInitialStorageInit = false;
     private boolean skipFirstResumeOrphanSweep = true;
     private boolean hasReconciledOnStart = false;
+    private boolean hasTriggeredAppOpenScan = false;
     private volatile boolean userDeclinedStartupRecovery = false;
     private volatile boolean startupRecoveryPromptOpen = false;
     private final ExecutorService bgExecutor = Executors.newFixedThreadPool(3, new ThreadFactory() {
@@ -392,6 +393,15 @@ public final class FishbowlActivity extends AppCompatActivity
             showSetupOverlay(false);
         }
         coordinateStartupRecoveryAndLaunch();
+
+        if (!hasTriggeredAppOpenScan
+                && controller != null
+                && controller.getState() == JellyfinController.State.RUNNING) {
+            hasTriggeredAppOpenScan = true;
+            com.fishbowl.app.jellyfin.PendingLibraryStore.triggerAutoSyncAndScanAsync(
+                    getApplicationContext(), "app_open"
+            );
+        }
     }
 
     @Override

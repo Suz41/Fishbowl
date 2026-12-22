@@ -2,20 +2,20 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/notif_np_bg"
+    android:background="@android:color/transparent"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="8dp"
-    android:paddingTop="6dp"
-    android:paddingEnd="10dp"
-    android:paddingBottom="6dp">
+    android:paddingStart="0dp"
+    android:paddingTop="2dp"
+    android:paddingEnd="2dp"
+    android:paddingBottom="2dp">
 
     <ImageView
         android:id="@+id/np_poster"
         android:layout_width="36dp"
         android:layout_height="50dp"
         android:layout_marginEnd="10dp"
-        android:background="#000000"
+        android:background="@android:color/transparent"
         android:contentDescription="Poster"
         android:scaleType="centerCrop" />
 
@@ -33,15 +33,14 @@
 
             <TextView
                 android:id="@+id/np_title"
+                style="@style/TextAppearance.Compat.Notification.Title"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
+                android:layout_marginEnd="8dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:fontFamily="sans-serif-medium"
                 android:maxLines="1"
-                android:textColor="#F4F4F5"
-                android:textSize="13sp"
+                android:textSize="13.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -55,13 +54,13 @@
 
         <TextView
             android:id="@+id/np_specs"
+            style="@style/TextAppearance.Compat.Notification.Line2"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:fontFamily="monospace"
             android:maxLines="1"
-            android:textColor="#A1A1AA"
             android:textSize="9.5sp" />
 
         <FrameLayout
@@ -99,13 +98,13 @@
 
         <TextView
             android:id="@+id/np_time"
+            style="@style/TextAppearance.Compat.Notification.Info"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:fontFamily="monospace"
             android:maxLines="1"
-            android:textColor="#71717A"
-            android:textSize="9sp" />
+            android:textSize="9.5sp" />
     </LinearLayout>
 </LinearLayout>

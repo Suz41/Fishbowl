@@ -63,8 +63,15 @@ class HomeJellyfinSections @JvmOverloads constructor(
     private var hasLoadedSeries = false
     private var cachedSeries: List<JellyfinApiClient.HomeMediaItem> = emptyList()
     private var cachedSessions: List<JellyfinApiClient.SessionInfo> = emptyList()
-    private var lastSessionsFetchedElapsedMs = 0L
+    private val sessionAnchors = HashMap<String, PositionAnchor>()
     private val expandedSessionIds = HashSet<String>()
+
+    private data class PositionAnchor(
+        val itemKey: String,
+        val baseTicks: Long,
+        val anchorElapsedMs: Long,
+        val isPaused: Boolean
+    )
 
     // Smooth 1s playback progress ticker while active playback is running
     private val nowPlayingRenderers = ArrayList<NowPlayingCardHolder>()
@@ -72,20 +79,16 @@ class HomeJellyfinSections @JvmOverloads constructor(
         override fun run() {
             if (activity.isFinishing || activity.isDestroyed) return
             var anyPlaying = false
-            val elapsedSincePollMs = if (lastSessionsFetchedElapsedMs > 0L) {
-                (android.os.SystemClock.elapsedRealtime() - lastSessionsFetchedElapsedMs).coerceIn(0L, 12_000L)
-            } else {
-                0L
-            }
+            val nowMs = android.os.SystemClock.elapsedRealtime()
             for (holder in nowPlayingRenderers) {
                 val np = holder.nowPlaying
                 val isPaused = holder.isPaused
                 if (!isPaused) anyPlaying = true
-                val baseTicks = holder.basePositionTicks
+                val elapsedSinceAnchorMs = (nowMs - holder.anchorElapsedMs).coerceIn(0L, 60_000L)
                 val interpolatedTicks = if (isPaused) {
-                    baseTicks
+                    holder.basePositionTicks
                 } else {
-                    baseTicks + (elapsedSincePollMs * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
+                    holder.basePositionTicks + (elapsedSinceAnchorMs * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
                 }
                 val totalTicks = np.runTimeTicks
                 val cappedTicks = if (totalTicks != null && totalTicks > 0L) {
@@ -109,7 +112,8 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 holder.progressBar.progress = permille
             }
             if (anyPlaying) {
-                mainHandler.postDelayed(this, 1000L)
+                val delayMs = (1000L - (nowMs % 1000L)).coerceIn(250L, 1000L)
+                mainHandler.postDelayed(this, delayMs)
             }
         }
     }
@@ -117,6 +121,7 @@ class HomeJellyfinSections @JvmOverloads constructor(
     private data class NowPlayingCardHolder(
         val nowPlaying: JellyfinApiClient.NowPlayingInfo,
         val basePositionTicks: Long,
+        val anchorElapsedMs: Long,
         val isPaused: Boolean,
         val progressBar: ProgressBar,
         val elapsedText: TextView,
@@ -186,14 +191,13 @@ class HomeJellyfinSections @JvmOverloads constructor(
             }
         }
         cachedSessions = deduped
-        lastSessionsFetchedElapsedMs = android.os.SystemClock.elapsedRealtime()
         renderDevices(deduped)
         renderNowPlaying(deduped)
     }
 
     fun clearLiveRuntimeSessions() {
         cachedSessions = emptyList()
-        lastSessionsFetchedElapsedMs = 0L
+        sessionAnchors.clear()
         mainHandler.removeCallbacks(tickerRunnable)
         renderDevices(emptyList())
         renderNowPlaying(emptyList())
@@ -671,10 +675,52 @@ class HomeJellyfinSections @JvmOverloads constructor(
             card.addView(footerBar)
             card.addView(detailsContainer)
 
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val itemKey = "${np.itemId}:${np.name}"
+            val prevAnchor = sessionAnchors[sessionKey]
+            val resolvedAnchor = if (
+                prevAnchor != null &&
+                prevAnchor.itemKey == itemKey &&
+                !prevAnchor.isPaused &&
+                !isPaused
+            ) {
+                val predictedTicks = prevAnchor.baseTicks +
+                    ((nowMs - prevAnchor.anchorElapsedMs).coerceAtLeast(0L) * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
+                // Keep smooth forward clock when Jellyfin Web sends slightly stale ticks (within 3s).
+                if (kotlin.math.abs(pb.positionTicks - predictedTicks) <= 3L * HomeJellyfinFormatter.TICKS_PER_SECOND) {
+                    prevAnchor
+                } else {
+                    PositionAnchor(itemKey, pb.positionTicks, nowMs, isPaused)
+                }
+            } else {
+                PositionAnchor(itemKey, pb.positionTicks, nowMs, isPaused)
+            }
+            sessionAnchors[sessionKey] = resolvedAnchor
+            val liveInitialTicks = if (isPaused) {
+                resolvedAnchor.baseTicks
+            } else {
+                resolvedAnchor.baseTicks + ((nowMs - resolvedAnchor.anchorElapsedMs).coerceAtLeast(0L) * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
+            }
+            val liveCappedTicks = if (pb.durationTicks != null && pb.durationTicks > 0L) {
+                liveInitialTicks.coerceIn(0L, pb.durationTicks)
+            } else {
+                liveInitialTicks.coerceAtLeast(0L)
+            }
+            val livePermille = HomeJellyfinFormatter.formatProgressPermille(liveCappedTicks, pb.durationTicks)
+            val livePct = (livePermille / 10).coerceIn(0, 100)
+            elapsedTv.text = "${HomeJellyfinFormatter.formatTicksHms(liveCappedTicks)} / ${pb.durationLabel} · $livePct%"
+            remainingTv.text = if (pb.durationTicks != null && pb.durationTicks > 0L) {
+                "Rem ${HomeJellyfinFormatter.formatTicksHms((pb.durationTicks - liveCappedTicks).coerceAtLeast(0L))}"
+            } else {
+                ""
+            }
+            progressBar.progress = livePermille
+
             nowPlayingRenderers.add(
                 NowPlayingCardHolder(
                     nowPlaying = np,
-                    basePositionTicks = pb.positionTicks,
+                    basePositionTicks = resolvedAnchor.baseTicks,
+                    anchorElapsedMs = resolvedAnchor.anchorElapsedMs,
                     isPaused = isPaused,
                     progressBar = progressBar,
                     elapsedText = elapsedTv,
@@ -684,6 +730,7 @@ class HomeJellyfinSections @JvmOverloads constructor(
             container.addView(card)
         }
         expandedSessionIds.retainAll(currentIds)
+        sessionAnchors.keys.retainAll(currentIds)
 
         if (anyUnpaused) {
             mainHandler.postDelayed(tickerRunnable, 1000L)
@@ -776,10 +823,15 @@ class HomeJellyfinSections @JvmOverloads constructor(
         addSpecLine("Subtitle", pb.subtitleMode.label, sColor)
 
         addMiniGroup("VIDEO")
-        addSpecLine("Source", "${pb.sourceVideo.codec} · ${pb.sourceVideo.resolution}")
-        addSpecLine("Aspect Ratio", pb.sourceVideo.aspectRatio)
+        addSpecLine("Source", "${pb.sourceVideo.codec} · ${pb.sourceVideo.resolution}", PlaybackSession.COLOR_VIDEO)
+        addSpecLine("Aspect Ratio", pb.sourceVideo.aspectRatio, PlaybackSession.COLOR_RES)
         addSpecLine("Details", listOf(pb.sourceVideo.container, pb.sourceVideo.bitrate, pb.sourceVideo.frameRate, pb.sourceVideo.bitDepth).filter { it != "Unknown" }.joinToString(" · ").ifEmpty { "Unknown" })
-        addSpecLine("HDR", pb.sourceVideo.hdrFormat, if (pb.sourceVideo.hdrFormat != "Unknown" && pb.sourceVideo.hdrFormat != "SDR") PlaybackSession.COLOR_HDR else UiStyle.COLOR_PRIMARY_TEXT)
+        val hdrLineColor = when {
+            pb.sourceVideo.hdrFormat == "Unknown" -> UiStyle.COLOR_MUTED_TEXT
+            pb.sourceVideo.hdrFormat == "SDR" -> PlaybackSession.COLOR_SDR
+            else -> PlaybackSession.COLOR_HDR
+        }
+        addSpecLine("HDR", pb.sourceVideo.hdrFormat, hdrLineColor)
         pb.outputVideo?.let { ov ->
             addSpecLine("Output", "${ov.codec} · ${ov.resolution} · ${ov.bitrate}", PlaybackSession.COLOR_TRANSCODING)
             ov.hdrConversionLabel?.let { hdrConv ->
@@ -797,7 +849,7 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
         addMiniGroup("SUBTITLE")
         addSpecLine("Track", pb.subtitle.trackLabel)
-        addSpecLine("Format", "${pb.subtitle.format} · ${pb.subtitle.sourceKind}")
+        addSpecLine("Format", "${pb.subtitle.format} · ${pb.subtitle.sourceKind}", if (pb.subtitle.format != "None" && pb.subtitle.format != "Unknown") sColor else UiStyle.COLOR_MUTED_TEXT)
 
         addMiniGroup("TRANSCODING & HW ACCEL")
         val hwStr = when (pb.hardwareAccel.enabled) {

@@ -140,14 +140,20 @@ data class PlaybackSession(
      * (video codec, HDR -> SDR tone-mapping, audio codec/channels, subtitle burn-in, or
      * container remux). Returns null for pure Direct Play when nothing is converted.
      */
-    fun conversionSummaryColored(): CharSequence? {
+    @JvmOverloads
+    fun conversionSummaryColored(lightBackground: Boolean = false): CharSequence? {
+        val cMuted = if (lightBackground) 0xFF52525B.toInt() else COLOR_MUTED
+        val cTranscode = if (lightBackground) 0xFFB45309.toInt() else COLOR_TRANSCODING
+        val cHdr = if (lightBackground) 0xFF7E22CE.toInt() else COLOR_HDR
+        val cDirectStream = if (lightBackground) 0xFF0369A1.toInt() else COLOR_DIRECT_STREAM
+        val cSubBurn = if (lightBackground) 0xFFBE123C.toInt() else COLOR_SUB_BURN
         val ssb = android.text.SpannableStringBuilder()
         fun appendPart(text: String, color: Int) {
             if (ssb.isNotEmpty()) {
                 val sep = ssb.length
                 ssb.append(" · ")
                 ssb.setSpan(
-                    android.text.style.ForegroundColorSpan(COLOR_MUTED),
+                    android.text.style.ForegroundColorSpan(cMuted),
                     sep,
                     ssb.length,
                     android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -166,9 +172,9 @@ data class PlaybackSession(
         val ov = outputVideo
         if (ov != null) {
             if (sourceVideo.codec != "Unknown" && ov.codec != "Unknown" && !sourceVideo.codec.equals(ov.codec, ignoreCase = true)) {
-                appendPart("${sourceVideo.codec} → ${ov.codec}", COLOR_TRANSCODING)
+                appendPart("${sourceVideo.codec} → ${ov.codec}", cTranscode)
             } else if (ov.codec != "Unknown") {
-                appendPart("Video → ${ov.codec}", COLOR_TRANSCODING)
+                appendPart("Video → ${ov.codec}", cTranscode)
             }
             ov.hdrConversionLabel?.let { hdrConv ->
                 val shortConv = hdrConv
@@ -178,14 +184,14 @@ data class PlaybackSession(
                     .replace("Dolby Vision", "DV")
                     .replace(" (tone-mapped)", "")
                     .replace(" (output HDR not reported)", "")
-                appendPart(shortConv, if (hdrConv.contains("SDR")) COLOR_HDR else COLOR_TRANSCODING)
+                appendPart(shortConv, if (hdrConv.contains("SDR")) cHdr else cTranscode)
             }
         } else if (overallMode == PlaybackMode.DIRECT_STREAM) {
             val outCont = sourceSession.transcodingInfo?.container?.trim()?.uppercase(Locale.ROOT)
             if (!outCont.isNullOrEmpty() && sourceVideo.container != "Unknown" && !sourceVideo.container.equals(outCont, ignoreCase = true)) {
-                appendPart("${sourceVideo.container} → $outCont Remux", COLOR_DIRECT_STREAM)
+                appendPart("${sourceVideo.container} → $outCont Remux", cDirectStream)
             } else if (overallMode == PlaybackMode.DIRECT_STREAM) {
-                appendPart("Container Remux", COLOR_DIRECT_STREAM)
+                appendPart("Container Remux", cDirectStream)
             }
         }
 
@@ -199,13 +205,13 @@ data class PlaybackSession(
                 oa.codec.takeIf { it != "Unknown" },
                 oa.channelsLabel.takeIf { it != "Unknown" }
             ).joinToString(" ").ifEmpty { "Transcoded" }
-            appendPart("$srcA → $dstA", COLOR_TRANSCODING)
+            appendPart("$srcA → $dstA", cTranscode)
         }
 
         if (subtitle.mode == SubtitleMode.BURNED_IN) {
-            appendPart("${subtitle.format.takeIf { it != "None" && it != "Unknown" } ?: "Sub"} Burn-in", COLOR_SUB_BURN)
+            appendPart("${subtitle.format.takeIf { it != "None" && it != "Unknown" } ?: "Sub"} Burn-in", cSubBurn)
         } else if (subtitle.mode == SubtitleMode.TRANSCODING) {
-            appendPart("${subtitle.format.takeIf { it != "None" && it != "Unknown" } ?: "Sub"} Convert", COLOR_SUB_BURN)
+            appendPart("${subtitle.format.takeIf { it != "None" && it != "Unknown" } ?: "Sub"} Convert", cSubBurn)
         }
 
         return if (ssb.isEmpty()) null else ssb
@@ -232,14 +238,24 @@ data class PlaybackSession(
      * and the unified Android playback notification:
      * Video/Res = White, HDR = Purple, Audio = Teal, Subtitle = Rose (burn/transcode) or Slate (direct).
      */
-    fun coloredTechnicalSummary(): CharSequence {
+    @JvmOverloads
+    fun coloredTechnicalSummary(lightBackground: Boolean = false): CharSequence {
+        val cMuted = if (lightBackground) 0xFF52525B.toInt() else COLOR_MUTED
+        val cVideo = if (lightBackground) 0xFF1D4ED8.toInt() else COLOR_VIDEO
+        val cRes = if (lightBackground) 0xFF4338CA.toInt() else COLOR_RES
+        val cHdr = if (lightBackground) 0xFF7E22CE.toInt() else COLOR_HDR
+        val cSdr = if (lightBackground) 0xFFC2410C.toInt() else COLOR_SDR
+        val cAudio = if (lightBackground) 0xFF0F766E.toInt() else COLOR_AUDIO
+        val cTranscode = if (lightBackground) 0xFFB45309.toInt() else COLOR_TRANSCODING
+        val cSubBurn = if (lightBackground) 0xFFBE123C.toInt() else COLOR_SUB_BURN
+        val cSubDirect = if (lightBackground) 0xFFBE185D.toInt() else COLOR_SUB_DIRECT
         val ssb = android.text.SpannableStringBuilder()
         fun appendPart(text: String, color: Int) {
             if (ssb.isNotEmpty()) {
                 val sepStart = ssb.length
                 ssb.append(" · ")
                 ssb.setSpan(
-                    android.text.style.ForegroundColorSpan(COLOR_MUTED),
+                    android.text.style.ForegroundColorSpan(cMuted),
                     sepStart,
                     ssb.length,
                     android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -255,10 +271,10 @@ data class PlaybackSession(
             )
         }
 
-        if (sourceVideo.codec != "Unknown") appendPart(sourceVideo.codec, COLOR_VIDEO)
-        if (sourceVideo.resolution != "Unknown") appendPart(sourceVideo.resolution, COLOR_VIDEO)
+        if (sourceVideo.codec != "Unknown") appendPart(sourceVideo.codec, cVideo)
+        if (sourceVideo.resolution != "Unknown") appendPart(sourceVideo.resolution, cRes)
         if (sourceVideo.hdrFormat != "Unknown") {
-            val hdrColor = if (sourceVideo.hdrFormat == "SDR") COLOR_MUTED else COLOR_HDR
+            val hdrColor = if (sourceVideo.hdrFormat == "SDR") cSdr else cHdr
             appendPart(sourceVideo.hdrFormat, hdrColor)
         }
         val audioBit = listOfNotNull(
@@ -266,21 +282,21 @@ data class PlaybackSession(
             sourceAudio.channelsLabel.takeIf { it != "Unknown" }
         ).joinToString(" ")
         if (audioBit.isNotEmpty()) {
-            val audioColor = if (audioMode == StreamMode.TRANSCODING) COLOR_TRANSCODING else COLOR_AUDIO
+            val audioColor = if (audioMode == StreamMode.TRANSCODING) cTranscode else cAudio
             appendPart(audioBit, audioColor)
         }
         if (subtitle.selected && subtitle.format != "None" && subtitle.format != "Unknown") {
             val subText = if (subtitle.mode == SubtitleMode.BURNED_IN) "${subtitle.format} Burn" else subtitle.format
             val subColor = when (subtitle.mode) {
-                SubtitleMode.BURNED_IN, SubtitleMode.TRANSCODING -> COLOR_SUB_BURN
-                else -> COLOR_SUB_DIRECT
+                SubtitleMode.BURNED_IN, SubtitleMode.TRANSCODING -> cSubBurn
+                else -> cSubDirect
             }
             appendPart(subText, subColor)
         }
         if (ssb.isEmpty()) {
             ssb.append("Metadata unavailable")
             ssb.setSpan(
-                android.text.style.ForegroundColorSpan(COLOR_MUTED),
+                android.text.style.ForegroundColorSpan(cMuted),
                 0,
                 ssb.length,
                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -293,11 +309,13 @@ data class PlaybackSession(
         const val COLOR_DIRECT_PLAY: Int = 0xFF22C55E.toInt()
         const val COLOR_DIRECT_STREAM: Int = 0xFF38BDF8.toInt()
         const val COLOR_TRANSCODING: Int = 0xFFFACC15.toInt()
+        const val COLOR_VIDEO: Int = 0xFF60A5FA.toInt()
+        const val COLOR_RES: Int = 0xFF818CF8.toInt()
         const val COLOR_HDR: Int = 0xFFC084FC.toInt()
+        const val COLOR_SDR: Int = 0xFFFB923C.toInt()
         const val COLOR_AUDIO: Int = 0xFF2DD4BF.toInt()
-        const val COLOR_SUB_BURN: Int = 0xFFF472B6.toInt()
-        const val COLOR_SUB_DIRECT: Int = 0xFF94A3B8.toInt()
-        const val COLOR_VIDEO: Int = 0xFFE4E4E7.toInt()
+        const val COLOR_SUB_DIRECT: Int = 0xFFF472B6.toInt()
+        const val COLOR_SUB_BURN: Int = 0xFFF43F5E.toInt()
         const val COLOR_MUTED: Int = 0xFF71717A.toInt()
         @JvmStatic
         @JvmOverloads

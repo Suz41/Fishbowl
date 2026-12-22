@@ -6,8 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
@@ -44,6 +46,10 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -90,12 +96,19 @@ class QuickConnectActivity : AppCompatActivity() {
         private const val MAX_CAMERA_AUTO_RESCANS = 2
         private const val AUTO_RESCAN_DELAY_MS = 1600L
         private const val RETURN_HOME_DELAY_MS = 900L
-        private const val AUTO_ZOOM_COOLDOWN_MS = 450L
-        private const val AUTO_ZOOM_HUNT_IDLE_MS = 1100L
-        private const val AUTO_ZOOM_MAX_CAP = 5.0f
+        private const val AUTO_ZOOM_COOLDOWN_MS = 1200L
+        private const val ZOOM_SETTLE_IGNORE_MS = 320L
+        private const val AUTO_ZOOM_HUNT_IDLE_MS = 2800L
+        private const val AUTO_ZOOM_MAX_CAP = 3.6f
         private const val INVALID_QR_DEBOUNCE_MS = 2000L
         private const val MAX_MANUAL_ZOOM_CAP = 6.0f
         private const val SLIDER_MAX_STEPS = 100
+        private const val BRACKET_LEFT = 0.14f
+        private const val BRACKET_RIGHT = 0.86f
+        private const val BRACKET_TOP = 0.24f
+        private const val BRACKET_BOTTOM = 0.76f
+        private const val CROP_MARGIN_X = 0.04f
+        private const val CROP_MARGIN_Y = 0.05f
 
         @JvmStatic
         fun createIntent(context: Context): Intent {
@@ -115,8 +128,10 @@ class QuickConnectActivity : AppCompatActivity() {
     private val submissionSeq = AtomicInteger(0)
     private val consensusTracker = QuickConnectCodeExtractor.CodeConsensusTracker(
         requiredVotes = 3,
-        windowMs = 2500L
+        windowMs = 3500L,
+        exactRequiredVotes = 2
     )
+    private val consensusLock = Any()
 
     private var textRecognizer: TextRecognizer? = null
     private var barcodeScanner: BarcodeScanner? = null
@@ -125,16 +140,20 @@ class QuickConnectActivity : AppCompatActivity() {
     private var activeAnalysis: ImageAnalysis? = null
     private val cameraStopped = AtomicBoolean(true)
 
-    private var currentZoomRatio = 1.0f
-    private var minZoomRatio = 1.0f
-    private var maxZoomRatio = 4.0f
-    private var autoZoomEnabled = true
-    private var lastAutoZoomMs = 0L
-    private var lastZoomHintSeenMs = 0L
-    private var lastConsensusVotes = 0
-    private var lastInvalidQrNoticeMs = 0L
+    @Volatile private var currentZoomRatio = 1.0f
+    @Volatile private var minZoomRatio = 1.0f
+    @Volatile private var maxZoomRatio = 4.0f
+    @Volatile private var autoZoomEnabled = true
+    @Volatile private var lastAutoZoomMs = 0L
+    @Volatile private var zoomSettleUntilMs = 0L
+    @Volatile private var lastZoomHintSeenMs = 0L
+    @Volatile private var lastConsensusVotes = 0
+    @Volatile private var lastInvalidQrNoticeMs = 0L
+    @Volatile private var previewWidthPx = 0
+    @Volatile private var previewHeightPx = 0
     private var cameraAutoRescanCount = 0
     private var cameraRequested = false
+    private var viewfinderBrackets: ViewfinderBracketsView? = null
     private val autoZoomHuntRunnable = object : Runnable {
         override fun run() {
             if (destroyed || isFinishing || isDestroyed || !autoZoomEnabled || scanLocked.get() || isSubmitting.get()) {
@@ -145,10 +164,11 @@ class QuickConnectActivity : AppCompatActivity() {
                 val now = System.currentTimeMillis()
                 val idleMs = now - lastZoomHintSeenMs
                 if (lastConsensusVotes == 0 && idleMs >= AUTO_ZOOM_HUNT_IDLE_MS && now - lastAutoZoomMs >= AUTO_ZOOM_HUNT_IDLE_MS) {
-                    val autoCap = minOf(maxZoomRatio, AUTO_ZOOM_MAX_CAP)
-                    val nextZoom = QuickConnectCodeExtractor.nextHuntZoomRatio(currentZoomRatio, minZoomRatio, autoCap)
+                    val autoCap = minOf(maxZoomRatio, 3.0f)
+                    val nextZoom = QuickConnectCodeExtractor.nextGentleHuntZoomRatio(currentZoomRatio, minZoomRatio, autoCap)
                     if (kotlin.math.abs(nextZoom - currentZoomRatio) >= 0.15f) {
                         lastAutoZoomMs = now
+                        zoomSettleUntilMs = now + ZOOM_SETTLE_IGNORE_MS
                         applyZoomRatio(nextZoom, fromUser = false, camera = cam)
                         triggerCenterAutofocus(cam)
                         scanStatusText?.text = String.format(Locale.US, "Auto-zoom searching (%.1fX)...", nextZoom)
@@ -156,18 +176,19 @@ class QuickConnectActivity : AppCompatActivity() {
                     }
                 }
             }
-            mainHandler.postDelayed(this, 500L)
+            mainHandler.postDelayed(this, 600L)
         }
     }
     private val autoRescanRunnable = Runnable {
         if (!destroyed && !isFinishing && !isDestroyed && !isSubmitting.get() && hasCameraPermission()) {
             scanLocked.set(false)
-            consensusTracker.reset()
+            synchronized(consensusLock) { consensusTracker.reset() }
             lastConsensusVotes = 0
             lastAutoZoomMs = 0L
+            zoomSettleUntilMs = 0L
             lastZoomHintSeenMs = System.currentTimeMillis()
+            viewfinderBrackets?.setHighlight(false)
             codeInput?.setText("")
-            setAutoZoomActive(true)
             startCameraIfReady()
         }
     }
@@ -342,6 +363,10 @@ class QuickConnectActivity : AppCompatActivity() {
         previewView = PreviewView(this).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+                previewWidthPx = right - left
+                previewHeightPx = bottom - top
+            }
             setOnTouchListener { view, event ->
                 val scaled = scaleDetector?.onTouchEvent(event) ?: false
                 if (event.action == MotionEvent.ACTION_UP && scaleDetector?.isInProgress != true) {
@@ -360,7 +385,8 @@ class QuickConnectActivity : AppCompatActivity() {
             }
         }
         scannerFrame.addView(previewView, FrameLayout.LayoutParams(-1, -1))
-        scannerFrame.addView(ViewfinderBracketsView(this), FrameLayout.LayoutParams(-1, -1))
+        viewfinderBrackets = ViewfinderBracketsView(this)
+        scannerFrame.addView(viewfinderBrackets, FrameLayout.LayoutParams(-1, -1))
 
         // Permission / idle placeholder overlay inside the scanner frame
         scannerPlaceholder = LinearLayout(this).apply {
@@ -847,30 +873,65 @@ class QuickConnectActivity : AppCompatActivity() {
         scanStatusText?.setTextColor(UiStyle.COLOR_MUTED_TEXT)
 
         val pv = previewView ?: return
+        if (pv.width <= 0 || pv.height <= 0) {
+            pv.post {
+                if (!destroyed && !isFinishing && !isDestroyed && !scanLocked.get() && hasCameraPermission()) {
+                    startCameraIfReady()
+                }
+            }
+            return
+        }
+        previewWidthPx = pv.width
+        previewHeightPx = pv.height
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             if (destroyed || isFinishing || isDestroyed || scanLocked.get()) return@addListener
             try {
                 val provider = providerFuture.get()
                 cameraProvider = provider
+                val resolutionSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1920, 1080),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+
+                val previewSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .build()
+
                 val preview = Preview.Builder()
+                    .setResolutionSelector(previewSelector)
                     .build()
                     .also { it.setSurfaceProvider(pv.surfaceProvider) }
 
                 val analysis = ImageAnalysis.Builder()
-                    .setTargetResolution(Size(1920, 1080))
+                    .setResolutionSelector(resolutionSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                     .also { it.setAnalyzer(analyzerExecutor, ::analyzeFrame) }
                 activeAnalysis = analysis
 
                 provider.unbindAll()
-                val cam = provider.bindToLifecycle(
-                    this,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview,
-                    analysis
-                )
+                val viewPort = pv.viewPort
+                val cam = if (viewPort != null) {
+                    val group = UseCaseGroup.Builder()
+                        .setViewPort(viewPort)
+                        .addUseCase(preview)
+                        .addUseCase(analysis)
+                        .build()
+                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
+                } else {
+                    provider.bindToLifecycle(
+                        this,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        analysis
+                    )
+                }
                 activeCamera = cam
                 cameraStopped.set(false)
 
@@ -878,8 +939,11 @@ class QuickConnectActivity : AppCompatActivity() {
                 minZoomRatio = (zState?.minZoomRatio ?: 1.0f).coerceAtLeast(1.0f)
                 maxZoomRatio = (zState?.maxZoomRatio ?: 4.0f).coerceIn(minZoomRatio, MAX_MANUAL_ZOOM_CAP)
                 applyZoomRatio(currentZoomRatio.coerceIn(minZoomRatio, maxZoomRatio), fromUser = false, camera = cam)
+                triggerCenterAutofocus(cam)
                 lastZoomHintSeenMs = System.currentTimeMillis()
+                zoomSettleUntilMs = 0L
                 lastConsensusVotes = 0
+                viewfinderBrackets?.setHighlight(false)
                 startAutoZoomHunt()
             } catch (_: Throwable) {
                 scannerPlaceholder?.visibility = View.VISIBLE
@@ -927,6 +991,9 @@ class QuickConnectActivity : AppCompatActivity() {
 
     private fun applyZoomRatio(target: Float, fromUser: Boolean, camera: Camera? = activeCamera) {
         val clamped = target.coerceIn(minZoomRatio, maxZoomRatio)
+        if (fromUser && kotlin.math.abs(clamped - currentZoomRatio) >= 0.05f) {
+            zoomSettleUntilMs = System.currentTimeMillis() + ZOOM_SETTLE_IGNORE_MS
+        }
         currentZoomRatio = clamped
         camera?.cameraControl?.setZoomRatio(clamped)
         zoomValueText?.text = String.format(Locale.US, "%.1fX", clamped)
@@ -948,13 +1015,12 @@ class QuickConnectActivity : AppCompatActivity() {
 
         val autoCap = minOf(maxZoomRatio, AUTO_ZOOM_MAX_CAP)
         val target: Float? = when (hint.kind) {
-            QuickConnectCodeExtractor.ZoomHintKind.ANCHOR_TEXT -> {
-                if (currentZoomRatio < 2.2f && autoCap > 1.2f) {
-                    minOf(autoCap, maxOf(currentZoomRatio + 1.0f, 2.4f))
-                } else {
-                    null
-                }
-            }
+            QuickConnectCodeExtractor.ZoomHintKind.ANCHOR_TEXT -> QuickConnectCodeExtractor.computeAnchorZoomTarget(
+                currentZoom = currentZoomRatio,
+                anchorHeightRatioInView = hint.heightRatioInView,
+                minZoom = minZoomRatio,
+                maxZoom = autoCap
+            )
             QuickConnectCodeExtractor.ZoomHintKind.QR -> QuickConnectCodeExtractor.computeProportionalZoomTarget(
                 currentZoom = currentZoomRatio,
                 heightRatioInView = hint.heightRatioInView,
@@ -974,12 +1040,15 @@ class QuickConnectActivity : AppCompatActivity() {
         if (target == null) return
 
         lastAutoZoomMs = now
+        zoomSettleUntilMs = now + ZOOM_SETTLE_IGNORE_MS
         mainHandler.post {
             if (!destroyed && autoZoomEnabled && !scanLocked.get() && !isSubmitting.get()) {
                 val cam = activeCamera ?: return@post
                 val prevZoom = currentZoomRatio
                 applyZoomRatio(target, fromUser = false, camera = cam)
-                triggerCenterAutofocus(cam)
+                if (kotlin.math.abs(target - prevZoom) >= 0.25f) {
+                    triggerCenterAutofocus(cam)
+                }
                 val label = if (target > prevZoom) "Auto-zooming" else "Refining zoom"
                 scanStatusText?.text = String.format(Locale.US, "%s (%.1fX)...", label, target)
                 scanStatusText?.setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
@@ -1018,16 +1087,47 @@ class QuickConnectActivity : AppCompatActivity() {
             return
         }
 
+        val nowStart = System.currentTimeMillis()
+        if (nowStart < zoomSettleUntilMs) {
+            imageProxy.close()
+            return
+        }
+
         val rotation = imageProxy.imageInfo.rotationDegrees
-        val rotatedW = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
-        val rotatedH = if (rotation == 90 || rotation == 270) imageProxy.width else imageProxy.height
-        val pv = previewView
-        val bounds = QuickConnectCodeExtractor.computeVisibleBounds(
-            viewWidth = pv?.width ?: 0,
-            viewHeight = pv?.height ?: 0,
-            frameWidth = rotatedW,
-            frameHeight = rotatedH
-        )
+        val rawW = imageProxy.width
+        val rawH = imageProxy.height
+        val rotatedW = if (rotation == 90 || rotation == 270) rawH else rawW
+        val rotatedH = if (rotation == 90 || rotation == 270) rawW else rawH
+        val crop = imageProxy.cropRect
+        val bounds = if (crop.width() in 1 until rawW || crop.height() in 1 until rawH) {
+            QuickConnectCodeExtractor.computeVisibleBoundsFromCropRect(
+                cropLeft = crop.left,
+                cropTop = crop.top,
+                cropRight = crop.right,
+                cropBottom = crop.bottom,
+                rawWidth = rawW,
+                rawHeight = rawH,
+                rotationDegrees = rotation
+            )
+        } else {
+            QuickConnectCodeExtractor.computeVisibleBounds(
+                viewWidth = previewWidthPx,
+                viewHeight = previewHeightPx,
+                frameWidth = rotatedW,
+                frameHeight = rotatedH
+            )
+        }
+        // Snapshot the centered bracket band from the Y (luminance) plane now so if pass-1 OCR
+        // misses small/glary TV digits, pass-2 runs on a contrast-stretched, rainbow-free crop.
+        val roiL = (bounds.leftFrac + (bounds.rightFrac - bounds.leftFrac) * (BRACKET_LEFT - CROP_MARGIN_X)).coerceIn(0f, 1f)
+        val roiR = (bounds.leftFrac + (bounds.rightFrac - bounds.leftFrac) * (BRACKET_RIGHT + CROP_MARGIN_X)).coerceIn(roiL + 0.05f, 1f)
+        val roiT = (bounds.topFrac + (bounds.bottomFrac - bounds.topFrac) * (BRACKET_TOP - CROP_MARGIN_Y)).coerceIn(0f, 1f)
+        val roiB = (bounds.topFrac + (bounds.bottomFrac - bounds.topFrac) * (BRACKET_BOTTOM + CROP_MARGIN_Y)).coerceIn(roiT + 0.05f, 1f)
+        val visibleCropHeightFrac = (roiB - roiT) / (bounds.bottomFrac - bounds.topFrac).coerceAtLeast(0.05f)
+        val yCropBitmap = runCatching {
+            extractContrastLuminanceCrop(imageProxy, roiL, roiT, roiR, roiB, rotation)
+        }.getOrNull()
+
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
 
         // Run QR detection first, then OCR sequentially on the same ImageProxy to avoid
@@ -1085,30 +1185,17 @@ class QuickConnectActivity : AppCompatActivity() {
             }
             .addOnCompleteListener {
                 if (destroyed || scanLocked.get() || isSubmitting.get()) {
+                    recycleQuietly(yCropBitmap)
                     imageProxy.close()
                     return@addOnCompleteListener
                 }
                 recognizer.process(inputImage)
                     .addOnSuccessListener { visionText ->
-                        if (destroyed || scanLocked.get() || isSubmitting.get()) return@addOnSuccessListener
-                        val lines = ArrayList<QuickConnectCodeExtractor.OcrLine>()
-                        for (block in visionText.textBlocks) {
-                            for (line in block.lines) {
-                                val b = line.boundingBox ?: continue
-                                lines.add(
-                                    QuickConnectCodeExtractor.OcrLine(
-                                        text = line.text,
-                                        box = QuickConnectCodeExtractor.Box(
-                                            b.left.toFloat(),
-                                            b.top.toFloat(),
-                                            b.right.toFloat(),
-                                            b.bottom.toFloat()
-                                        )
-                                    )
-                                )
-                            }
+                        if (destroyed || scanLocked.get() || isSubmitting.get()) {
+                            recycleQuietly(yCropBitmap)
+                            return@addOnSuccessListener
                         }
-
+                        val lines = collectOcrLines(visionText)
                         val candidate = QuickConnectCodeExtractor.extractBestCandidate(
                             lines = lines,
                             frameWidth = rotatedW,
@@ -1119,43 +1206,258 @@ class QuickConnectActivity : AppCompatActivity() {
                             roiBottom = bounds.roiBottomFrac,
                             heightDenominatorPx = bounds.visibleHeightPx
                         )
-                        if (candidate != null) {
-                            maybeAutoZoomForHint(
-                                QuickConnectCodeExtractor.ZoomHint(
-                                    QuickConnectCodeExtractor.ZoomHintKind.CODE,
-                                    candidate.heightRatio
-                                )
-                            )
-                        } else {
-                            val hint = QuickConnectCodeExtractor.findAutoZoomHint(lines, rotatedW, rotatedH, bounds)
-                            maybeAutoZoomForHint(hint)
+
+                        // Fast path: pass-1 already found an exact 6-digit code.
+                        if (candidate != null && candidate.exactDigits) {
+                            recycleQuietly(yCropBitmap)
+                            handleOcrResult(candidate, lines, rotatedW, rotatedH, bounds)
+                            return@addOnSuccessListener
                         }
 
-                        val progress = consensusTracker.submit(candidate, System.currentTimeMillis())
-                        lastConsensusVotes = progress?.votes ?: 0
-                        if (progress == null) return@addOnSuccessListener
-                        if (progress.locked) {
-                            if (scanLocked.compareAndSet(false, true)) {
-                                val lockedCode = progress.code
-                                mainHandler.post {
-                                    if (!destroyed && !isFinishing && !isDestroyed) {
-                                        onCodeLockedFromCamera(lockedCode, sourceLabel = "code")
+                        // Pass-2: run OCR on the contrast-enhanced luminance crop of the viewfinder
+                        // when pass-1 missed or only found a lookalike candidate.
+                        if (yCropBitmap != null && !yCropBitmap.isRecycled) {
+                            val cropW = yCropBitmap.width
+                            val cropH = yCropBitmap.height
+                            val cropInput = InputImage.fromBitmap(yCropBitmap, 0)
+                            recognizer.process(cropInput)
+                                .addOnSuccessListener { cropText ->
+                                    if (destroyed || scanLocked.get() || isSubmitting.get()) return@addOnSuccessListener
+                                    val cropLines = collectOcrLines(cropText)
+                                    val cropCandidateRaw = QuickConnectCodeExtractor.extractBestCandidate(
+                                        lines = cropLines,
+                                        frameWidth = cropW,
+                                        frameHeight = cropH,
+                                        roiLeft = 0f,
+                                        roiRight = 1f,
+                                        roiTop = 0f,
+                                        roiBottom = 1f,
+                                        heightDenominatorPx = cropH.toFloat()
+                                    )
+                                    val cropCandidate = cropCandidateRaw?.copy(
+                                        heightRatio = (cropCandidateRaw.heightRatio * visibleCropHeightFrac).coerceIn(0.01f, 1.0f)
+                                    )
+                                    val best = chooseStrongerCandidate(candidate, cropCandidate)
+                                    handleOcrResult(best, lines, rotatedW, rotatedH, bounds)
+                                }
+                                .addOnFailureListener {
+                                    if (!destroyed && !scanLocked.get() && !isSubmitting.get()) {
+                                        handleOcrResult(candidate, lines, rotatedW, rotatedH, bounds)
                                     }
                                 }
-                            }
+                                .addOnCompleteListener {
+                                    recycleQuietly(yCropBitmap)
+                                }
                         } else {
-                            mainHandler.post {
-                                if (destroyed || scanLocked.get() || isSubmitting.get()) return@post
-                                val formatted = "${progress.code.take(3)} ${progress.code.drop(3)}"
-                                scanStatusText?.text = "Reading $formatted (${progress.votes}/${progress.requiredVotes})..."
-                                scanStatusText?.setTextColor(Color.WHITE)
-                            }
+                            handleOcrResult(candidate, lines, rotatedW, rotatedH, bounds)
                         }
+                    }
+                    .addOnFailureListener {
+                        recycleQuietly(yCropBitmap)
+                    }
+                    .addOnCanceledListener {
+                        recycleQuietly(yCropBitmap)
                     }
                     .addOnCompleteListener {
                         imageProxy.close()
                     }
             }
+    }
+
+    private fun collectOcrLines(visionText: com.google.mlkit.vision.text.Text): List<QuickConnectCodeExtractor.OcrLine> {
+        val lines = ArrayList<QuickConnectCodeExtractor.OcrLine>()
+        for (block in visionText.textBlocks) {
+            for (line in block.lines) {
+                val b = line.boundingBox ?: continue
+                lines.add(
+                    QuickConnectCodeExtractor.OcrLine(
+                        text = line.text,
+                        box = QuickConnectCodeExtractor.Box(
+                            b.left.toFloat(),
+                            b.top.toFloat(),
+                            b.right.toFloat(),
+                            b.bottom.toFloat()
+                        )
+                    )
+                )
+            }
+        }
+        return lines
+    }
+
+    private fun chooseStrongerCandidate(
+        fullFrame: QuickConnectCodeExtractor.Candidate?,
+        cropped: QuickConnectCodeExtractor.Candidate?
+    ): QuickConnectCodeExtractor.Candidate? {
+        if (fullFrame == null) return cropped
+        if (cropped == null) return fullFrame
+        if (cropped.exactDigits && !fullFrame.exactDigits) return cropped
+        if (fullFrame.exactDigits && !cropped.exactDigits) return fullFrame
+        return if (cropped.score >= fullFrame.score) cropped else fullFrame
+    }
+
+    private fun handleOcrResult(
+        candidate: QuickConnectCodeExtractor.Candidate?,
+        fullFrameLines: List<QuickConnectCodeExtractor.OcrLine>,
+        rotatedW: Int,
+        rotatedH: Int,
+        bounds: QuickConnectCodeExtractor.VisibleBounds
+    ) {
+        val now = System.currentTimeMillis()
+        if (now < zoomSettleUntilMs) return
+
+        if (candidate != null) {
+            // Hold camera steady when exact 6 digits are already cleanly readable.
+            if (!(candidate.exactDigits && candidate.heightRatio >= 0.06f)) {
+                maybeAutoZoomForHint(
+                    QuickConnectCodeExtractor.ZoomHint(
+                        QuickConnectCodeExtractor.ZoomHintKind.CODE,
+                        candidate.heightRatio
+                    )
+                )
+            } else {
+                lastZoomHintSeenMs = now
+            }
+        } else {
+            val hint = QuickConnectCodeExtractor.findAutoZoomHint(fullFrameLines, rotatedW, rotatedH, bounds)
+            maybeAutoZoomForHint(hint)
+        }
+
+        val progress = synchronized(consensusLock) {
+            consensusTracker.submit(candidate, now)
+        }
+        if (progress == null) {
+            if (candidate == null) {
+                lastConsensusVotes = 0
+                mainHandler.post {
+                    if (!destroyed && !scanLocked.get() && !isSubmitting.get()) {
+                        viewfinderBrackets?.setHighlight(false)
+                    }
+                }
+            }
+            return
+        }
+        lastConsensusVotes = progress.votes
+        if (progress.locked) {
+            if (scanLocked.compareAndSet(false, true)) {
+                val lockedCode = progress.code
+                mainHandler.post {
+                    if (!destroyed && !isFinishing && !isDestroyed) {
+                        viewfinderBrackets?.setHighlight(true)
+                        onCodeLockedFromCamera(lockedCode, sourceLabel = "code")
+                    }
+                }
+            }
+        } else {
+            mainHandler.post {
+                if (destroyed || scanLocked.get() || isSubmitting.get()) return@post
+                viewfinderBrackets?.setHighlight(true)
+                val formatted = "${progress.code.take(3)} ${progress.code.drop(3)}"
+                scanStatusText?.text = "Verifying $formatted (${progress.votes}/${progress.requiredVotes})..."
+                scanStatusText?.setTextColor(0xFF22C55E.toInt())
+            }
+        }
+    }
+
+    /**
+     * Extracts a compact contrast-stretched grayscale crop from the YUV luminance plane strictly
+     * covering the centered viewfinder brackets, removing RGB TV subpixel moiré and bezel clutter.
+     */
+    private fun extractContrastLuminanceCrop(
+        imageProxy: ImageProxy,
+        rotLeftFrac: Float,
+        rotTopFrac: Float,
+        rotRightFrac: Float,
+        rotBottomFrac: Float,
+        rotationDegrees: Int
+    ): Bitmap? {
+        if (imageProxy.planes.isEmpty()) return null
+        val yPlane = imageProxy.planes[0]
+        val buffer = yPlane.buffer
+        val rowStride = yPlane.rowStride
+        val pixelStride = yPlane.pixelStride
+        val rawW = imageProxy.width
+        val rawH = imageProxy.height
+        val rect = QuickConnectCodeExtractor.mapRotatedFractionsToRawRect(
+            rotLeftFrac, rotTopFrac, rotRightFrac, rotBottomFrac, rawW, rawH, rotationDegrees
+        )
+        val cw = rect.width
+        val ch = rect.height
+        if (cw < 24 || ch < 24) return null
+
+        val total = cw * ch
+        val lum = ByteArray(total)
+        val hist = IntArray(256)
+        var outIdx = 0
+        val bufLimit = buffer.limit()
+        for (y in rect.top until rect.bottom) {
+            val rowOffset = y * rowStride
+            for (x in rect.left until rect.right) {
+                val pos = rowOffset + x * pixelStride
+                val v = if (pos in 0 until bufLimit) (buffer.get(pos).toInt() and 0xFF) else 0
+                lum[outIdx++] = v.toByte()
+                hist[v]++
+            }
+        }
+
+        // Percentile 2%..98% stretch so bright specular dots/black borders don't crush digits.
+        val lowCut = (total * 0.02f).toInt()
+        val highCut = (total * 0.98f).toInt()
+        var acc = 0
+        var pLow = 0
+        for (i in 0..255) {
+            acc += hist[i]
+            if (acc >= lowCut) {
+                pLow = i
+                break
+            }
+        }
+        acc = 0
+        var pHigh = 255
+        for (i in 255 downTo 0) {
+            acc += hist[i]
+            if (total - acc <= highCut) {
+                pHigh = i
+                break
+            }
+        }
+
+        val stretch = (pHigh - pLow) >= 24
+        val span = (pHigh - pLow).coerceAtLeast(1)
+        val pixels = IntArray(total)
+        for (i in 0 until total) {
+            val rawVal = lum[i].toInt() and 0xFF
+            val g = if (stretch) {
+                (((rawVal - pLow) * 255) / span).coerceIn(0, 255)
+            } else {
+                rawVal
+            }
+            pixels[i] = (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+        }
+
+        val unrotated = Bitmap.createBitmap(pixels, cw, ch, Bitmap.Config.ARGB_8888)
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        val rotW = if (normRot == 90 || normRot == 270) ch else cw
+        val scale = when {
+            rotW < 420 -> minOf(2.4f, 840f / rotW.toFloat())
+            rotW < 760 -> minOf(1.6f, 920f / rotW.toFloat())
+            else -> 1.0f
+        }
+        if (normRot == 0 && scale == 1.0f) return unrotated
+
+        val matrix = Matrix().apply {
+            if (normRot != 0) postRotate(normRot.toFloat())
+            if (scale != 1.0f) postScale(scale, scale)
+        }
+        val transformed = Bitmap.createBitmap(unrotated, 0, 0, cw, ch, matrix, true)
+        if (transformed !== unrotated) unrotated.recycle()
+        return transformed
+    }
+
+    private fun recycleQuietly(bitmap: Bitmap?) {
+        if (bitmap != null && !bitmap.isRecycled) {
+            runCatching { bitmap.recycle() }
+        }
     }
 
     private fun onCodeLockedFromCamera(code: String, sourceLabel: String) {
@@ -1181,10 +1483,12 @@ class QuickConnectActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(autoRescanRunnable)
         cameraAutoRescanCount = 0
         scanLocked.set(false)
-        consensusTracker.reset()
+        synchronized(consensusLock) { consensusTracker.reset() }
         lastConsensusVotes = 0
         lastAutoZoomMs = 0L
+        zoomSettleUntilMs = 0L
         lastZoomHintSeenMs = System.currentTimeMillis()
+        viewfinderBrackets?.setHighlight(false)
         setAutoZoomActive(true)
         currentZoomRatio = minZoomRatio
         codeInput?.setText("")
@@ -1559,15 +1863,23 @@ class QuickConnectActivity : AppCompatActivity() {
             strokeCap = Paint.Cap.ROUND
         }
         private val cornerLen = UiStyle.dp(context, 18).toFloat()
+        private var highlighted = false
+
+        fun setHighlight(active: Boolean) {
+            if (highlighted == active) return
+            highlighted = active
+            bracketPaint.color = if (active) 0xFF22C55E.toInt() else Color.WHITE
+            invalidate()
+        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val w = width.toFloat()
             val h = height.toFloat()
-            val left = w * 0.14f
-            val right = w * 0.86f
-            val top = h * 0.24f
-            val bottom = h * 0.76f
+            val left = w * BRACKET_LEFT
+            val right = w * BRACKET_RIGHT
+            val top = h * BRACKET_TOP
+            val bottom = h * BRACKET_BOTTOM
 
             canvas.drawRect(0f, 0f, w, top, dimPaint)
             canvas.drawRect(0f, bottom, w, h, dimPaint)

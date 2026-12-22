@@ -294,8 +294,8 @@ public final class MovieImportActivity extends AppCompatActivity {
         btnScan.setOnClickListener(v -> scanDownloadsDirectory());
         card.addView(btnScan, new LinearLayout.LayoutParams(-1, dp(42)));
 
-        // Mode C: Native MKV Container Repair (FFmpeg stream copy)
-        Button btnRepairMkv = createSecondaryButton("REPAIR MKV CONTAINER", COLOR_ELEVATED, COLOR_TEXT_PRIMARY);
+        // Mode C: Native MKV Container Repair & Library Health Check (FFmpeg stream copy)
+        Button btnRepairMkv = createSecondaryButton("MKV REPAIR & HEALTH CHECK", COLOR_ELEVATED, COLOR_TEXT_PRIMARY);
         btnRepairMkv.setOnClickListener(v -> startActivity(new Intent(this, com.fishbowl.app.repair.MkvRepairActivity.class)));
         LinearLayout.LayoutParams repairLp = new LinearLayout.LayoutParams(-1, dp(42));
         repairLp.topMargin = dp(8);

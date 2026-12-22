@@ -164,6 +164,197 @@ object QuickConnectCodeExtractor {
         return null
     }
 
+    data class RawCropRect(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int
+    ) {
+        val width: Int get() = (right - left).coerceAtLeast(0)
+        val height: Int get() = (bottom - top).coerceAtLeast(0)
+    }
+
+    /**
+     * Computes visible fractions from CameraX `ImageProxy.cropRect` (when bound via `UseCaseGroup`
+     * + `PreviewView.viewPort`) so ROI filtering and auto-zoom align 1:1 with the preview.
+     */
+    @JvmStatic
+    fun computeVisibleBoundsFromCropRect(
+        cropLeft: Int,
+        cropTop: Int,
+        cropRight: Int,
+        cropBottom: Int,
+        rawWidth: Int,
+        rawHeight: Int,
+        rotationDegrees: Int
+    ): VisibleBounds {
+        if (rawWidth <= 0 || rawHeight <= 0 || cropRight <= cropLeft || cropBottom <= cropTop) {
+            return VisibleBounds(ROI_LEFT, ROI_RIGHT, ROI_TOP, ROI_BOTTOM, 1f, 1f)
+        }
+        val cl = cropLeft.coerceIn(0, rawWidth)
+        val cr = cropRight.coerceIn(cl + 1, rawWidth)
+        val ct = cropTop.coerceIn(0, rawHeight)
+        val cb = cropBottom.coerceIn(ct + 1, rawHeight)
+
+        val rotW: Float
+        val rotH: Float
+        val rl: Int
+        val rr: Int
+        val rt: Int
+        val rb: Int
+        when (((rotationDegrees % 360) + 360) % 360) {
+            90 -> {
+                rotW = rawHeight.toFloat()
+                rotH = rawWidth.toFloat()
+                rl = rawHeight - cb
+                rr = rawHeight - ct
+                rt = cl
+                rb = cr
+            }
+            180 -> {
+                rotW = rawWidth.toFloat()
+                rotH = rawHeight.toFloat()
+                rl = rawWidth - cr
+                rr = rawWidth - cl
+                rt = rawHeight - cb
+                rb = rawHeight - ct
+            }
+            270 -> {
+                rotW = rawHeight.toFloat()
+                rotH = rawWidth.toFloat()
+                rl = ct
+                rr = cb
+                rt = rawWidth - cr
+                rb = rawWidth - cl
+            }
+            else -> {
+                rotW = rawWidth.toFloat()
+                rotH = rawHeight.toFloat()
+                rl = cl
+                rr = cr
+                rt = ct
+                rb = cb
+            }
+        }
+        val leftFrac = (rl / rotW).coerceIn(0f, 1f)
+        val rightFrac = (rr / rotW).coerceIn(leftFrac + 0.05f, 1f)
+        val topFrac = (rt / rotH).coerceIn(0f, 1f)
+        val bottomFrac = (rb / rotH).coerceIn(topFrac + 0.05f, 1f)
+        return VisibleBounds(
+            leftFrac = leftFrac,
+            rightFrac = rightFrac,
+            topFrac = topFrac,
+            bottomFrac = bottomFrac,
+            visibleWidthPx = (rr - rl).toFloat().coerceAtLeast(1f),
+            visibleHeightPx = (rb - rt).toFloat().coerceAtLeast(1f)
+        )
+    }
+
+    /**
+     * Maps normalized fractions inside the rotated image back to pixel bounds in the raw
+     * unrotated YUV luminance plane (used for the fast contrast-enhanced ROI OCR pass).
+     */
+    @JvmStatic
+    fun mapRotatedFractionsToRawRect(
+        rotLeftFrac: Float,
+        rotTopFrac: Float,
+        rotRightFrac: Float,
+        rotBottomFrac: Float,
+        rawWidth: Int,
+        rawHeight: Int,
+        rotationDegrees: Int
+    ): RawCropRect {
+        if (rawWidth <= 0 || rawHeight <= 0) return RawCropRect(0, 0, 0, 0)
+        val l = rotLeftFrac.coerceIn(0f, 1f)
+        val r = rotRightFrac.coerceIn(l, 1f)
+        val t = rotTopFrac.coerceIn(0f, 1f)
+        val b = rotBottomFrac.coerceIn(t, 1f)
+
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        val rotW = if (normRot == 90 || normRot == 270) rawHeight.toFloat() else rawWidth.toFloat()
+        val rotH = if (normRot == 90 || normRot == 270) rawWidth.toFloat() else rawHeight.toFloat()
+
+        val rx0 = (l * rotW).toInt()
+        val rx1 = (r * rotW).toInt()
+        val ry0 = (t * rotH).toInt()
+        val ry1 = (b * rotH).toInt()
+
+        val rawL: Int
+        val rawT: Int
+        val rawR: Int
+        val rawB: Int
+        when (normRot) {
+            90 -> {
+                rawL = ry0
+                rawR = ry1
+                rawT = rawHeight - rx1
+                rawB = rawHeight - rx0
+            }
+            180 -> {
+                rawL = rawWidth - rx1
+                rawR = rawWidth - rx0
+                rawT = rawHeight - ry1
+                rawB = rawHeight - ry0
+            }
+            270 -> {
+                rawL = rawWidth - ry1
+                rawR = rawWidth - ry0
+                rawT = rx0
+                rawB = rx1
+            }
+            else -> {
+                rawL = rx0
+                rawR = rx1
+                rawT = ry0
+                rawB = ry1
+            }
+        }
+        val clampedL = rawL.coerceIn(0, rawWidth - 1)
+        val clampedT = rawT.coerceIn(0, rawHeight - 1)
+        val clampedR = rawR.coerceIn(clampedL + 1, rawWidth)
+        val clampedB = rawB.coerceIn(clampedT + 1, rawHeight)
+        return RawCropRect(clampedL, clampedT, clampedR, clampedB)
+    }
+
+    /**
+     * Gentle zoom target when only Quick Connect anchor text ("Quick Connect", "Enter code")
+     * is visible. Avoids slamming zoom straight to 2.4X when the TV is already close.
+     */
+    @JvmStatic
+    fun computeAnchorZoomTarget(
+        currentZoom: Float,
+        anchorHeightRatioInView: Float,
+        minZoom: Float,
+        maxZoom: Float
+    ): Float? {
+        val safeMin = minZoom.coerceAtLeast(1.0f)
+        val safeMax = maxZoom.coerceAtLeast(safeMin).coerceAtMost(3.0f)
+        val clampedCur = currentZoom.coerceIn(safeMin, safeMax)
+        if (anchorHeightRatioInView <= 0.005f || anchorHeightRatioInView >= 0.075f) return null
+        if (clampedCur >= safeMax - 0.05f) return null
+        val desiredAnchorRatio = 0.095f
+        val scale = (desiredAnchorRatio / anchorHeightRatioInView).coerceIn(1.18f, 1.85f)
+        val target = minOf(clampedCur * scale, clampedCur + 0.8f, safeMax)
+        return if (abs(target - clampedCur) >= 0.15f) target else null
+    }
+
+    /**
+     * Gentle idle hunt zoom stops (`1.0X -> 1.8X -> 2.6X -> 1.0X`) so scanning never jumps
+     * blindly to extreme 4X magnification and crops the TV code out of frame.
+     */
+    @JvmStatic
+    fun nextGentleHuntZoomRatio(currentZoom: Float, minZoom: Float, maxZoom: Float): Float {
+        val safeMin = minZoom.coerceAtLeast(1.0f)
+        val safeMax = maxZoom.coerceAtLeast(safeMin).coerceAtMost(3.0f)
+        val stops = listOf(safeMin, 1.8f, 2.6f)
+            .map { it.coerceIn(safeMin, safeMax) }
+            .distinct()
+            .sorted()
+        if (stops.size <= 1) return safeMin
+        val next = stops.firstOrNull { it > currentZoom + 0.2f }
+        return next ?: safeMin
+    }
+
     /**
      * Returns the next zoom level for idle hunting when a distant TV screen is too small for
      * initial OCR/QR detection at 1.0X. Cycles cleanly across `1.0X -> 2.0X -> 3.0X -> 4.0X`.
@@ -205,13 +396,17 @@ object QuickConnectCodeExtractor {
     )
 
     private val exactSixDigitRegex = Regex("""(?<!\d)(\d{6})(?!\d)""")
-    private val spacedSixDigitRegex = Regex("""(?<!\d)(\d[\s\-]*\d[\s\-]*\d[\s\-]*\d[\s\-]*\d[\s\-]*\d)(?!\d)""")
-    private val sixCharTokenRegex = Regex("""(?<![A-Za-z0-9])([A-Za-z0-9|]{6})(?![A-Za-z0-9])""")
-    private val clockRegex = Regex("""\b\d{1,2}:\d{2}\b""")
+    private val sepClass = """[\s\-\u2013\u2014_\u00B7\u2022\u00A0]"""
+    private val spacedSixDigitRegex = Regex("""(?<!\d)(\d$sepClass*\d$sepClass*\d$sepClass*\d$sepClass*\d$sepClass*\d)(?!\d)""")
+    private val sepSplitRegex = Regex("""[\s\-\u2013\u2014_\u00B7\u2022\u00A0:;,()\[\]]+""")
+    private val tokenAlphabetRegex = Regex("""^[A-Za-z0-9|!$]+$""")
+    private val urlStripRegex = Regex("""\S+://\S+""")
+    private val clockRegex = Regex("""\b\d{1,2}:\d{2}(?::\d{2})?\b""")
     private val ipv4Regex = Regex("""\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b""")
     private val qrCodeParamRegex = Regex("""(?:[?&]code=)([^&#\s]+)""", RegexOption.IGNORE_CASE)
     private val qrJsonCodeRegex = Regex(""""code"\s*:\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
     private val qrSchemeRegex = Regex("""^(?:quickconnect|jellyfin):(?:/*)([A-Za-z0-9\s\-]+)$""", RegexOption.IGNORE_CASE)
+    private val qrLabeledCodeRegex = Regex("""\b(?:code|quick\s*connect)\s*[:=]\s*([A-Za-z0-9\s\-]{4,16})$""", RegexOption.IGNORE_CASE)
 
     /**
      * Extracts and validates a Jellyfin Quick Connect code from a scanned QR payload.
@@ -245,7 +440,15 @@ object QuickConnectCodeExtractor {
             if (v.valid) return v.normalizedCode
         }
 
-        // 4. Plain numeric/alphanumeric Quick Connect code (reject arbitrary URLs/paths/text)
+        // 4. Labeled text QR (e.g. "Quick Connect: 754 588" or "code=754588")
+        if (!trimmed.contains("://") && !trimmed.contains('/')) {
+            qrLabeledCodeRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { labeled ->
+                val v = com.fishbowl.app.jellyfin.QuickConnectHelper.validateCode(labeled)
+                if (v.valid && v.normalizedCode.any { it.isDigit() }) return v.normalizedCode
+            }
+        }
+
+        // 5. Plain numeric/alphanumeric Quick Connect code (reject arbitrary URLs/paths/text)
         if (trimmed.contains("://") || trimmed.contains('/') || trimmed.contains('?')) {
             return null
         }
@@ -341,41 +544,112 @@ object QuickConnectCodeExtractor {
             }
         }
 
-        // Also check pairs of horizontally adjacent 2-4 digit chunks on the same row.
-        val shortDigitLines = roiLines.filter { line ->
-            val cleaned = line.text.trim().filter { !it.isWhitespace() && it != '-' }
-            cleaned.length in 2..4 && cleaned.all { it.isDigit() }
-        }.sortedBy { it.box.left }
+        // Also check horizontally aligned chains of 1-4 character digit-heavy chunks on the same row
+        // (handles "754"+"588", "75"+"45"+"88", "7"+"5"+"4"+"5"+"8"+"8", and glare chunks like "754"+"5B8").
+        val shortChunks = roiLines.mapNotNull { line ->
+            val cleaned = line.text.trim().filter {
+                !it.isWhitespace() && it != '-' && it != '\u2013' && it != '\u2014' &&
+                    it != '_' && it != '\u00B7' && it != '\u2022' && it != '\u00A0'
+            }
+            if (cleaned.length in 1..4 && tokenAlphabetRegex.matches(cleaned) && cleaned.any { it.isDigit() }) {
+                Pair(line, cleaned)
+            } else {
+                null
+            }
+        }.sortedBy { it.first.box.left }
 
-        for (i in shortDigitLines.indices) {
-            val a = shortDigitLines[i]
-            val aDigits = a.text.filter { it.isDigit() }
-            for (j in i + 1 until shortDigitLines.size) {
-                val b = shortDigitLines[j]
-                val bDigits = b.text.filter { it.isDigit() }
-                if (aDigits.length + bDigits.length != 6) continue
-                val sameRow = abs(a.box.centerY - b.box.centerY) <= maxOf(a.box.height, b.box.height) * 0.7f
-                val gapOk = (b.box.left - a.box.right) <= maxOf(a.box.height, b.box.height) * 3.5f
-                if (sameRow && gapOk) {
-                    val combinedBox = Box(
-                        left = minOf(a.box.left, b.box.left),
-                        top = minOf(a.box.top, b.box.top),
-                        right = maxOf(a.box.right, b.box.right),
-                        bottom = maxOf(a.box.bottom, b.box.bottom)
-                    )
-                    bestCandidates.add(
-                        Candidate(
-                            code = aDigits + bDigits,
-                            exactDigits = true,
-                            score = computeScore(100f, combinedBox, frameWidth, frameHeight),
-                            heightRatio = combinedBox.height / denom
+        for (i in shortChunks.indices) {
+            var concat = shortChunks[i].second
+            var lastBox = shortChunks[i].first.box
+            var minLeft = lastBox.left
+            var minTop = lastBox.top
+            var maxRight = lastBox.right
+            var maxBottom = lastBox.bottom
+            var maxH = lastBox.height
+            var minH = lastBox.height
+            if (concat.length >= 6) continue
+
+            for (j in i + 1 until minOf(shortChunks.size, i + 6)) {
+                val (nextLine, nextText) = shortChunks[j]
+                val nb = nextLine.box
+                val refH = maxOf(lastBox.height, nb.height)
+                val sameRow = abs(lastBox.centerY - nb.centerY) <= refH * 0.75f
+                val gapOk = (nb.left - lastBox.right) in (-refH * 0.35f)..(refH * 3.8f)
+                val ratioMin = minOf(minH, nb.height) / maxOf(maxH, nb.height)
+                if (!sameRow || !gapOk || ratioMin < 0.45f) continue
+
+                concat += nextText
+                lastBox = nb
+                minLeft = minOf(minLeft, nb.left)
+                minTop = minOf(minTop, nb.top)
+                maxRight = maxOf(maxRight, nb.right)
+                maxBottom = maxOf(maxBottom, nb.bottom)
+                maxH = maxOf(maxH, nb.height)
+                minH = minOf(minH, nb.height)
+
+                if (concat.length > 6) break
+                if (concat.length == 6) {
+                    val realDigits = concat.count { it.isDigit() }
+                    if (realDigits < 4) break
+                    val hasAdjacentDigitBefore = i > 0 && isTightSameRowDigitChunk(shortChunks[i - 1], shortChunks[i])
+                    val hasAdjacentDigitAfter = j + 1 < shortChunks.size && isTightSameRowDigitChunk(shortChunks[j], shortChunks[j + 1])
+                    if (hasAdjacentDigitBefore || hasAdjacentDigitAfter) break
+
+                    val mapped = if (realDigits == 6) concat else mapLookalikesToDigits(concat)
+                    if (mapped != null) {
+                        val exact = realDigits == 6
+                        val combinedBox = Box(minLeft, minTop, maxRight, maxBottom)
+                        bestCandidates.add(
+                            Candidate(
+                                code = mapped,
+                                exactDigits = exact,
+                                score = computeScore(if (exact) 98f else 79f, combinedBox, frameWidth, frameHeight),
+                                heightRatio = combinedBox.height / denom
+                            )
                         )
-                    )
+                    }
+                    break
                 }
             }
         }
 
         return bestCandidates.maxByOrNull { it.score }
+    }
+
+    private fun isTightSameRowDigitChunk(
+        leftPair: Pair<OcrLine, String>,
+        rightPair: Pair<OcrLine, String>
+    ): Boolean {
+        val a = leftPair.first.box
+        val b = rightPair.first.box
+        val refH = maxOf(a.height, b.height)
+        val sameRow = abs(a.centerY - b.centerY) <= refH * 0.75f
+        val gap = b.left - a.right
+        val gapTight = gap in (-refH * 0.35f)..(refH * 2.0f)
+        return sameRow && gapTight && leftPair.second.all { it.isDigit() } && rightPair.second.all { it.isDigit() }
+    }
+
+    private fun stripNoiseTokens(rawText: String): String {
+        return rawText
+            .replace(urlStripRegex, " ")
+            .replace(ipv4Regex, " ")
+            .replace(clockRegex, " ")
+            .trim()
+    }
+
+    private fun isSeparatorChar(ch: Char): Boolean {
+        return ch.isWhitespace() || ch == '-' || ch == '\u2013' || ch == '\u2014' ||
+            ch == '_' || ch == '\u00B7' || ch == '\u2022' || ch == '\u00A0'
+    }
+
+    private fun hasAdjacentSeparatedDigit(text: String, startIndex: Int, endExclusive: Int): Boolean {
+        var idx = startIndex - 1
+        while (idx >= 0 && isSeparatorChar(text[idx])) idx--
+        if (idx >= 0 && text[idx].isDigit()) return true
+
+        idx = endExclusive
+        while (idx < text.length && isSeparatorChar(text[idx])) idx++
+        return idx < text.length && text[idx].isDigit()
     }
 
     private fun extractFromText(
@@ -385,11 +659,8 @@ object QuickConnectCodeExtractor {
         frameHeight: Int,
         heightDenominatorPx: Float
     ): Candidate? {
-        val text = rawText.trim()
+        val text = stripNoiseTokens(rawText)
         if (text.isEmpty()) return null
-        if (text.contains("://") || clockRegex.containsMatchIn(text) || ipv4Regex.containsMatchIn(text)) {
-            return null
-        }
 
         val heightRatio = box.height / heightDenominatorPx
 
@@ -399,28 +670,48 @@ object QuickConnectCodeExtractor {
             return Candidate(code, true, computeScore(100f, box, frameWidth, frameHeight), heightRatio)
         }
 
-        // Priority 2: spaced/hyphenated 6 digits (e.g. "754 588" or "754-588").
+        // Priority 2: spaced/hyphenated/dotted 6 digits (e.g. "754 588", "754-588", "7 5 4 5 8 8").
         spacedSixDigitRegex.findAll(text).forEach { m ->
-            val digits = m.groupValues[1].filter { it.isDigit() }
-            if (digits.length == 6) {
-                return Candidate(digits, true, computeScore(96f, box, frameWidth, frameHeight), heightRatio)
+            if (!hasAdjacentSeparatedDigit(text, m.range.first, m.range.last + 1)) {
+                val digits = m.groupValues[1].filter { it.isDigit() }
+                if (digits.length == 6) {
+                    return Candidate(digits, true, computeScore(97f, box, frameWidth, frameHeight), heightRatio)
+                }
             }
         }
 
-        // Priority 3: OCR lookalike rescue ONLY when at least 4 of 6 characters are real digits
-        // (handles glare turning 0->O, 1->I/l, 5->S, 8->B on TV panels).
-        val compactCandidates = ArrayList<String>()
-        sixCharTokenRegex.findAll(text).forEach { compactCandidates.add(it.groupValues[1]) }
-        val parts = text.split(Regex("""[\s\-]+""")).filter { it.isNotEmpty() }
-        if (parts.size == 2 && parts[0].length + parts[1].length == 6) {
-            compactCandidates.add(parts[0] + parts[1])
-        }
+        // Priority 3: sliding token window for labeled or spaced lookalike codes
+        // (e.g. "Code: 754 5B8", "75 O 588", "754 !88", "754 $88").
+        val tokens = text.split(sepSplitRegex).filter { it.isNotEmpty() }
+        for (i in tokens.indices) {
+            if (!tokenAlphabetRegex.matches(tokens[i])) continue
+            val sb = StringBuilder()
+            for (j in i until minOf(tokens.size, i + 6)) {
+                val tok = tokens[j]
+                if (!tokenAlphabetRegex.matches(tok)) break
+                sb.append(tok)
+                if (sb.length > 6) break
+                if (sb.length == 6) {
+                    val prevAllDigits = i > 0 && tokens[i - 1].all { it.isDigit() } && tokens[i - 1].length in 1..4
+                    val nextAllDigits = j + 1 < tokens.size && tokens[j + 1].all { it.isDigit() } && tokens[j + 1].length in 1..4
+                    if (prevAllDigits || nextAllDigits) break
 
-        for (token in compactCandidates) {
-            val digitCount = token.count { it.isDigit() }
-            if (digitCount < 4) continue
-            val mapped = mapLookalikesToDigits(token) ?: continue
-            return Candidate(mapped, false, computeScore(80f, box, frameWidth, frameHeight), heightRatio)
+                    val candidateStr = sb.toString()
+                    val digitCount = candidateStr.count { it.isDigit() }
+                    if (digitCount < 4) break
+                    val mapped = if (digitCount == 6) candidateStr else mapLookalikesToDigits(candidateStr)
+                    if (mapped != null) {
+                        val exact = digitCount == 6
+                        return Candidate(
+                            mapped,
+                            exact,
+                            computeScore(if (exact) 96f else 80f, box, frameWidth, frameHeight),
+                            heightRatio
+                        )
+                    }
+                    break
+                }
+            }
         }
 
         return null
@@ -434,9 +725,10 @@ object QuickConnectCodeExtractor {
                 'O', 'o', 'Q', 'D' -> '0'
                 'I', 'i', 'l', '|', '!' -> '1'
                 'Z', 'z' -> '2'
-                'S', 's' -> '5'
-                'G' -> '6'
+                'S', 's', '$' -> '5'
+                'G', 'b' -> '6'
                 'B' -> '8'
+                'g', 'q' -> '9'
                 else -> return null
             }
             sb.append(mapped)
@@ -461,11 +753,16 @@ object QuickConnectCodeExtractor {
 
     /**
      * Multi-frame consensus tracker preventing single-frame OCR misreads.
-     * Locks only after [requiredVotes] agreeing frames within [windowMs].
+     * Defaults to requiring [requiredVotes] agreeing frames within [windowMs].
+     * Callers may pass a lower [exactRequiredVotes] (e.g. 2) to lock cleanly on
+     * fast consecutive exact-digit reads while still requiring [requiredVotes]
+     * whenever any vote relied on lookalike rescue or a conflicting code was seen recently.
      */
-    class CodeConsensusTracker(
+    class CodeConsensusTracker @JvmOverloads constructor(
         private val requiredVotes: Int = 3,
-        private val windowMs: Long = 2500L
+        private val windowMs: Long = 3500L,
+        private val exactRequiredVotes: Int = requiredVotes,
+        private val conflictGuardMs: Long = 1200L
     ) {
         data class Progress(
             val code: String,
@@ -474,7 +771,7 @@ object QuickConnectCodeExtractor {
             val locked: Boolean
         )
 
-        private data class Vote(val code: String, val timestampMs: Long)
+        private data class Vote(val code: String, val exactDigits: Boolean, val timestampMs: Long)
 
         private val votes = ArrayList<Vote>()
 
@@ -486,16 +783,23 @@ object QuickConnectCodeExtractor {
             votes.removeAll { nowMs - it.timestampMs > windowMs }
             if (candidate == null) return null
 
-            votes.add(Vote(candidate.code, nowMs))
-            // Exact digit hits get a second half-check only indirectly via repeated agreement;
-            // counting one vote per frame ensures real multi-frame verification.
+            votes.add(Vote(candidate.code, candidate.exactDigits, nowMs))
             val counts = HashMap<String, Int>()
+            val exactCounts = HashMap<String, Int>()
             for (v in votes) {
                 counts[v.code] = (counts[v.code] ?: 0) + 1
+                if (v.exactDigits) {
+                    exactCounts[v.code] = (exactCounts[v.code] ?: 0) + 1
+                }
             }
             val top = counts.entries.maxByOrNull { it.value } ?: return null
-            val locked = top.value >= requiredVotes
-            return Progress(top.key, top.value, requiredVotes, locked)
+            val topCode = top.key
+            val topVotes = top.value
+            val allExact = (exactCounts[topCode] ?: 0) == topVotes
+            val hasRecentConflict = votes.any { it.code != topCode && (nowMs - it.timestampMs) <= conflictGuardMs }
+            val needed = if (allExact && !hasRecentConflict) exactRequiredVotes else requiredVotes
+            val locked = topVotes >= needed
+            return Progress(topCode, topVotes, needed, locked)
         }
     }
 }

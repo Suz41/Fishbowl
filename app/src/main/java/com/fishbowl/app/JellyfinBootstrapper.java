@@ -57,14 +57,12 @@ public class JellyfinBootstrapper {
 
     private static final Object EXTRACT_LOCK = new Object();
     private static volatile Boolean isInitializedCached = null;
-    private static volatile boolean nativeSymlinksVerified = false;
     private static volatile boolean installInProgress = false;
     private static final AtomicBoolean installCancelled = new AtomicBoolean(false);
     private static volatile RuntimeUpdater activeUpdater = null;
 
     static void resetCachedStateForTesting() {
         isInitializedCached = null;
-        nativeSymlinksVerified = false;
         installInProgress = false;
         installCancelled.set(false);
         activeUpdater = null;
@@ -116,7 +114,6 @@ public class JellyfinBootstrapper {
         synchronized (EXTRACT_LOCK) {
             AppPaths.init(context);
             isInitializedCached = false;
-            nativeSymlinksVerified = false;
             lastError = null;
             if (callback != null) {
                 callback.onProgress("Preparing staged runtime reinstallation...", 0);
@@ -264,14 +261,6 @@ public class JellyfinBootstrapper {
         }
     }
 
-    public static void ensureNativeLibrarySymlinksIfNeeded() {
-        File libDir = new File(AppPaths.getPrefixDir(), "lib");
-        if (nativeSymlinksVerified && new File(libDir, "libexpat.so.1").exists()) {
-            return;
-        }
-        ensureNativeLibrarySymlinks(libDir);
-    }
-
     public static void ensureNativeLibrarySymlinks() {
         ensureNativeLibrarySymlinks(new File(AppPaths.getPrefixDir(), "lib"));
     }
@@ -279,9 +268,7 @@ public class JellyfinBootstrapper {
     public static void ensureNativeLibrarySymlinks(File libDir) {
         try {
             StagedInstall.repairExpatSymlinks(libDir);
-            nativeSymlinksVerified = new File(libDir, "libexpat.so.1").exists();
         } catch (Throwable t) {
-            nativeSymlinksVerified = false;
             Log.w(TAG, "ensureNativeLibrarySymlinks error: " + t.getMessage());
         }
     }
@@ -432,7 +419,6 @@ public class JellyfinBootstrapper {
             installCancelled.set(false);
             installInProgress = true;
             isInitializedCached = false;
-            nativeSymlinksVerified = false;
             lastError = null;
             RuntimeUpdater updater = new RuntimeUpdater();
             activeUpdater = updater;

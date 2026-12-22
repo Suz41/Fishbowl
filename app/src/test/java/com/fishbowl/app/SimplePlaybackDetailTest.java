@@ -464,17 +464,24 @@ public class SimplePlaybackDetailTest {
         boolean sawHdr = false;
         boolean sawAudio = false;
         boolean sawVideo = false;
+        boolean sawRes = false;
         for (android.text.style.ForegroundColorSpan span : spans) {
             int c = span.getForegroundColor();
             if (c == PlaybackSession.COLOR_HDR) sawHdr = true;
             if (c == PlaybackSession.COLOR_AUDIO) sawAudio = true;
             if (c == PlaybackSession.COLOR_VIDEO) sawVideo = true;
+            if (c == PlaybackSession.COLOR_RES) sawRes = true;
         }
         assertTrue(sawVideo);
+        assertTrue(sawRes);
         assertTrue(sawHdr);
         assertTrue(sawAudio);
         assertEquals(0xFF22C55E, PlaybackSession.COLOR_DIRECT_PLAY);
         assertEquals(0xFFFACC15, PlaybackSession.COLOR_TRANSCODING);
+        assertTrue(PlaybackSession.COLOR_VIDEO != PlaybackSession.COLOR_RES);
+        assertTrue(PlaybackSession.COLOR_HDR != PlaybackSession.COLOR_SDR);
+        assertTrue(PlaybackSession.COLOR_SDR != PlaybackSession.COLOR_MUTED);
+        assertTrue(PlaybackSession.COLOR_SUB_DIRECT != PlaybackSession.COLOR_MUTED);
 
         // Verify aspect ratio resolution (explicit + computed) and truthful HDR/DV -> SDR detection
         assertEquals("16:9", PlaybackSession.resolveAspectRatio(hevcHdrVideo()));

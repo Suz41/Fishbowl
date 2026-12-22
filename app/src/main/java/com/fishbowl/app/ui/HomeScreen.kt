@@ -33,6 +33,8 @@ import com.fishbowl.app.core.AppPaths
 import com.fishbowl.app.importer.MovieImportActivity
 import com.fishbowl.app.jellyfin.JellyfinApiClient
 import com.fishbowl.app.jellyfin.JellyfinLibrarySync
+import com.fishbowl.app.jellyfin.PendingLibraryStore
+import com.fishbowl.app.repair.MkvRepairService
 import com.fishbowl.app.security.FishbowlSecurityManager
 import com.fishbowl.app.widget.FishbowlWidgetProvider
 import com.fishbowl.app.FishbowlQuickSettingsTileService
@@ -175,6 +177,22 @@ class HomeScreen(
     private var btnOpenJellyfin: Button? = null
     private var btnPrimaryServer: Button? = null
     private var btnScanLibrary: Button? = null
+    private var scanDockContainer: LinearLayout? = null
+    private var scanDockLabelTv: TextView? = null
+    private var scanDockPctTv: TextView? = null
+    private var scanDockProgressBar: ProgressBar? = null
+    private var liveScanListenerRegistered = false
+    private val liveScanListener = object : PendingLibraryStore.LiveStatusListener {
+        override fun onLiveStatusChanged(status: PendingLibraryStore.LiveScanStatus) {
+            if (activity.isFinishing || activity.isDestroyed) return
+            if (status.active) {
+                scanStatusText = if (status.percent in 1..99) "SCANNING ${status.percent}%" else "SCANNING..."
+            } else if (!isScanInProgress) {
+                scanStatusText = "SCAN LIBRARY"
+            }
+            renderState()
+        }
+    }
     private var btnStopServer: Button? = null
     private var btnResetCrash: Button? = null
     private var btnReinstallRuntime: Button? = null
@@ -190,6 +208,24 @@ class HomeScreen(
 
     private val startupPollerHandler = Handler(Looper.getMainLooper())
     private val startupProgressPoller = Runnable { renderState() }
+
+    private val uptimeHandler = Handler(Looper.getMainLooper())
+    private var uptimeAnchorSeconds = -1L
+    private var uptimeAnchorElapsedMs = 0L
+    private val uptimeTickerRunnable = object : Runnable {
+        override fun run() {
+            if (activity.isFinishing || activity.isDestroyed) return
+            val ctrl = controller
+            if (ctrl == null || ctrl.state != JellyfinController.State.RUNNING || uptimeAnchorSeconds < 0L) {
+                return
+            }
+            val elapsedMs = (SystemClock.elapsedRealtime() - uptimeAnchorElapsedMs).coerceAtLeast(0L)
+            val liveSec = uptimeAnchorSeconds + (elapsedMs / 1000L)
+            healthUptimeText?.text = formatUptime(liveSec)
+            val nextTickMs = (1000L - (elapsedMs % 1000L)).coerceIn(200L, 1000L)
+            uptimeHandler.postDelayed(this, nextTickMs)
+        }
+    }
 
     private var lastButtonActionTimestamp = 0L
     private var startupCompletedTimeMs = 0L
@@ -304,6 +340,11 @@ class HomeScreen(
         countdownRunnable?.let { countdownHandler.removeCallbacks(it) }
         countdownHandler.removeCallbacksAndMessages(null)
         startupPollerHandler.removeCallbacksAndMessages(null)
+        uptimeHandler.removeCallbacksAndMessages(null)
+        if (liveScanListenerRegistered) {
+            PendingLibraryStore.removeLiveStatusListener(liveScanListener)
+            liveScanListenerRegistered = false
+        }
         jellyfinSections?.cancelTimers()
     }
 
@@ -433,7 +474,34 @@ class HomeScreen(
     }
 
     fun updateUptime(uptimeSeconds: Long) {
-        healthUptimeText?.text = formatUptime(uptimeSeconds)
+        val safeSec = maxOf(0L, uptimeSeconds)
+        val ctrl = controller
+        if (ctrl == null || ctrl.state != JellyfinController.State.RUNNING || safeSec == 0L) {
+            uptimeHandler.removeCallbacks(uptimeTickerRunnable)
+            uptimeAnchorSeconds = if (ctrl?.state == JellyfinController.State.RUNNING) safeSec else -1L
+            uptimeAnchorElapsedMs = SystemClock.elapsedRealtime()
+            healthUptimeText?.text = formatUptime(safeSec)
+            if (ctrl?.state == JellyfinController.State.RUNNING && safeSec == 0L) {
+                uptimeHandler.postDelayed(uptimeTickerRunnable, 1000L)
+            }
+            return
+        }
+        val nowMs = SystemClock.elapsedRealtime()
+        val predictedSec = if (uptimeAnchorSeconds >= 0L) {
+            uptimeAnchorSeconds + ((nowMs - uptimeAnchorElapsedMs).coerceAtLeast(0L) / 1000L)
+        } else {
+            -10L
+        }
+        // Keep the smooth 1s anchor unless the server actually drifted >2s or restarted.
+        if (uptimeAnchorSeconds < 0L || kotlin.math.abs(safeSec - predictedSec) > 2L) {
+            uptimeAnchorSeconds = safeSec
+            uptimeAnchorElapsedMs = nowMs
+            healthUptimeText?.text = formatUptime(safeSec)
+        }
+        uptimeHandler.removeCallbacks(uptimeTickerRunnable)
+        val elapsedMs = (SystemClock.elapsedRealtime() - uptimeAnchorElapsedMs).coerceAtLeast(0L)
+        val nextTickMs = (1000L - (elapsedMs % 1000L)).coerceIn(200L, 1000L)
+        uptimeHandler.postDelayed(uptimeTickerRunnable, nextTickMs)
     }
 
     fun updateEndpoints(rawLan: String?, rawTailscale: String?) {
@@ -558,6 +626,9 @@ class HomeScreen(
 
         if (state == JellyfinController.State.STOPPED || crashLoop || failed || state == JellyfinController.State.UNINITIALIZED) {
             hasFetchedLibraryForCurrentRun = false
+            uptimeAnchorSeconds = -1L
+            uptimeHandler.removeCallbacks(uptimeTickerRunnable)
+            healthUptimeText?.text = "0s"
             if (!isRestartInProgress) {
                 jellyfinSections?.clearLiveRuntimeSessions()
             }
@@ -573,7 +644,25 @@ class HomeScreen(
             btn.setTextColor(if (btn.isEnabled) Color.WHITE else UiStyle.COLOR_MUTED_TEXT)
         }
 
-        val activeScan = isScanInProgress || JellyfinLibrarySync.isScanInProgress()
+        if (!liveScanListenerRegistered && !activity.isFinishing && !activity.isDestroyed) {
+            liveScanListenerRegistered = true
+            PendingLibraryStore.addLiveStatusListener(liveScanListener)
+        }
+
+        val liveStatus = PendingLibraryStore.getLiveStatus()
+        val activeScan = isScanInProgress || JellyfinLibrarySync.isScanInProgress() || liveStatus.active
+        scanDockContainer?.visibility = if (activeScan) View.VISIBLE else View.GONE
+        if (activeScan) {
+            scanDockLabelTv?.text = liveStatus.message.ifBlank { "Scanning library..." }
+            val ind = liveStatus.percent <= 0
+            scanDockProgressBar?.isIndeterminate = ind
+            if (ind) {
+                scanDockPctTv?.text = "WAIT"
+            } else {
+                scanDockProgressBar?.progress = liveStatus.percent.coerceIn(0, 100)
+                scanDockPctTv?.text = "${liveStatus.percent.coerceIn(0, 100)}%"
+            }
+        }
         btnPrimaryServer?.let { btn ->
             when {
                 isRestartInProgress ->
@@ -590,7 +679,12 @@ class HomeScreen(
                     UiStyle.applySolidButtonStyle(activity, btn, "SETUP / RETRY INSTALL", Color.WHITE, Color.BLACK, true)
                 state == JellyfinController.State.RUNNING -> {
                     if (activeScan) {
-                        UiStyle.applySolidButtonStyle(activity, btn, "RESTART SERVER", 0xFF27272A.toInt(), UiStyle.COLOR_MUTED_TEXT, false)
+                        val pauseLabel = if (liveStatus.percent in 1..99) {
+                            "RESTART PAUSED · SCANNING (${liveStatus.percent}%)"
+                        } else {
+                            "RESTART PAUSED · SCANNING LIBRARY"
+                        }
+                        UiStyle.applySolidButtonStyle(activity, btn, pauseLabel, 0xFF27272A.toInt(), 0xFFFACC15.toInt(), false)
                     } else {
                         UiStyle.applySolidButtonStyle(activity, btn, "RESTART SERVER", Color.WHITE, Color.BLACK, !busy)
                     }
@@ -602,8 +696,10 @@ class HomeScreen(
 
         btnScanLibrary?.let { btn ->
             when {
-                activeScan ->
-                    UiStyle.applyDockButtonStyle(activity, btn, scanStatusText, 0xFF27272A.toInt(), Color.WHITE, false)
+                activeScan -> {
+                    val scanLbl = if (liveStatus.percent in 1..99) "SCANNING ${liveStatus.percent}%" else scanStatusText.ifBlank { "SCANNING..." }
+                    UiStyle.applyDockButtonStyle(activity, btn, scanLbl, 0xFF27272A.toInt(), 0xFFFACC15.toInt(), false)
+                }
                 isReady && !busy && !isRestartInProgress ->
                     UiStyle.applyDockButtonStyle(activity, btn, "SCAN LIBRARY", 0xFF27272A.toInt(), Color.WHITE, true)
                 else ->
@@ -1055,6 +1151,40 @@ class HomeScreen(
             setPadding(UiStyle.dp(activity, 20), UiStyle.dp(activity, 10), UiStyle.dp(activity, 20), UiStyle.dp(activity, 12))
         }
 
+        scanDockContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiStyle.dp(activity, 8) }
+        }
+        val scanHeaderRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        scanDockLabelTv = TextView(activity).apply {
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(0xFFFACC15.toInt())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        scanHeaderRow.addView(scanDockLabelTv, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
+        scanDockPctTv = TextView(activity).apply {
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(0xFFFACC15.toInt())
+        }
+        scanHeaderRow.addView(scanDockPctTv)
+        scanDockContainer?.addView(scanHeaderRow)
+        scanDockProgressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = android.content.res.ColorStateList.valueOf(0xFFFACC15.toInt())
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(0xFFFACC15.toInt())
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0xFF27272A.toInt())
+        }
+        scanDockContainer?.addView(scanDockProgressBar, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 3)).apply { topMargin = UiStyle.dp(activity, 4) })
+        inner.addView(scanDockContainer)
+
         btnPrimaryServer = UiStyle.createActionButton(activity, "START SERVER", Color.WHITE, Color.BLACK).apply {
             setOnClickListener {
                 if (!debouncePass()) return@setOnClickListener
@@ -1142,6 +1272,7 @@ class HomeScreen(
         }
         isScanInProgress = true
         scanStatusText = "SCANNING..."
+        PendingLibraryStore.publishExternalScanProgress(true, -1, "Scanning Jellyfin libraries...")
         renderState()
 
         scanExecutor.execute {
@@ -1151,6 +1282,11 @@ class HomeScreen(
                     override fun onProgress(progress: JellyfinLibrarySync.ScanProgress) {
                         val pct = progress.progressPercent
                         scanStatusText = if (pct > 0 && pct < 100) "SCANNING $pct%" else "SCANNING..."
+                        PendingLibraryStore.publishExternalScanProgress(
+                            true,
+                            if (pct > 0) pct else -1,
+                            progress.stageMessage.ifBlank { "Scanning Jellyfin libraries..." }
+                        )
                         activity.runOnUiThread {
                             if (!activity.isFinishing && !activity.isDestroyed) {
                                 renderState()
@@ -1163,13 +1299,19 @@ class HomeScreen(
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 isScanInProgress = false
                 scanStatusText = "SCAN LIBRARY"
+                PendingLibraryStore.publishExternalScanProgress(false, 100, "")
                 renderState()
                 if (report.success) {
-                    val msg = if (report.newItems > 0 || report.removedPaths > 0) {
+                    val healthStarted = !MkvRepairService.getState().isBusy
+                    if (healthStarted) {
+                        MkvRepairService.startLibraryHealthScan(activity.applicationContext)
+                    }
+                    val baseMsg = if (report.newItems > 0 || report.removedPaths > 0) {
                         "Library scan complete (+${report.newItems}, -${report.removedPaths})"
                     } else {
                         "Library scan complete"
                     }
+                    val msg = if (healthStarted) "$baseMsg · Checking file health..." else baseMsg
                     android.widget.Toast.makeText(activity, msg, android.widget.Toast.LENGTH_SHORT).show()
                     refreshJellyfinLibraryAsync(force = true)
                 } else {

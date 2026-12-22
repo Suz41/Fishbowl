@@ -206,4 +206,113 @@ public class QuickConnectOcrTest {
         assertEquals(4.0f, QuickConnectCodeExtractor.nextHuntZoomRatio(3.0f, 1.0f, 5.0f), 0.01f);
         assertEquals(1.0f, QuickConnectCodeExtractor.nextHuntZoomRatio(4.0f, 1.0f, 5.0f), 0.01f);
     }
+
+    @Test
+    public void extractBestCandidate_handlesLabeledLookalikesMultiChunkSplitsAndNoiseOnSameLine() {
+        OcrLine labeled = new OcrLine("Code: 754 5B8", new Box(360f, 320f, 920f, 410f));
+        Candidate c1 = QuickConnectCodeExtractor.extractBestCandidate(Collections.singletonList(labeled), 1280, 720);
+        assertNotNull(c1);
+        assertEquals("754588", c1.getCode());
+        assertFalse(c1.getExactDigits());
+
+        OcrLine symbols = new OcrLine("754 $88", new Box(400f, 320f, 880f, 410f));
+        Candidate cSym = QuickConnectCodeExtractor.extractBestCandidate(Collections.singletonList(symbols), 1280, 720);
+        assertNotNull(cSym);
+        assertEquals("754588", cSym.getCode());
+        assertFalse(cSym.getExactDigits());
+
+        OcrLine nines = new OcrLine("754 5q8", new Box(400f, 320f, 880f, 410f));
+        Candidate cNine = QuickConnectCodeExtractor.extractBestCandidate(Collections.singletonList(nines), 1280, 720);
+        assertNotNull(cNine);
+        assertEquals("754598", cNine.getCode());
+
+        OcrLine clockAndCode = new OcrLine("12:34 754·588", new Box(360f, 320f, 920f, 410f));
+        Candidate cClock = QuickConnectCodeExtractor.extractBestCandidate(Collections.singletonList(clockAndCode), 1280, 720);
+        assertNotNull(cClock);
+        assertEquals("754588", cClock.getCode());
+        assertTrue(cClock.getExactDigits());
+
+        // Rejects 7-digit spaced sequence so "123 456 7" never locks as "123456".
+        OcrLine sevenSpaced = new OcrLine("123 456 7", new Box(360f, 320f, 920f, 410f));
+        assertNull(QuickConnectCodeExtractor.extractBestCandidate(Collections.singletonList(sevenSpaced), 1280, 720));
+
+        // Joins 3 and 6 split OCR lines on the same row.
+        OcrLine p1 = new OcrLine("75", new Box(380f, 320f, 460f, 405f));
+        OcrLine p2 = new OcrLine("45", new Box(520f, 322f, 600f, 407f));
+        OcrLine p3 = new OcrLine("88", new Box(660f, 321f, 740f, 406f));
+        Candidate cChain = QuickConnectCodeExtractor.extractBestCandidate(Arrays.asList(p1, p2, p3), 1280, 720);
+        assertNotNull(cChain);
+        assertEquals("754588", cChain.getCode());
+        assertTrue(cChain.getExactDigits());
+
+        // Joins glare chunk "5B8" with "754".
+        OcrLine g1 = new OcrLine("754", new Box(420f, 320f, 580f, 405f));
+        OcrLine g2 = new OcrLine("5B8", new Box(640f, 322f, 800f, 407f));
+        Candidate cGlareJoin = QuickConnectCodeExtractor.extractBestCandidate(Arrays.asList(g1, g2), 1280, 720);
+        assertNotNull(cGlareJoin);
+        assertEquals("754588", cGlareJoin.getCode());
+        assertFalse(cGlareJoin.getExactDigits());
+    }
+
+    @Test
+    public void fastExactConsensus_locksInTwoCleanReads_holdsForThreeOnLookalikesOrConflicts() {
+        CodeConsensusTracker tracker = new CodeConsensusTracker(3, 3500L, 2, 1200L);
+        Candidate exact = new Candidate("754588", true, 120f);
+        Candidate glare = new Candidate("754588", false, 95f);
+        Candidate conflict = new Candidate("754580", true, 110f);
+
+        assertFalse(tracker.submit(exact, 1000L).getLocked());
+        CodeConsensusTracker.Progress locked = tracker.submit(exact, 1300L);
+        assertNotNull(locked);
+        assertTrue(locked.getLocked());
+        assertEquals(2, locked.getVotes());
+
+        // Any lookalike vote requires 3 votes.
+        tracker.reset();
+        assertFalse(tracker.submit(exact, 2000L).getLocked());
+        assertFalse(tracker.submit(glare, 2300L).getLocked());
+        assertTrue(tracker.submit(exact, 2600L).getLocked());
+
+        // Recent conflicting vote holds until 3 agreeing votes arrive.
+        tracker.reset();
+        assertFalse(tracker.submit(exact, 3000L).getLocked());
+        assertFalse(tracker.submit(conflict, 3200L).getLocked());
+        assertFalse(tracker.submit(exact, 3500L).getLocked());
+        assertTrue(tracker.submit(exact, 3800L).getLocked());
+    }
+
+    @Test
+    public void cropRectBounds_rawCropMapping_anchorZoom_andGentleHunt_areGeometricallyExact() {
+        // 1920x1080 sensor rotated 90 deg CW -> rotated frame 1080x1920.
+        QuickConnectCodeExtractor.VisibleBounds vb =
+                QuickConnectCodeExtractor.computeVisibleBoundsFromCropRect(0, 200, 1920, 880, 1920, 1080, 90);
+        assertEquals(200f / 1080f, vb.getLeftFrac(), 0.005f);
+        assertEquals(880f / 1080f, vb.getRightFrac(), 0.005f);
+        assertEquals(0f, vb.getTopFrac(), 0.005f);
+        assertEquals(1f, vb.getBottomFrac(), 0.005f);
+
+        // Inverse mapping for 90 deg CW maps left-of-rotated-frame band to bottom-of-raw-buffer.
+        QuickConnectCodeExtractor.RawCropRect raw =
+                QuickConnectCodeExtractor.mapRotatedFractionsToRawRect(0.0f, 0.4f, 0.2f, 0.6f, 1920, 1080, 90);
+        assertEquals(768, raw.getLeft());
+        assertEquals(1152, raw.getRight());
+        assertEquals(864, raw.getTop());
+        assertEquals(1080, raw.getBottom());
+
+        // Close anchor text holds zoom steady; distant anchor text zooms gently (never jumps to 2.4X).
+        assertNull(QuickConnectCodeExtractor.computeAnchorZoomTarget(1.0f, 0.09f, 1.0f, 4.0f));
+        Float gentle = QuickConnectCodeExtractor.computeAnchorZoomTarget(1.0f, 0.04f, 1.0f, 4.0f);
+        assertNotNull(gentle);
+        assertTrue(gentle > 1.2f && gentle <= 1.85f);
+
+        // Gentle hunt cycles 1.0 -> 1.8 -> 2.6 -> 1.0.
+        assertEquals(1.8f, QuickConnectCodeExtractor.nextGentleHuntZoomRatio(1.0f, 1.0f, 5.0f), 0.01f);
+        assertEquals(2.6f, QuickConnectCodeExtractor.nextGentleHuntZoomRatio(1.8f, 1.0f, 5.0f), 0.01f);
+        assertEquals(1.0f, QuickConnectCodeExtractor.nextGentleHuntZoomRatio(2.6f, 1.0f, 5.0f), 0.01f);
+
+        // Labeled QR payload is supported while unrelated text stays rejected.
+        assertEquals("754588", QuickConnectCodeExtractor.extractCodeFromQr("Quick Connect: 754 588"));
+        assertEquals("754588", QuickConnectCodeExtractor.extractCodeFromQr("code=754588"));
+        assertNull(QuickConnectCodeExtractor.extractCodeFromQr("Welcome to Jellyfin"));
+    }
 }

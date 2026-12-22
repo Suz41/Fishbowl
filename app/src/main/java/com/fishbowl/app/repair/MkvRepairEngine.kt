@@ -8,15 +8,19 @@ import android.os.Build
 import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import com.fishbowl.app.MediaStorageManager
 import com.fishbowl.app.StorageDriveHelper
 import com.fishbowl.app.TranscodingDiagnostics
 import com.fishbowl.app.core.AppPaths
+import com.fishbowl.app.ui.StorageScreen
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
+import java.util.LinkedHashMap
+import java.util.LinkedHashSet
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,10 +38,187 @@ object MkvRepairEngine {
     private const val MIN_REQUIRED_FLOOR_BYTES = 64L * 1024L * 1024L
     private const val COPY_BUFFER_BYTES = 64 * 1024
     private const val FFPROBE_TIMEOUT_SEC = 45L
+    private const val HEALTH_SCAN_FFPROBE_TIMEOUT_SEC = 15L
     private const val MAX_REPAIR_DURATION_MINUTES = 45L
+    private const val MAX_HEALTH_SCAN_DEPTH = 8
+    private const val MAX_HEALTH_SCAN_FILES = 2000
+    private val SUPPORTED_MEDIA_EXTENSIONS = setOf("mkv", "mp4", "m4v", "avi", "mov", "ts", "m2ts", "webm")
 
     private val activeProcess = AtomicReference<Process?>(null)
     private val cancelRequested = AtomicBoolean(false)
+
+    data class ProgressSnapshot(
+        val percent: Int, // -1 when indeterminate
+        val message: String
+    )
+
+    /**
+     * Pure parser/tracker for FFmpeg `-progress pipe:1` output.
+     * Supports out_time_us, out_time_ms, out_time (HH:MM:SS.ffffff), total_size,
+     * speed, and progress=end so broken/missing-duration MKVs never stall at 0%.
+     */
+    class RemuxProgressTracker(
+        private val durationSeconds: Double?,
+        private val sourceSizeBytes: Long
+    ) {
+        var outTimeSeconds: Double? = null
+            private set
+        var totalSizeBytes: Long = 0L
+            private set
+        var speed: String? = null
+            private set
+        var isFinalizing: Boolean = false
+            private set
+        private var lastPercent: Int = -1
+
+        fun onLine(rawLine: String, fallbackOutputBytes: Long = 0L): ProgressSnapshot? {
+            val line = rawLine.trim()
+            if (line.isEmpty()) return null
+            val eq = line.indexOf('=')
+            if (eq <= 0) return null
+            val key = line.substring(0, eq).trim()
+            val value = line.substring(eq + 1).trim()
+            when (key) {
+                "out_time_us", "out_time_ms" -> {
+                    val us = parseOutTimeMicros(value)
+                    if (us != null) {
+                        val sec = us / 1_000_000.0
+                        if (outTimeSeconds == null || sec >= outTimeSeconds!!) {
+                            outTimeSeconds = sec
+                        }
+                    }
+                    return null
+                }
+                "out_time" -> {
+                    val sec = parseOutTimeClock(value)
+                    if (sec != null && (outTimeSeconds == null || sec >= outTimeSeconds!!)) {
+                        outTimeSeconds = sec
+                    }
+                    return null
+                }
+                "total_size" -> {
+                    val bytes = value.toLongOrNull()
+                    if (bytes != null && bytes >= 0L) {
+                        totalSizeBytes = maxOf(totalSizeBytes, bytes)
+                    }
+                    return null
+                }
+                "speed" -> {
+                    if (value.isNotEmpty() && !value.equals("N/A", ignoreCase = true)) {
+                        speed = value
+                    }
+                    return null
+                }
+                "progress" -> {
+                    if (fallbackOutputBytes > totalSizeBytes) {
+                        totalSizeBytes = fallbackOutputBytes
+                    }
+                    if (value.equals("end", ignoreCase = true)) {
+                        isFinalizing = true
+                        lastPercent = maxOf(lastPercent, 97)
+                        return ProgressSnapshot(
+                            percent = 97,
+                            message = "Finalizing Matroska index (SeekHead/Cues)..."
+                        )
+                    }
+                    return snapshot()
+                }
+                else -> return null
+            }
+        }
+
+        fun snapshot(): ProgressSnapshot {
+            if (isFinalizing) {
+                return ProgressSnapshot(97, "Finalizing Matroska index (SeekHead/Cues)...")
+            }
+            val computedPct = when {
+                durationSeconds != null && durationSeconds > 0.1 && outTimeSeconds != null && outTimeSeconds!! >= 0.0 -> {
+                    ((outTimeSeconds!! / durationSeconds) * 96.0).toInt().coerceIn(0, 96)
+                }
+                sourceSizeBytes > 0L && totalSizeBytes > 0L -> {
+                    ((totalSizeBytes.toDouble() / sourceSizeBytes.toDouble()) * 96.0).toInt().coerceIn(0, 96)
+                }
+                else -> -1
+            }
+            val effectivePct = if (computedPct >= 0) {
+                maxOf(lastPercent, computedPct).also { lastPercent = it }
+            } else {
+                -1
+            }
+            val message = buildRemuxStatusMessage(
+                percent = effectivePct,
+                writtenBytes = totalSizeBytes,
+                sourceSizeBytes = sourceSizeBytes,
+                speed = speed
+            )
+            return ProgressSnapshot(effectivePct, message)
+        }
+    }
+
+    @JvmStatic
+    fun parseOutTimeMicros(raw: String?): Long? {
+        val trimmed = raw?.trim() ?: return null
+        if (trimmed.isEmpty() || trimmed.equals("N/A", ignoreCase = true)) return null
+        val parsed = trimmed.toLongOrNull() ?: return null
+        return if (parsed >= 0L) parsed else null
+    }
+
+    @JvmStatic
+    fun parseOutTimeClock(raw: String?): Double? {
+        val trimmed = raw?.trim() ?: return null
+        if (trimmed.isEmpty() || trimmed.equals("N/A", ignoreCase = true) || trimmed.startsWith("-")) return null
+        val parts = trimmed.split(':')
+        if (parts.size != 3) return null
+        val hours = parts[0].toLongOrNull() ?: return null
+        val mins = parts[1].toLongOrNull() ?: return null
+        val secs = parts[2].toDoubleOrNull() ?: return null
+        if (hours < 0L || mins < 0L || secs < 0.0 || secs.isNaN() || secs.isInfinite()) return null
+        return hours * 3600.0 + mins * 60.0 + secs
+    }
+
+    @JvmStatic
+    fun buildRemuxStatusMessage(
+        percent: Int,
+        writtenBytes: Long,
+        sourceSizeBytes: Long,
+        speed: String?
+    ): String {
+        val parts = ArrayList<String>(3)
+        if (writtenBytes > 0L && sourceSizeBytes > 0L) {
+            parts.add("Remuxing ${formatCompactBytes(writtenBytes)} / ${formatCompactBytes(sourceSizeBytes)}")
+        } else if (writtenBytes > 0L) {
+            parts.add("Remuxing ${formatCompactBytes(writtenBytes)}")
+        } else {
+            parts.add("Remuxing stream copy")
+        }
+        if (!speed.isNullOrBlank()) {
+            parts.add(speed.trim())
+        }
+        val base = parts.joinToString(" · ")
+        return if (percent >= 0) "$base ($percent%)" else "$base..."
+    }
+
+    @JvmStatic
+    fun formatCompactBytes(bytes: Long): String {
+        if (bytes < 0L) return "0 B"
+        val mb = bytes / (1024.0 * 1024.0)
+        return when {
+            mb >= 1024.0 -> String.format(Locale.US, "%.2f GB", mb / 1024.0)
+            mb >= 1.0 -> String.format(Locale.US, "%.0f MB", mb)
+            bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+            else -> "$bytes B"
+        }
+    }
+
+    @JvmStatic
+    fun buildStagedSourceFromFile(file: File): StagedSource = StagedSource(
+        file = file,
+        displayName = file.name,
+        sizeBytes = file.length(),
+        isDirectPosix = true,
+        isTemporaryStaging = false,
+        originalUri = null
+    )
 
     interface ProgressCallback {
         fun onStage(message: String)
@@ -283,6 +464,7 @@ object MkvRepairEngine {
                 ?: return Result.failure(IllegalStateException("Unable to open selected file stream."))
             var written = 0L
             var lastPct = -1
+            var lastEmitMs = 0L
             input.use { ins ->
                 FileOutputStream(stagedFile).use { outs ->
                     val buf = ByteArray(COPY_BUFFER_BYTES)
@@ -294,12 +476,20 @@ object MkvRepairEngine {
                         if (read <= 0) break
                         outs.write(buf, 0, read)
                         written += read
+                        val nowMs = System.currentTimeMillis()
                         if (queriedSize > 0L) {
                             val pct = ((written * 100L) / queriedSize).toInt().coerceIn(0, 100)
-                            if (pct != lastPct) {
+                            if (pct != lastPct || nowMs - lastEmitMs >= 450L) {
                                 lastPct = pct
-                                callback?.onProgress(pct, "Staging selected MKV ($pct%)...")
+                                lastEmitMs = nowMs
+                                callback?.onProgress(
+                                    pct,
+                                    "Staging ${formatCompactBytes(written)} / ${formatCompactBytes(queriedSize)} ($pct%)"
+                                )
                             }
+                        } else if (nowMs - lastEmitMs >= 450L) {
+                            lastEmitMs = nowMs
+                            callback?.onProgress(-1, "Staging ${formatCompactBytes(written)}...")
                         }
                     }
                     outs.flush()
@@ -329,8 +519,26 @@ object MkvRepairEngine {
     }
 
     @JvmStatic
-    fun inspectFile(file: File, displayName: String = file.name): MkvInspectionReport {
+    @JvmOverloads
+    fun inspectFile(
+        file: File,
+        displayName: String = file.name,
+        timeoutSec: Long = FFPROBE_TIMEOUT_SEC
+    ): MkvInspectionReport {
         val seekHead = MatroskaSeekHeadInspector.inspect(file)
+        if (isCancelled()) {
+            return MkvInspectionReport(
+                displayName = displayName,
+                sourcePath = file.absolutePath,
+                sizeBytes = file.length(),
+                durationSeconds = null,
+                formatName = null,
+                bitRate = null,
+                seekHeadReport = seekHead,
+                warnings = seekHead.issues,
+                errorMessage = "Cancelled by user."
+            )
+        }
         val ffprobe = resolveFFprobeBinary()
         if (!ffprobe.exists() || !ffprobe.canExecute()) {
             return MkvInspectionReport(
@@ -380,7 +588,7 @@ object MkvRepairEngine {
                     stdoutBuf.append(line).append('\n')
                 }
             }
-            val finished = waitForCompat(proc, FFPROBE_TIMEOUT_SEC * 1000L)
+            val finished = waitForCompat(proc, timeoutSec * 1000L)
             if (!finished) {
                 destroyForciblyCompat(proc)
                 activeProcess.compareAndSet(proc, null)
@@ -393,11 +601,24 @@ object MkvRepairEngine {
                     bitRate = null,
                     seekHeadReport = seekHead,
                     warnings = seekHead.issues,
-                    errorMessage = "Inspection timed out while reading the MKV container."
+                    errorMessage = "Inspection timed out while reading the container."
                 )
             }
             errThread.join(1500L)
             activeProcess.compareAndSet(proc, null)
+            if (isCancelled()) {
+                return MkvInspectionReport(
+                    displayName = displayName,
+                    sourcePath = file.absolutePath,
+                    sizeBytes = file.length(),
+                    durationSeconds = null,
+                    formatName = null,
+                    bitRate = null,
+                    seekHeadReport = seekHead,
+                    warnings = seekHead.issues,
+                    errorMessage = "Cancelled by user."
+                )
+            }
             proc.exitValue()
         } catch (t: Throwable) {
             activeProcess.set(null)
@@ -650,7 +871,7 @@ object MkvRepairEngine {
                 inspection = before,
                 mode = mode
             )
-            val runRes = executeFfmpegRemux(cmd, before.durationSeconds, callback)
+            val runRes = executeFfmpegRemux(cmd, before.durationSeconds, source.sizeBytes, tempOut, callback)
             if (isCancelled()) {
                 safeDelete(tempOut)
                 return MkvRepairResult(
@@ -708,10 +929,14 @@ object MkvRepairEngine {
     private fun executeFfmpegRemux(
         cmd: List<String>,
         durationSeconds: Double?,
+        sourceSizeBytes: Long,
+        outputFile: File,
         callback: ProgressCallback?
     ): Pair<Boolean, String> {
         val stderrBuf = StringBuilder()
-        var lastPct = -1
+        val tracker = RemuxProgressTracker(durationSeconds, sourceSizeBytes)
+        var lastEmittedPct = Int.MIN_VALUE
+        var lastEmitTimeMs = 0L
         return try {
             val pb = ProcessBuilder(cmd)
             pb.environment()["LD_LIBRARY_PATH"] = buildLibraryPathEnv()
@@ -734,15 +959,20 @@ object MkvRepairEngine {
                 while (br.readLine().also { line = it } != null) {
                     if (isCancelled()) break
                     val text = line ?: continue
-                    if (text.startsWith("out_time_us=") || text.startsWith("out_time_ms=")) {
-                        val rawVal = text.substringAfter('=').trim().toLongOrNull()
-                        if (rawVal != null && durationSeconds != null && durationSeconds > 0.1) {
-                            val sec = rawVal / 1_000_000.0
-                            val pct = ((sec / durationSeconds) * 96.0).toInt().coerceIn(0, 96)
-                            if (pct > lastPct) {
-                                lastPct = pct
-                                callback?.onProgress(pct, "Remuxing stream copy ($pct%)...")
-                            }
+                    val outLen = try {
+                        if (outputFile.exists()) outputFile.length() else 0L
+                    } catch (_: Throwable) {
+                        0L
+                    }
+                    val snap = tracker.onLine(text, outLen)
+                    if (snap != null) {
+                        val nowMs = System.currentTimeMillis()
+                        val pctChanged = snap.percent != lastEmittedPct
+                        val shouldEmit = pctChanged || nowMs - lastEmitTimeMs >= 450L || snap.percent == 97
+                        if (shouldEmit) {
+                            lastEmittedPct = snap.percent
+                            lastEmitTimeMs = nowMs
+                            callback?.onProgress(snap.percent, snap.message)
                         }
                     }
                 }
@@ -1027,6 +1257,361 @@ object MkvRepairEngine {
             counter++
         }
         return candidate
+    }
+
+    @JvmStatic
+    fun classifyLibraryHealth(
+        file: File,
+        extension: String,
+        relativePath: String,
+        category: String,
+        seekHead: MatroskaSeekHeadInspector.SeekHeadReport?,
+        inspection: MkvInspectionReport?
+    ): LibraryFileHealthItem {
+        val extLower = extension.lowercase(Locale.ROOT)
+        val isMkv = extLower == "mkv"
+        val size = file.length()
+
+        if (!file.exists() || size <= 0L) {
+            return LibraryFileHealthItem(
+                file = file,
+                displayName = file.name,
+                relativePath = relativePath,
+                category = category,
+                sizeBytes = size,
+                extension = extLower,
+                status = LibraryHealthStatus.BROKEN,
+                issueSummary = "0-byte empty file",
+                seekHeadHealthy = if (isMkv) false else null,
+                canRepairContainer = false,
+                inspectionReport = inspection
+            )
+        }
+        if (inspection == null) {
+            return LibraryFileHealthItem(
+                file = file,
+                displayName = file.name,
+                relativePath = relativePath,
+                category = category,
+                sizeBytes = size,
+                extension = extLower,
+                status = LibraryHealthStatus.BROKEN,
+                issueSummary = "Could not inspect file",
+                seekHeadHealthy = if (isMkv) false else null,
+                canRepairContainer = false
+            )
+        }
+        if (!inspection.errorMessage.isNullOrBlank()) {
+            return LibraryFileHealthItem(
+                file = file,
+                displayName = file.name,
+                relativePath = relativePath,
+                category = category,
+                sizeBytes = size,
+                extension = extLower,
+                status = LibraryHealthStatus.BROKEN,
+                issueSummary = inspection.errorMessage,
+                seekHeadHealthy = if (isMkv) seekHead?.isHealthy == true else null,
+                canRepairContainer = false,
+                inspectionReport = inspection
+            )
+        }
+        if (isMkv && seekHead != null && !seekHead.isMatroska) {
+            return LibraryFileHealthItem(
+                file = file,
+                displayName = file.name,
+                relativePath = relativePath,
+                category = category,
+                sizeBytes = size,
+                extension = extLower,
+                status = LibraryHealthStatus.BROKEN,
+                issueSummary = "Not a valid Matroska/MKV container",
+                seekHeadHealthy = false,
+                canRepairContainer = false,
+                inspectionReport = inspection
+            )
+        }
+        if (inspection.videoStreams.isEmpty() && inspection.audioStreams.isEmpty()) {
+            return LibraryFileHealthItem(
+                file = file,
+                displayName = file.name,
+                relativePath = relativePath,
+                category = category,
+                sizeBytes = size,
+                extension = extLower,
+                status = LibraryHealthStatus.BROKEN,
+                issueSummary = "No video or audio streams found",
+                seekHeadHealthy = if (isMkv) seekHead?.isHealthy == true else null,
+                canRepairContainer = false,
+                inspectionReport = inspection
+            )
+        }
+        if (isMkv && seekHead != null && !seekHead.isHealthy) {
+            val issueText = seekHead.issues.firstOrNull()?.takeIf { it.isNotBlank() }
+                ?: "SeekHead or Cues index needs repair"
+            return LibraryFileHealthItem(
+                file = file,
+                displayName = file.name,
+                relativePath = relativePath,
+                category = category,
+                sizeBytes = size,
+                extension = extLower,
+                status = LibraryHealthStatus.WARNING,
+                issueSummary = issueText,
+                seekHeadHealthy = false,
+                canRepairContainer = true,
+                inspectionReport = inspection
+            )
+        }
+        if (inspection.hasTimestampWarning) {
+            return LibraryFileHealthItem(
+                file = file,
+                displayName = file.name,
+                relativePath = relativePath,
+                category = category,
+                sizeBytes = size,
+                extension = extLower,
+                status = LibraryHealthStatus.WARNING,
+                issueSummary = "Timestamp or duration warning",
+                seekHeadHealthy = if (isMkv) true else null,
+                canRepairContainer = isMkv,
+                inspectionReport = inspection
+            )
+        }
+        if (isMkv && inspection.otherStreams.isNotEmpty()) {
+            return LibraryFileHealthItem(
+                file = file,
+                displayName = file.name,
+                relativePath = relativePath,
+                category = category,
+                sizeBytes = size,
+                extension = extLower,
+                status = LibraryHealthStatus.WARNING,
+                issueSummary = "${inspection.otherStreams.size} unsupported data stream(s)",
+                seekHeadHealthy = true,
+                canRepairContainer = true,
+                inspectionReport = inspection
+            )
+        }
+
+        val primaryVideo = inspection.videoStreams.firstOrNull()
+        val detail = if (primaryVideo != null) {
+            val res = if (primaryVideo.height != null) "${primaryVideo.height}p" else null
+            listOfNotNull(
+                if (isMkv) "SeekHead OK" else "Readable",
+                primaryVideo.codec.uppercase(Locale.ROOT),
+                res
+            ).joinToString(" · ")
+        } else {
+            if (isMkv) "SeekHead & audio OK" else "Container & streams OK"
+        }
+        return LibraryFileHealthItem(
+            file = file,
+            displayName = file.name,
+            relativePath = relativePath,
+            category = category,
+            sizeBytes = size,
+            extension = extLower,
+            status = LibraryHealthStatus.HEALTHY,
+            issueSummary = detail,
+            seekHeadHealthy = if (isMkv) true else null,
+            canRepairContainer = false,
+            inspectionReport = inspection
+        )
+    }
+
+    @JvmStatic
+    fun scanLibraryHealth(
+        context: Context,
+        callback: ProgressCallback? = null
+    ): LibraryHealthReport {
+        resetCancelFlag()
+        callback?.onProgress(-1, "Discovering library media files...")
+
+        val roots = collectLibraryRoots(context)
+        val discovered = ArrayList<Triple<File, String, String>>() // file, category, relativePath
+        val seenCanonical = LinkedHashSet<String>()
+
+        for ((rootDir, category) in roots) {
+            if (isCancelled()) break
+            val rootCanonical = try {
+                rootDir.canonicalPath
+            } catch (_: Throwable) {
+                rootDir.absolutePath
+            }
+            collectMediaFilesRecursive(
+                dir = rootDir,
+                rootCanonical = rootCanonical,
+                category = category,
+                depth = 0,
+                seenCanonical = seenCanonical,
+                out = discovered
+            )
+        }
+
+        discovered.sortWith(compareBy({ it.second }, { it.third.lowercase(Locale.ROOT) }))
+
+        val scannedRoots = roots.map { it.first.absolutePath }
+        val items = ArrayList<LibraryFileHealthItem>(discovered.size)
+        var healthy = 0
+        var warning = 0
+        var broken = 0
+        val total = discovered.size
+
+        if (total == 0) {
+            return LibraryHealthReport(
+                scannedAtMs = System.currentTimeMillis(),
+                totalFiles = 0,
+                healthyCount = 0,
+                warningCount = 0,
+                brokenCount = 0,
+                items = emptyList(),
+                scannedRoots = scannedRoots,
+                cancelled = isCancelled()
+            )
+        }
+
+        for ((idx, entry) in discovered.withIndex()) {
+            if (isCancelled()) break
+            val (file, category, relPath) = entry
+            val pct = ((idx * 100) / total).coerceIn(0, 99)
+            callback?.onProgress(pct, "Checking ${idx + 1}/$total: ${file.name}")
+
+            val ext = file.extension.lowercase(Locale.ROOT)
+            val item = when {
+                !file.exists() || file.length() <= 0L -> classifyLibraryHealth(
+                    file, ext, relPath, category, null, null
+                )
+                !file.canRead() -> LibraryFileHealthItem(
+                    file = file,
+                    displayName = file.name,
+                    relativePath = relPath,
+                    category = category,
+                    sizeBytes = file.length(),
+                    extension = ext,
+                    status = LibraryHealthStatus.BROKEN,
+                    issueSummary = "Unreadable file (permission denied)",
+                    seekHeadHealthy = if (ext == "mkv") false else null,
+                    canRepairContainer = false
+                )
+                else -> {
+                    val report = inspectFile(file, file.name, timeoutSec = HEALTH_SCAN_FFPROBE_TIMEOUT_SEC)
+                    if (isCancelled()) break
+                    classifyLibraryHealth(file, ext, relPath, category, report.seekHeadReport, report)
+                }
+            }
+            items.add(item)
+            when (item.status) {
+                LibraryHealthStatus.HEALTHY -> healthy++
+                LibraryHealthStatus.WARNING -> warning++
+                LibraryHealthStatus.BROKEN -> broken++
+            }
+        }
+
+        // Show broken first, then warnings, then healthy.
+        items.sortWith(compareBy({
+            when (it.status) {
+                LibraryHealthStatus.BROKEN -> 0
+                LibraryHealthStatus.WARNING -> 1
+                LibraryHealthStatus.HEALTHY -> 2
+            }
+        }, { it.category }, { it.displayName.lowercase(Locale.ROOT) }))
+
+        val wasCancelled = isCancelled()
+        if (!wasCancelled) {
+            callback?.onProgress(100, "Health check complete ($total file(s)).")
+        }
+        return LibraryHealthReport(
+            scannedAtMs = System.currentTimeMillis(),
+            totalFiles = items.size,
+            healthyCount = healthy,
+            warningCount = warning,
+            brokenCount = broken,
+            items = items,
+            scannedRoots = scannedRoots,
+            cancelled = wasCancelled
+        )
+    }
+
+    private fun collectLibraryRoots(context: Context): List<Pair<File, String>> {
+        val result = ArrayList<Pair<File, String>>()
+        val seen = LinkedHashSet<String>()
+
+        fun addRoot(dir: File?, label: String) {
+            if (dir == null || !dir.exists() || !dir.isDirectory || StorageScreen.isSymbolicLink(dir)) return
+            val canonical = try {
+                dir.canonicalPath
+            } catch (_: Throwable) {
+                dir.absolutePath
+            }
+            if (seen.any { canonical.equals(it, ignoreCase = true) || canonical.startsWith("$it/") }) {
+                return
+            }
+            // Remove any previously added child dir if this parent covers it? Keep Movies/TV distinct unless exact.
+            seen.add(canonical)
+            result.add(dir to label)
+        }
+
+        try {
+            val mgr = MediaStorageManager.getInstance(context)
+            addRoot(mgr.moviesDir, "Movies")
+            addRoot(mgr.tvDir, "TV Series")
+        } catch (_: Throwable) {}
+
+        try {
+            val prefs = context.getSharedPreferences("fishbowl_storage", Context.MODE_PRIVATE)
+            val saved = prefs.getStringSet("saved_folders", emptySet()) ?: emptySet()
+            for (raw in saved) {
+                val norm = StorageDriveHelper.normalizeStoragePath(raw)
+                if (norm.isBlank()) continue
+                addRoot(File(norm), "Saved")
+            }
+        } catch (_: Throwable) {}
+
+        return result
+    }
+
+    private fun collectMediaFilesRecursive(
+        dir: File,
+        rootCanonical: String,
+        category: String,
+        depth: Int,
+        seenCanonical: MutableSet<String>,
+        out: MutableList<Triple<File, String, String>>
+    ) {
+        if (depth > MAX_HEALTH_SCAN_DEPTH || out.size >= MAX_HEALTH_SCAN_FILES || isCancelled()) return
+        if (!dir.exists() || !dir.isDirectory || StorageScreen.isSymbolicLink(dir)) return
+        val children = try {
+            dir.listFiles()
+        } catch (_: Throwable) {
+            null
+        } ?: return
+
+        for (child in children) {
+            if (isCancelled() || out.size >= MAX_HEALTH_SCAN_FILES) return
+            val name = child.name
+            if (name.startsWith(".") || StorageScreen.isSymbolicLink(child)) continue
+            if (child.isDirectory) {
+                collectMediaFilesRecursive(child, rootCanonical, category, depth + 1, seenCanonical, out)
+            } else if (child.isFile) {
+                val lower = name.lowercase(Locale.ROOT)
+                if (lower.endsWith(".tmp") || lower.endsWith(".part") || lower.contains(".fishbowl_")) continue
+                val ext = child.extension.lowercase(Locale.ROOT)
+                if (ext !in SUPPORTED_MEDIA_EXTENSIONS) continue
+                val canonical = try {
+                    child.canonicalPath
+                } catch (_: Throwable) {
+                    child.absolutePath
+                }
+                if (!seenCanonical.add(canonical.lowercase(Locale.ROOT))) continue
+                val rel = if (canonical.startsWith(rootCanonical) && canonical.length > rootCanonical.length + 1) {
+                    canonical.substring(rootCanonical.length + 1)
+                } else {
+                    child.name
+                }
+                out.add(Triple(child, category, rel))
+            }
+        }
     }
 
     @JvmStatic

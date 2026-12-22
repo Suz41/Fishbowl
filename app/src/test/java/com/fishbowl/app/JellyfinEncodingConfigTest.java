@@ -9,77 +9,75 @@ import static org.junit.Assert.assertTrue;
 public class JellyfinEncodingConfigTest {
 
     @Test
-    public void defaultEncodingOptionsUseBoundedMobileDefaults() {
+    public void defaultEncodingOptionsMatchOriginalReliableDefaults() {
         JellyfinEncodingConfig.EncodingOptions opts = new JellyfinEncodingConfig.EncodingOptions();
-        assertEquals(2, opts.threadCount);
-        assertTrue(opts.enableThrottling);
-        assertEquals(60, opts.throttleDelaySeconds);
-        assertEquals(512, opts.maxMuxingQueueSize);
-        assertEquals(180, opts.segmentKeepSeconds);
-        assertFalse(opts.enableHardwareEncoding);
-        assertEquals("ultrafast", opts.encoderPreset);
-        assertFalse(opts.enableSubtitleExtraction);
+        assertEquals(-1, opts.threadCount);
+        assertFalse(opts.enableThrottling);
+        assertEquals(180, opts.throttleDelaySeconds);
+        assertEquals(2048, opts.maxMuxingQueueSize);
+        assertEquals(720, opts.segmentKeepSeconds);
+        assertTrue(opts.enableHardwareEncoding);
+        assertTrue(opts.enableSubtitleExtraction);
     }
 
     @Test
-    public void patchMigratesLegacySoftwareDefaultsAndPreservesOtherTags() {
-        String legacy = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    public void restorePatchRollsBackTestOptValuesAndPreservesOtherTags() {
+        String migrated = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
                 + "<EncodingOptions>\n"
-                + "  <EncodingThreadCount>-1</EncodingThreadCount>\n"
-                + "  <MaxMuxingQueueSize>2048</MaxMuxingQueueSize>\n"
-                + "  <EnableThrottling>false</EnableThrottling>\n"
-                + "  <ThrottleDelaySeconds>180</ThrottleDelaySeconds>\n"
-                + "  <SegmentKeepSeconds>720</SegmentKeepSeconds>\n"
+                + "  <EncodingThreadCount>2</EncodingThreadCount>\n"
+                + "  <MaxMuxingQueueSize>512</MaxMuxingQueueSize>\n"
+                + "  <EnableThrottling>true</EnableThrottling>\n"
+                + "  <ThrottleDelaySeconds>60</ThrottleDelaySeconds>\n"
+                + "  <SegmentKeepSeconds>180</SegmentKeepSeconds>\n"
                 + "  <HardwareAccelerationType>none</HardwareAccelerationType>\n"
                 + "  <TonemappingAlgorithm>bt2390</TonemappingAlgorithm>\n"
                 + "  <H264Crf>23</H264Crf>\n"
-                + "  <EncoderPreset>auto</EncoderPreset>\n"
-                + "  <EnableHardwareEncoding>true</EnableHardwareEncoding>\n"
-                + "  <EnableSubtitleExtraction>true</EnableSubtitleExtraction>\n"
+                + "  <EncoderPreset>ultrafast</EncoderPreset>\n"
+                + "  <EnableHardwareEncoding>false</EnableHardwareEncoding>\n"
+                + "  <EnableSubtitleExtraction>false</EnableSubtitleExtraction>\n"
                 + "  <AllowOnDemandMetadataBasedKeyframeExtractionForExtensions>\n"
                 + "    <string>mkv</string>\n"
                 + "  </AllowOnDemandMetadataBasedKeyframeExtractionForExtensions>\n"
                 + "</EncodingOptions>\n";
 
-        String patched = JellyfinEncodingConfig.applySafeMobileEncodingPatch(legacy);
-        assertTrue(patched.contains("<EncodingThreadCount>2</EncodingThreadCount>"));
-        assertTrue(patched.contains("<MaxMuxingQueueSize>512</MaxMuxingQueueSize>"));
-        assertTrue(patched.contains("<EnableThrottling>true</EnableThrottling>"));
-        assertTrue(patched.contains("<ThrottleDelaySeconds>60</ThrottleDelaySeconds>"));
-        assertTrue(patched.contains("<SegmentKeepSeconds>180</SegmentKeepSeconds>"));
-        assertTrue(patched.contains("<EncoderPreset>ultrafast</EncoderPreset>"));
-        assertTrue(patched.contains("<EnableHardwareEncoding>false</EnableHardwareEncoding>"));
-        assertTrue(patched.contains("<EnableSubtitleExtraction>false</EnableSubtitleExtraction>"));
-        assertTrue(patched.contains("<TonemappingAlgorithm>bt2390</TonemappingAlgorithm>"));
-        assertTrue(patched.contains("<H264Crf>23</H264Crf>"));
-        assertTrue(patched.contains("<string>mkv</string>"));
+        String restored = JellyfinEncodingConfig.restoreReliableEncodingPatch(migrated);
+        assertTrue(restored.contains("<EncodingThreadCount>-1</EncodingThreadCount>"));
+        assertTrue(restored.contains("<MaxMuxingQueueSize>2048</MaxMuxingQueueSize>"));
+        assertTrue(restored.contains("<EnableThrottling>false</EnableThrottling>"));
+        assertTrue(restored.contains("<ThrottleDelaySeconds>180</ThrottleDelaySeconds>"));
+        assertTrue(restored.contains("<SegmentKeepSeconds>720</SegmentKeepSeconds>"));
+        assertTrue(restored.contains("<EncoderPreset>auto</EncoderPreset>"));
+        assertTrue(restored.contains("<EnableHardwareEncoding>true</EnableHardwareEncoding>"));
+        assertTrue(restored.contains("<EnableSubtitleExtraction>true</EnableSubtitleExtraction>"));
+        assertTrue(restored.contains("<TonemappingAlgorithm>bt2390</TonemappingAlgorithm>"));
+        assertTrue(restored.contains("<H264Crf>23</H264Crf>"));
+        assertTrue(restored.contains("<string>mkv</string>"));
     }
 
     @Test
-    public void patchLeavesCustomHardwareAccelUntouched() {
+    public void restorePatchLeavesCustomHardwareAccelUntouched() {
         String custom = "<EncodingOptions>\n"
-                + "  <EncodingThreadCount>-1</EncodingThreadCount>\n"
-                + "  <EnableThrottling>false</EnableThrottling>\n"
+                + "  <EncodingThreadCount>2</EncodingThreadCount>\n"
+                + "  <EnableThrottling>true</EnableThrottling>\n"
                 + "  <HardwareAccelerationType>mediacodec</HardwareAccelerationType>\n"
                 + "  <EnableHardwareEncoding>true</EnableHardwareEncoding>\n"
                 + "</EncodingOptions>\n";
 
-        assertEquals(custom, JellyfinEncodingConfig.applySafeMobileEncodingPatch(custom));
+        assertEquals(custom, JellyfinEncodingConfig.restoreReliableEncodingPatch(custom));
     }
 
     @Test
-    public void patchPreservesExplicitThreadCountAndCustomPreset() {
+    public void restorePatchPreservesExplicitCustomValues() {
         String custom = "<EncodingOptions>\n"
                 + "  <EncodingThreadCount>4</EncodingThreadCount>\n"
                 + "  <EncoderPreset>superfast</EncoderPreset>\n"
-                + "  <EnableThrottling>false</EnableThrottling>\n"
+                + "  <MaxMuxingQueueSize>512</MaxMuxingQueueSize>\n"
                 + "  <HardwareAccelerationType>none</HardwareAccelerationType>\n"
-                + "  <EnableHardwareEncoding>false</EnableHardwareEncoding>\n"
                 + "</EncodingOptions>\n";
 
-        String patched = JellyfinEncodingConfig.applySafeMobileEncodingPatch(custom);
-        assertTrue(patched.contains("<EncodingThreadCount>4</EncodingThreadCount>"));
-        assertTrue(patched.contains("<EncoderPreset>superfast</EncoderPreset>"));
-        assertTrue(patched.contains("<EnableThrottling>true</EnableThrottling>"));
+        String restored = JellyfinEncodingConfig.restoreReliableEncodingPatch(custom);
+        assertTrue(restored.contains("<EncodingThreadCount>4</EncodingThreadCount>"));
+        assertTrue(restored.contains("<EncoderPreset>superfast</EncoderPreset>"));
+        assertTrue(restored.contains("<MaxMuxingQueueSize>2048</MaxMuxingQueueSize>"));
     }
 }

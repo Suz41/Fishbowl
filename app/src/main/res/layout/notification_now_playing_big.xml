@@ -2,20 +2,20 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/notif_np_bg"
+    android:background="@android:color/transparent"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="10dp"
-    android:paddingTop="10dp"
-    android:paddingEnd="12dp"
-    android:paddingBottom="10dp">
+    android:paddingStart="0dp"
+    android:paddingTop="4dp"
+    android:paddingEnd="2dp"
+    android:paddingBottom="2dp">
 
     <ImageView
         android:id="@+id/np_poster"
-        android:layout_width="58dp"
-        android:layout_height="86dp"
+        android:layout_width="56dp"
+        android:layout_height="82dp"
         android:layout_marginEnd="12dp"
-        android:background="#000000"
+        android:background="@android:color/transparent"
         android:contentDescription="Poster"
         android:scaleType="centerCrop" />
 
@@ -33,14 +33,13 @@
 
             <TextView
                 android:id="@+id/np_title"
+                style="@style/TextAppearance.Compat.Notification.Title"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:fontFamily="sans-serif-medium"
                 android:maxLines="2"
-                android:textColor="#F4F4F5"
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
@@ -56,16 +55,17 @@
 
         <TextView
             android:id="@+id/np_device"
+            style="@style/TextAppearance.Compat.Notification.Info"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="#A1A1AA"
-            android:textSize="10.5sp" />
+            android:textSize="11sp" />
 
         <TextView
             android:id="@+id/np_specs"
+            style="@style/TextAppearance.Compat.Notification.Line2"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="3dp"
@@ -77,6 +77,7 @@
 
         <TextView
             android:id="@+id/np_conversion"
+            style="@style/TextAppearance.Compat.Notification.Line2"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
@@ -89,7 +90,7 @@
 
         <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="4dp"
+            android:layout_height="3.5dp"
             android:layout_marginTop="6dp">
 
             <ProgressBar
@@ -122,13 +123,13 @@
 
         <TextView
             android:id="@+id/np_time"
+            style="@style/TextAppearance.Compat.Notification.Info"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="3dp"
             android:ellipsize="end"
             android:fontFamily="monospace"
             android:maxLines="1"
-            android:textColor="#A1A1AA"
             android:textSize="9.5sp" />
     </LinearLayout>
 </LinearLayout>

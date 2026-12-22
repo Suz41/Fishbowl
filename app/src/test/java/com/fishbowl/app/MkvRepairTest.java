@@ -6,6 +6,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.fishbowl.app.repair.LibraryFileHealthItem;
+import com.fishbowl.app.repair.LibraryHealthStatus;
 import com.fishbowl.app.repair.MatroskaSeekHeadInspector;
 import com.fishbowl.app.repair.MkvInspectionReport;
 import com.fishbowl.app.repair.MkvRepairEngine;
@@ -346,5 +348,113 @@ public class MkvRepairTest {
         assertTrue(MkvRepairEngine.mapFfErrorToFriendlyMessage(-1, "some raw stuff", true).contains("timed out"));
         String generic = MkvRepairEngine.mapFfErrorToFriendlyMessage(1, "frame=123 fps=45 raw internal dump", false);
         assertFalse(generic.contains("raw internal dump"));
+    }
+
+    @Test
+    public void remuxProgressTracker_handlesClockFallbackSizeAndMissingDuration() {
+        assertNull(MkvRepairEngine.parseOutTimeMicros("N/A"));
+        assertNull(MkvRepairEngine.parseOutTimeMicros("-1000"));
+        assertEquals(Long.valueOf(5_000_000L), MkvRepairEngine.parseOutTimeMicros("5000000"));
+        assertNull(MkvRepairEngine.parseOutTimeClock("N/A"));
+        assertNull(MkvRepairEngine.parseOutTimeClock("-00:00:01.000"));
+        assertEquals(3661.5, MkvRepairEngine.parseOutTimeClock("01:01:01.500000"), 0.01);
+
+        // Missing duration falls back to total_size / sourceSizeBytes so progress never stalls at 0%.
+        MkvRepairEngine.RemuxProgressTracker noDur = new MkvRepairEngine.RemuxProgressTracker(null, 1000L);
+        assertNull(noDur.onLine("out_time_us=N/A", 0L));
+        assertNull(noDur.onLine("total_size=500", 500L));
+        assertNull(noDur.onLine("speed=2.5x", 500L));
+        MkvRepairEngine.ProgressSnapshot snap = noDur.onLine("progress=continue", 500L);
+        assertNotNull(snap);
+        assertEquals(48, snap.getPercent());
+        assertTrue(snap.getMessage().contains("48%"));
+        assertTrue(snap.getMessage().contains("2.5x"));
+
+        // progress=end moves to 97% finalizing state.
+        MkvRepairEngine.ProgressSnapshot endSnap = noDur.onLine("progress=end", 990L);
+        assertNotNull(endSnap);
+        assertEquals(97, endSnap.getPercent());
+        assertTrue(endSnap.getMessage().toLowerCase().contains("index"));
+
+        // Clock-format out_time works when out_time_us is absent/N/A.
+        MkvRepairEngine.RemuxProgressTracker clockTracker = new MkvRepairEngine.RemuxProgressTracker(100.0, 0L);
+        assertNull(clockTracker.onLine("out_time_us=N/A", 0L));
+        assertNull(clockTracker.onLine("out_time=00:00:50.000000", 0L));
+        MkvRepairEngine.ProgressSnapshot clockSnap = clockTracker.onLine("progress=continue", 0L);
+        assertNotNull(clockSnap);
+        assertEquals(48, clockSnap.getPercent());
+
+        // When neither duration nor source size is known, percent is indeterminate (-1) with live byte text.
+        MkvRepairEngine.RemuxProgressTracker unknown = new MkvRepairEngine.RemuxProgressTracker(null, 0L);
+        MkvRepairEngine.ProgressSnapshot indSnap = unknown.onLine("progress=continue", 10L * 1024L * 1024L);
+        assertNotNull(indSnap);
+        assertEquals(-1, indSnap.getPercent());
+        assertTrue(indSnap.getMessage().contains("10 MB"));
+    }
+
+    @Test
+    public void classifyLibraryHealth_distinguishesHealthyWarningAndBrokenFiles() throws Exception {
+        File empty = tempFolder.newFile("empty.mkv");
+        LibraryFileHealthItem emptyItem = MkvRepairEngine.classifyLibraryHealth(
+                empty, "mkv", "empty.mkv", "Movies", null, null
+        );
+        assertEquals(LibraryHealthStatus.BROKEN, emptyItem.getStatus());
+        assertFalse(emptyItem.getCanRepairContainer());
+
+        File healthyMkv = writeSyntheticMkv("ok_lib.mkv", true, true, false, false);
+        File brokenShMkv = writeSyntheticMkv("bad_sh_lib.mkv", true, false, true, false);
+        MatroskaSeekHeadInspector.SeekHeadReport okSh = MatroskaSeekHeadInspector.inspect(healthyMkv);
+        MatroskaSeekHeadInspector.SeekHeadReport badSh = MatroskaSeekHeadInspector.inspect(brokenShMkv);
+
+        String okJson = "{\"format\":{\"format_name\":\"matroska,webm\",\"duration\":\"120.0\"},\"streams\":["
+                + "{\"index\":0,\"codec_type\":\"video\",\"codec_name\":\"hevc\",\"height\":1080},"
+                + "{\"index\":1,\"codec_type\":\"audio\",\"codec_name\":\"eac3\"}"
+                + "]}";
+        MkvInspectionReport okReport = MkvRepairEngine.parseFfprobeJson(
+                okJson, healthyMkv.getName(), healthyMkv.getAbsolutePath(), healthyMkv.length(), okSh, Collections.emptyList()
+        );
+        LibraryFileHealthItem okItem = MkvRepairEngine.classifyLibraryHealth(
+                healthyMkv, "mkv", healthyMkv.getName(), "Movies", okSh, okReport
+        );
+        assertEquals(LibraryHealthStatus.HEALTHY, okItem.getStatus());
+        assertFalse(okItem.getCanRepairContainer());
+
+        MkvInspectionReport badShReport = MkvRepairEngine.parseFfprobeJson(
+                okJson, brokenShMkv.getName(), brokenShMkv.getAbsolutePath(), brokenShMkv.length(), badSh, badSh.getIssues()
+        );
+        LibraryFileHealthItem warnItem = MkvRepairEngine.classifyLibraryHealth(
+                brokenShMkv, "mkv", brokenShMkv.getName(), "Movies", badSh, badShReport
+        );
+        assertEquals(LibraryHealthStatus.WARNING, warnItem.getStatus());
+        assertTrue(warnItem.getCanRepairContainer());
+
+        File mp4 = tempFolder.newFile("movie.mp4");
+        try (FileOutputStream fos = new FileOutputStream(mp4)) {
+            fos.write("0000ftypisom00000000mp42".getBytes());
+        }
+        MatroskaSeekHeadInspector.SeekHeadReport nonMkvSh = MatroskaSeekHeadInspector.inspect(mp4);
+        MkvInspectionReport mp4Report = MkvRepairEngine.parseFfprobeJson(
+                "{\"format\":{\"format_name\":\"mp4\",\"duration\":\"60.0\"},\"streams\":["
+                        + "{\"index\":0,\"codec_type\":\"video\",\"codec_name\":\"h264\",\"height\":720}]}",
+                mp4.getName(), mp4.getAbsolutePath(), mp4.length(), nonMkvSh, Collections.emptyList()
+        );
+        LibraryFileHealthItem mp4Item = MkvRepairEngine.classifyLibraryHealth(
+                mp4, "mp4", mp4.getName(), "Movies", nonMkvSh, mp4Report
+        );
+        assertEquals(LibraryHealthStatus.HEALTHY, mp4Item.getStatus());
+        assertFalse(mp4Item.getCanRepairContainer());
+
+        MkvInspectionReport errReport = new MkvInspectionReport(
+                healthyMkv.getName(), healthyMkv.getAbsolutePath(), healthyMkv.length(),
+                null, null, null, Collections.emptyMap(),
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyList(), Collections.emptyList(), 0, okSh,
+                Collections.emptyList(), "File could not be parsed by FFprobe"
+        );
+        LibraryFileHealthItem brokenItem = MkvRepairEngine.classifyLibraryHealth(
+                healthyMkv, "mkv", healthyMkv.getName(), "Movies", okSh, errReport
+        );
+        assertEquals(LibraryHealthStatus.BROKEN, brokenItem.getStatus());
+        assertFalse(brokenItem.getCanRepairContainer());
     }
 }

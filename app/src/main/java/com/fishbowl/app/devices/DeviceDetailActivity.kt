@@ -22,6 +22,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.fishbowl.app.R
 import com.fishbowl.app.jellyfin.JellyfinApiClient
+import com.fishbowl.app.ui.HomeJellyfinFormatter
 import com.fishbowl.app.ui.UiStyle
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -63,12 +64,31 @@ class DeviceDetailActivity : AppCompatActivity() {
     private lateinit var deviceInfoContainer: LinearLayout
     private lateinit var playbackContainer: LinearLayout
     private var headerStatusTv: TextView? = null
+    private var livePosTv: TextView? = null
+    private var liveRemTv: TextView? = null
+    private var liveProgressBar: ProgressBar? = null
+    private var liveAnchorItemKey: String = ""
+    private var liveAnchorTicks: Long = 0L
+    private var liveAnchorElapsedMs: Long = 0L
+    private var liveDurationTicks: Long? = null
+    private var liveIsPaused: Boolean = true
 
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed || clientDisconnected) return
             currentSession?.let { refreshSession(it) }
-            mainHandler.postDelayed(this, 10_000L)
+            mainHandler.postDelayed(this, 5_000L)
+        }
+    }
+
+    private val playbackTickerRunnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed || clientDisconnected || liveIsPaused) return
+            val pb = currentPlaybackSession ?: return
+            if (!pb.hasActivePlayback) return
+            updateLiveProgressViews()
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            mainHandler.postDelayed(this, (1000L - (nowMs % 1000L)).coerceIn(250L, 1000L))
         }
     }
 
@@ -92,13 +112,18 @@ class DeviceDetailActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         mainHandler.removeCallbacks(pollRunnable)
+        mainHandler.removeCallbacks(playbackTickerRunnable)
         if (currentSession != null && !clientDisconnected) {
-            mainHandler.postDelayed(pollRunnable, 10_000L)
+            mainHandler.postDelayed(pollRunnable, 5_000L)
+            if (!liveIsPaused) {
+                mainHandler.postDelayed(playbackTickerRunnable, 1000L)
+            }
         }
     }
 
     override fun onStop() {
         mainHandler.removeCallbacks(pollRunnable)
+        mainHandler.removeCallbacks(playbackTickerRunnable)
         super.onStop()
     }
 
@@ -430,9 +455,24 @@ class DeviceDetailActivity : AppCompatActivity() {
         // Video diagnostics
         addSubheader(panel, "VIDEO")
         addRow(panel, "Container", pb.sourceVideo.container, isFirst = true)
-        addRow(panel, "Source Codec", pb.sourceVideo.codec)
-        addRow(panel, "Resolution", pb.sourceVideo.resolution)
-        addRow(panel, "Aspect Ratio", pb.sourceVideo.aspectRatio)
+        addRow(
+            panel,
+            "Source Codec",
+            pb.sourceVideo.codec,
+            valueColor = if (pb.sourceVideo.codec != "Unknown") PlaybackSession.COLOR_VIDEO else null
+        )
+        addRow(
+            panel,
+            "Resolution",
+            pb.sourceVideo.resolution,
+            valueColor = if (pb.sourceVideo.resolution != "Unknown") PlaybackSession.COLOR_RES else null
+        )
+        addRow(
+            panel,
+            "Aspect Ratio",
+            pb.sourceVideo.aspectRatio,
+            valueColor = if (pb.sourceVideo.aspectRatio != "Unknown") PlaybackSession.COLOR_RES else null
+        )
         addRow(panel, "Bitrate", pb.sourceVideo.bitrate)
         addRow(panel, "Frame Rate", pb.sourceVideo.frameRate)
         addRow(panel, "Bit Depth", pb.sourceVideo.bitDepth)
@@ -440,7 +480,11 @@ class DeviceDetailActivity : AppCompatActivity() {
             panel,
             "HDR Format",
             pb.sourceVideo.hdrFormat,
-            valueColor = if (pb.sourceVideo.hdrFormat != "Unknown" && pb.sourceVideo.hdrFormat != "SDR") PlaybackSession.COLOR_HDR else null
+            valueColor = when {
+                pb.sourceVideo.hdrFormat == "Unknown" -> null
+                pb.sourceVideo.hdrFormat == "SDR" -> PlaybackSession.COLOR_SDR
+                else -> PlaybackSession.COLOR_HDR
+            }
         )
         pb.outputVideo?.let { ov ->
             addRow(panel, "Output Codec", ov.codec, valueColor = PlaybackSession.COLOR_TRANSCODING)
@@ -486,7 +530,12 @@ class DeviceDetailActivity : AppCompatActivity() {
         // Subtitle diagnostics
         addSubheader(panel, "SUBTITLES")
         addRow(panel, "Selected Track", pb.subtitle.trackLabel, isFirst = true)
-        addRow(panel, "Format", pb.subtitle.format)
+        addRow(
+            panel,
+            "Format",
+            pb.subtitle.format,
+            valueColor = if (pb.subtitle.format != "None" && pb.subtitle.format != "Unknown") subtitleModeColor(pb.subtitle.mode) else null
+        )
         addRow(panel, "Language", pb.subtitle.language)
         addRow(panel, "Source", pb.subtitle.sourceKind)
         addRow(panel, "Delivery", pb.subtitle.mode.label, valueColor = subtitleModeColor(pb.subtitle.mode))
@@ -581,29 +630,73 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     private fun addProgressBlock(container: LinearLayout, pb: PlaybackSession) {
-        container.addView(TextView(this).apply {
-            text = "${pb.positionLabel} / ${pb.durationLabel}  (${pb.progressPercent}%)"
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val itemKey = "${pb.sessionId}:${pb.mediaTitle}"
+        if (liveAnchorItemKey == itemKey && !liveIsPaused && !pb.isPaused) {
+            val predicted = liveAnchorTicks +
+                ((nowMs - liveAnchorElapsedMs).coerceAtLeast(0L) * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
+            if (kotlin.math.abs(pb.positionTicks - predicted) > 3L * HomeJellyfinFormatter.TICKS_PER_SECOND) {
+                liveAnchorTicks = pb.positionTicks
+                liveAnchorElapsedMs = nowMs
+            }
+        } else {
+            liveAnchorItemKey = itemKey
+            liveAnchorTicks = pb.positionTicks
+            liveAnchorElapsedMs = nowMs
+        }
+        liveDurationTicks = pb.durationTicks
+        liveIsPaused = pb.isPaused
+
+        livePosTv = TextView(this).apply {
             textSize = 10.5f
             typeface = Typeface.MONOSPACE
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
             setPadding(0, dp(4), 0, dp(2))
-        })
-        if (pb.remainingLabel != "Unknown") {
-            container.addView(TextView(this).apply {
-                text = "Remaining: ${pb.remainingLabel}"
-                textSize = 10.5f
-                typeface = Typeface.MONOSPACE
-                setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                setPadding(0, 0, 0, dp(6))
-            })
         }
-        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+        container.addView(livePosTv)
+
+        liveRemTv = TextView(this).apply {
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            setPadding(0, 0, 0, dp(6))
+            visibility = if (pb.durationTicks != null && pb.durationTicks > 0L) View.VISIBLE else View.GONE
+        }
+        container.addView(liveRemTv)
+
+        liveProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
-            progress = pb.progressPermille.coerceIn(0, 1000)
             progressTintList = ColorStateList.valueOf(pb.overallMode.colorHex)
             progressBackgroundTintList = ColorStateList.valueOf(0xFF27272A.toInt())
         }
-        container.addView(bar, LinearLayout.LayoutParams(-1, dp(3)).apply { bottomMargin = dp(8) })
+        container.addView(liveProgressBar, LinearLayout.LayoutParams(-1, dp(3)).apply { bottomMargin = dp(8) })
+        updateLiveProgressViews()
+        mainHandler.removeCallbacks(playbackTickerRunnable)
+        if (!liveIsPaused && !clientDisconnected) {
+            mainHandler.postDelayed(playbackTickerRunnable, 1000L)
+        }
+    }
+
+    private fun updateLiveProgressViews() {
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val rawTicks = if (liveIsPaused) {
+            liveAnchorTicks
+        } else {
+            liveAnchorTicks + ((nowMs - liveAnchorElapsedMs).coerceAtLeast(0L) * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
+        }
+        val total = liveDurationTicks
+        val capped = if (total != null && total > 0L) rawTicks.coerceIn(0L, total) else rawTicks.coerceAtLeast(0L)
+        val durLabel = if (total != null && total > 0L) HomeJellyfinFormatter.formatTicksHms(total) else "Unknown"
+        val permille = HomeJellyfinFormatter.formatProgressPermille(capped, total)
+        val pct = (permille / 10).coerceIn(0, 100)
+        livePosTv?.text = "${HomeJellyfinFormatter.formatTicksHms(capped)} / $durLabel  ($pct%)"
+        if (total != null && total > 0L) {
+            liveRemTv?.visibility = View.VISIBLE
+            liveRemTv?.text = "Remaining: ${HomeJellyfinFormatter.formatTicksHms((total - capped).coerceAtLeast(0L))}"
+        } else {
+            liveRemTv?.visibility = View.GONE
+        }
+        liveProgressBar?.progress = permille
     }
 
     private fun addSubheader(container: LinearLayout, title: String) {

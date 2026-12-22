@@ -660,7 +660,8 @@ object UiStyle {
 
             if (!posText.isNullOrEmpty()) {
                 val finalPosBg = if (posColor != 0) posColor else COLOR_ACCENT
-                val posBtn = createActionButton(context, posText, finalPosBg, Color.WHITE)
+                val finalPosFg = if (finalPosBg == Color.WHITE) Color.BLACK else Color.WHITE
+                val posBtn = createActionButton(context, posText, finalPosBg, finalPosFg)
                 posBtn.setOnClickListener {
                     d.dismiss()
                     onPos?.run()

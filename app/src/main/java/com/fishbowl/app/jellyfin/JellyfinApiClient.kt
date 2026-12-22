@@ -779,6 +779,100 @@ object JellyfinApiClient {
     }
 
     @JvmStatic
+    @JvmOverloads
+    fun addVirtualFolder(
+        context: Context?,
+        name: String,
+        collectionType: String?,
+        paths: List<String>,
+        refreshLibrary: Boolean = true
+    ): ApiResult<Boolean> {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            return ApiResult(false, 0, AuthStatus.FAILED, errorMessage = "Library name cannot be empty.")
+        }
+        val cleanPaths = paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanPaths.isEmpty()) {
+            return ApiResult(false, 0, AuthStatus.FAILED, errorMessage = "At least one folder path is required.")
+        }
+        val params = ArrayList<String>()
+        params.add("name=${URLEncoder.encode(cleanName, "UTF-8")}")
+        val ct = collectionType?.trim()?.lowercase(Locale.ROOT)
+        if (!ct.isNullOrEmpty() && ct != "mixed") {
+            params.add("collectionType=${URLEncoder.encode(ct, "UTF-8")}")
+        }
+        params.add("refreshLibrary=$refreshLibrary")
+        for (p in cleanPaths) {
+            params.add("paths=${URLEncoder.encode(p, "UTF-8")}")
+        }
+        val pathInfos = JSONArray()
+        for (p in cleanPaths) {
+            pathInfos.put(JSONObject().put("Path", p))
+        }
+        val libOpts = JSONObject()
+            .put("Enabled", true)
+            .put("EnableRealtimeMonitor", true)
+            .put("PathInfos", pathInfos)
+        val body = JSONObject().put("LibraryOptions", libOpts).toString()
+        val endpoint = "/Library/VirtualFolders?${params.joinToString("&")}"
+        return executeAuthenticated(context, "POST", endpoint, body) { true }
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun addPathToVirtualFolder(
+        context: Context?,
+        name: String,
+        path: String,
+        refreshLibrary: Boolean = true
+    ): ApiResult<Boolean> {
+        val cleanName = name.trim()
+        val cleanPath = path.trim()
+        if (cleanName.isEmpty() || cleanPath.isEmpty()) {
+            return ApiResult(false, 0, AuthStatus.FAILED, errorMessage = "Library name and path are required.")
+        }
+        val body = JSONObject()
+            .put("Name", cleanName)
+            .put("PathInfo", JSONObject().put("Path", cleanPath))
+            .toString()
+        val endpoint = "/Library/VirtualFolders/Paths?refreshLibrary=$refreshLibrary"
+        return executeAuthenticated(context, "POST", endpoint, body) { true }
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun removePathFromVirtualFolder(
+        context: Context?,
+        name: String,
+        path: String,
+        refreshLibrary: Boolean = true
+    ): ApiResult<Boolean> {
+        val cleanName = name.trim()
+        val cleanPath = path.trim()
+        if (cleanName.isEmpty() || cleanPath.isEmpty()) {
+            return ApiResult(false, 0, AuthStatus.FAILED, errorMessage = "Library name and path are required.")
+        }
+        val endpoint = "/Library/VirtualFolders/Paths?name=${URLEncoder.encode(cleanName, "UTF-8")}" +
+            "&path=${URLEncoder.encode(cleanPath, "UTF-8")}&refreshLibrary=$refreshLibrary"
+        return executeAuthenticated(context, "DELETE", endpoint, null) { true }
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun removeVirtualFolder(
+        context: Context?,
+        name: String,
+        refreshLibrary: Boolean = true
+    ): ApiResult<Boolean> {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            return ApiResult(false, 0, AuthStatus.FAILED, errorMessage = "Library name cannot be empty.")
+        }
+        val endpoint = "/Library/VirtualFolders?name=${URLEncoder.encode(cleanName, "UTF-8")}&refreshLibrary=$refreshLibrary"
+        return executeAuthenticated(context, "DELETE", endpoint, null) { true }
+    }
+
+    @JvmStatic
     fun getUsers(context: Context?): ApiResult<List<ApiUserInfo>> {
         return executeAuthenticated(context, "GET", "/Users", null) { body ->
             val arr = if (body.isBlank()) JSONArray() else JSONArray(body)

@@ -30,7 +30,9 @@ class AboutScreen(
     private val bgExecutor: ExecutorService,
     private val onShowSetupOverlay: Runnable
 ) {
+    private var runtimeStatusBadge: TextView? = null
     private var runtimeStatusText: TextView? = null
+    private var runtimeChecklistContainer: LinearLayout? = null
     private var btnSettingsRetry: Button? = null
     private var btnSettingsReinstall: Button? = null
 
@@ -54,23 +56,23 @@ class AboutScreen(
             textSize = 10f
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            setTextColor(0xFF38BDF8.toInt())
             letterSpacing = 0.1f
             setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 6))
         })
 
         val specs = listOf(
-            "Jellyfin Server Core" to "v12.4.0 (.NET 10 ARM64)",
-            "Microsoft .NET Runtime" to "v10.0.12 Linux Bionic",
-            "Hardware Transcoder" to "FFmpeg 7.1.4-Jellyfin ARM64",
-            "CPU Architecture" to "ARM64 (aarch64)",
-            "Database Engine" to "SQLite3 (Embedded Local)",
-            "Security & TLS Stack" to "OpenSSL 3.x System Native",
-            "Package Scope" to activity.packageName,
-            "Privacy & Telemetry" to "100% Local • Zero Trackers"
+            Triple("Jellyfin Server Core", "v12.4.0 (.NET 10 ARM64)", 0xFFC084FC.toInt()),
+            Triple("Microsoft .NET Runtime", "v10.0.12 Linux Bionic", 0xFF60A5FA.toInt()),
+            Triple("Hardware Transcoder", "FFmpeg 7.1.4-Jellyfin ARM64", 0xFFFB923C.toInt()),
+            Triple("CPU Architecture", "ARM64 (aarch64)", 0xFF818CF8.toInt()),
+            Triple("Database Engine", "SQLite3 (Embedded Local)", 0xFF2DD4BF.toInt()),
+            Triple("Security & TLS Stack", "OpenSSL 3.x System Native", 0xFF22C55E.toInt()),
+            Triple("Package Scope", activity.packageName, 0xFF94A3B8.toInt()),
+            Triple("Privacy & Telemetry", "100% Local • Zero Trackers", 0xFF22C55E.toInt())
         )
-        for ((k, v) in specs) {
-            content.addView(UiStyle.createSpecRow(activity, k, v))
+        for ((k, v, c) in specs) {
+            content.addView(coloredSpecRow(k, v, c))
             content.addView(UiStyle.createDivider(activity))
         }
 
@@ -79,19 +81,19 @@ class AboutScreen(
             textSize = 10f
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(0xFF8B5CF6.toInt())
+            setTextColor(0xFFC084FC.toInt())
             letterSpacing = 0.1f
             setPadding(0, UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 6))
         })
 
         val licenses = listOf(
-            "Fishbowl" to "GNU GPL v3.0",
-            "Jellyfin Server Core" to "GNU GPL v2.0",
-            "FFmpeg Transcoder" to "LGPL v2.1+ / GPL v2.0+",
-            "Microsoft .NET Runtime" to "MIT License"
+            Triple("Fishbowl", "GNU GPL v3.0", 0xFFC084FC.toInt()),
+            Triple("Jellyfin Server Core", "GNU GPL v2.0", 0xFF60A5FA.toInt()),
+            Triple("FFmpeg Transcoder", "LGPL v2.1+ / GPL v2.0+", 0xFFFB923C.toInt()),
+            Triple("Microsoft .NET Runtime", "MIT License", 0xFF2DD4BF.toInt())
         )
-        for ((k, v) in licenses) {
-            content.addView(UiStyle.createSpecRow(activity, k, v))
+        for ((k, v, c) in licenses) {
+            content.addView(coloredSpecRow(k, v, c))
             content.addView(UiStyle.createDivider(activity))
         }
 
@@ -151,19 +153,38 @@ class AboutScreen(
             }
         }
 
-        item.addView(TextView(activity).apply {
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        headerRow.addView(TextView(activity).apply {
             text = "Runtime Components Status"
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-        })
+        }, LinearLayout.LayoutParams(0, -2, 1.0f))
+
+        runtimeStatusBadge = TextView(activity).apply {
+            textSize = 9.5f
+            letterSpacing = 0.08f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        headerRow.addView(runtimeStatusBadge)
+        item.addView(headerRow)
 
         runtimeStatusText = TextView(activity).apply {
-            textSize = 12f
+            textSize = 11.5f
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 8))
+            setPadding(0, UiStyle.dp(activity, 5), 0, UiStyle.dp(activity, 6))
         }
         item.addView(runtimeStatusText)
+
+        runtimeChecklistContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, UiStyle.dp(activity, 8))
+        }
+        item.addView(runtimeChecklistContainer)
 
         btnSettingsRetry = UiStyle.createActionButton(activity, "RETRY SETUP", Color.WHITE, Color.BLACK).apply {
             visibility = View.GONE
@@ -206,51 +227,62 @@ class AboutScreen(
 
     fun refreshRuntimeStatusUI() {
         val statusTv = runtimeStatusText ?: return
+        val badgeTv = runtimeStatusBadge
+        val checklist = runtimeChecklistContainer
+        checklist?.removeAllViews()
         val initialized = JellyfinBootstrapper.isInitialized(activity)
         val lastErr = JellyfinBootstrapper.getLastError()
         val state = controller?.state ?: JellyfinController.State.UNINITIALIZED
 
-        val sb = StringBuilder()
         when {
             state == JellyfinController.State.INITIALIZING -> {
-                sb.append("STATUS: EXTRACTING & CONFIGURING...\n")
+                badgeTv?.text = "INSTALLING"
+                badgeTv?.setTextColor(0xFFFACC15.toInt())
                 val bMsg = controller?.bootstrapProgressMessage
                 val bPct = controller?.bootstrapProgressPercent ?: 0
-                if (!bMsg.isNullOrEmpty()) {
-                    sb.append(bMsg).append(" (").append(bPct).append("%)\n")
+                val msg = if (!bMsg.isNullOrEmpty()) {
+                    "$bMsg ($bPct%)\nPlease keep the application open until installation finishes."
+                } else {
+                    "Extracting & configuring runtime components..."
                 }
-                sb.append("Please keep the application open until installation finishes.")
-                statusTv.setTextColor(0xFFFFD54F.toInt())
+                statusTv.text = msg
+                statusTv.setTextColor(0xFFFACC15.toInt())
+                checklist?.visibility = View.GONE
             }
             initialized -> {
-                sb.append("STATUS: INSTALLED & VERIFIED\n")
-                sb.append("- FishBowl & Jellyfin Core 12.4.0\n")
-                sb.append("- Microsoft .NET 10.0.12 Runtime Engine\n")
-                sb.append("- FFmpeg 7.1.4-Jellyfin Transcoder\n")
-                sb.append("- OpenSSL & SQLite3 System Libraries\n")
+                badgeTv?.text = "VERIFIED"
+                badgeTv?.setTextColor(0xFF22C55E.toInt())
+                statusTv.text = "Runtime binaries are verified in application storage."
+                statusTv.setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                checklist?.visibility = View.VISIBLE
+                checklist?.addView(runtimeComponentRow("FishBowl & Jellyfin Core", "12.4.0", 0xFFC084FC.toInt()))
+                checklist?.addView(runtimeComponentRow("Microsoft .NET Runtime", "10.0.12", 0xFF60A5FA.toInt()))
+                checklist?.addView(runtimeComponentRow("FFmpeg Transcoder", "7.1.4-Jellyfin", 0xFFFB923C.toInt()))
+                checklist?.addView(runtimeComponentRow("OpenSSL & SQLite3", "System Native", 0xFF2DD4BF.toInt()))
                 JellyfinBootstrapper.getInstalledRuntimeManifest()?.let { manifest ->
-                    sb.append("- Package: ").append(manifest.archiveFormat.uppercase(Locale.ROOT))
-                        .append(" (").append(manifest.sourceType).append(")")
-                    if (manifest.entryCount > 0) {
-                        sb.append(" • ").append(manifest.entryCount).append(" entries")
+                    val pkgInfo = buildString {
+                        append(manifest.archiveFormat.uppercase(Locale.ROOT))
+                        append(" (").append(manifest.sourceType).append(")")
+                        if (manifest.entryCount > 0) {
+                            append(" • ").append(manifest.entryCount).append(" entries")
+                        }
                     }
-                    sb.append("\n")
+                    checklist?.addView(runtimeComponentRow("Runtime Package", pkgInfo, 0xFF818CF8.toInt()))
                 }
-                sb.append("Runtime binaries are fully verified in application storage.")
-                statusTv.setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
             }
             else -> {
-                sb.append("STATUS: INSTALLATION FAILED / INCOMPLETE\n")
-                if (!lastErr.isNullOrEmpty()) {
-                    sb.append("Error detail: ").append(lastErr).append("\n")
+                badgeTv?.text = "INCOMPLETE"
+                badgeTv?.setTextColor(0xFFF43F5E.toInt())
+                val msg = if (!lastErr.isNullOrEmpty()) {
+                    "Error detail: $lastErr\nTap RETRY SETUP or REINSTALL RUNTIME to unpack fresh runtime binaries."
                 } else {
-                    sb.append("One or more runtime components are missing from storage.\n")
+                    "One or more runtime components are missing from storage.\nTap RETRY SETUP or REINSTALL RUNTIME to unpack fresh runtime binaries."
                 }
-                sb.append("Tap RETRY SETUP or REINSTALL RUNTIME to unpack fresh runtime binaries.")
-                statusTv.setTextColor(0xFFE57373.toInt())
+                statusTv.text = msg
+                statusTv.setTextColor(0xFFF43F5E.toInt())
+                checklist?.visibility = View.GONE
             }
         }
-        statusTv.text = sb.toString()
 
         val failed = !initialized && state != JellyfinController.State.INITIALIZING && state != JellyfinController.State.STARTING
         val busy = state == JellyfinController.State.INITIALIZING || state == JellyfinController.State.STARTING || state == JellyfinController.State.STOPPING
@@ -260,6 +292,52 @@ class AboutScreen(
             isEnabled = !busy
         }
         btnSettingsReinstall?.isEnabled = !busy
+    }
+
+    private fun coloredSpecRow(label: String, value: String, valueColor: Int): View {
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 8))
+            addView(TextView(activity).apply {
+                text = label
+                textSize = 12f
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 10) })
+            addView(TextView(activity).apply {
+                text = value
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(valueColor)
+                gravity = Gravity.END
+            })
+        }
+    }
+
+    private fun runtimeComponentRow(name: String, badge: String, color: Int): View {
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiStyle.dp(activity, 3), 0, UiStyle.dp(activity, 3))
+            addView(View(activity).apply {
+                background = UiStyle.roundedDrawable(color, UiStyle.dp(activity, 3))
+            }, LinearLayout.LayoutParams(UiStyle.dp(activity, 6), UiStyle.dp(activity, 6)).apply {
+                rightMargin = UiStyle.dp(activity, 8)
+            })
+            addView(TextView(activity).apply {
+                text = name
+                textSize = 11.5f
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
+            addView(TextView(activity).apply {
+                text = badge
+                textSize = 10.5f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(color)
+            })
+        }
     }
 
     fun showReinstallConfirmation() {
