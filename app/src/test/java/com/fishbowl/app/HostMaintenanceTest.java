@@ -1,0 +1,120 @@
+package com.fishbowl.app;
+
+import android.os.SystemClock;
+import com.fishbowl.app.core.HostMaintenance;
+import java.io.File;
+import java.nio.file.Files;
+import java.util.Collections;
+import java.util.concurrent.TimeUnit;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowSystemClock;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 33)
+public class HostMaintenanceTest {
+    @Rule public TemporaryFolder temp = new TemporaryFolder();
+
+    @Test public void automaticWorkWaitsForStableIdleAndHeadroom() {
+        long now = SystemClock.elapsedRealtime() + 120000;
+        assertFalse(HostMaintenance.canRun(true, false, false, 500, now));
+        assertFalse(HostMaintenance.canRun(false, false, false, 500, now + 59999));
+        now += 60000;
+        assertFalse(HostMaintenance.canRun(false, true, false, 500, now));
+        assertFalse(HostMaintenance.canRun(false, false, true, 500, now));
+        assertFalse(HostMaintenance.canRun(false, false, false, 199, now));
+        assertTrue(HostMaintenance.canRun(false, false, false, 200, now));
+    }
+
+    @Test public void memoryPressurePausesPosterLoadingTemporarily() {
+        HostMaintenance.memoryPressure();
+        assertTrue(HostMaintenance.underPressure());
+        ShadowSystemClock.advanceBy(61, TimeUnit.SECONDS);
+        assertFalse(HostMaintenance.underPressure());
+    }
+
+    @Test public void remountMustMatchVolumeAndRespectPathBoundaries() {
+        String root = "/storage/ABCD-1234";
+        assertTrue(HostMaintenance.volumeChanged(root, false));
+        try {
+            assertFalse(HostMaintenance.volumeChanged(root + "5", true));
+            assertTrue(HostMaintenance.offline(Collections.singletonList(root + "/Movies")));
+            assertFalse(HostMaintenance.offline(Collections.singletonList(root + "5/Movies")));
+        } finally {
+            assertTrue(HostMaintenance.volumeChanged(root, true));
+        }
+        assertFalse(HostMaintenance.offline(Collections.singletonList(root)));
+    }
+
+    @Test public void cleanupRefusesDisconnectedVolumeEvenIfDirectoryStillExists() throws Exception {
+        File root = temp.newFolder("disk");
+        File library = new File(root, "Movies");
+        assertTrue(library.mkdir());
+        assertTrue(MediaStorageManager.isStorageAccessReliable(library));
+        HostMaintenance.volumeChanged(root.getAbsolutePath(), false);
+        try {
+            assertFalse(MediaStorageManager.isStorageAccessReliable(library));
+        } finally {
+            HostMaintenance.resetVolumeEvents();
+        }
+        assertTrue(MediaStorageManager.isStorageAccessReliable(library));
+    }
+
+    @Test public void onlyOldGeneratedSegmentsArePruned() throws Exception {
+        File dir = temp.newFolder(".cache", "jellyfin", "transcodes");
+        String id = "abcdef0123456789abcdef0123456789";
+        File old = new File(dir, id + "0.ts");
+        File recent = new File(dir, id + "1.ts");
+        File media = new File(dir, "film.ts");
+        File link = new File(dir, id + "2.ts");
+        assertTrue(old.createNewFile());
+        assertTrue(recent.createNewFile());
+        assertTrue(media.createNewFile());
+        assertTrue(old.setLastModified(1000));
+        assertTrue(media.setLastModified(1000));
+        Files.createSymbolicLink(link.toPath(), media.toPath());
+        assertEquals(1, HostMaintenance.pruneSegments(temp.getRoot(), System.currentTimeMillis()));
+        assertFalse(old.exists());
+        assertTrue(recent.exists());
+        assertTrue(link.exists());
+        assertTrue(media.exists());
+    }
+
+    @Test public void transcodeCountExpiresWhenSessionPollingFails() {
+        JellyfinController controller = JellyfinController.getInstance();
+        controller.recordTranscodes(2);
+        assertTrue(controller.isTranscodingActive());
+        assertEquals(2, controller.getTranscodeStatus().activeSessionCount);
+        ShadowSystemClock.advanceBy(46, TimeUnit.SECONDS);
+        assertFalse(controller.isTranscodingActive());
+        controller.recordTranscodes(0);
+    }
+
+    @Test public void multitaskingKeepsLockButServiceTeardownPreventsRenewal() throws Exception {
+        org.robolectric.android.controller.ServiceController<JellyfinServerService> lifecycle =
+                org.robolectric.Robolectric.buildService(JellyfinServerService.class).create();
+        JellyfinServerService service = lifecycle.get();
+        android.content.Intent keep = new android.content.Intent(JellyfinServerService.ACTION_KEEP_ALIVE);
+        assertEquals(android.app.Service.START_STICKY, service.onStartCommand(keep, 0, 1));
+        android.os.PowerManager.WakeLock lock =
+                org.robolectric.util.ReflectionHelpers.getField(service, "wakeLock");
+        Runnable renew = org.robolectric.util.ReflectionHelpers.getField(service, "renewWakeLock");
+        assertTrue(lock.isHeld());
+        service.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW);
+        service.onTaskRemoved(keep);
+        assertTrue(lock.isHeld());
+        assertTrue(HostMaintenance.underPressure());
+        lock.release();
+        renew.run();
+        assertTrue(lock.isHeld());
+        lifecycle.destroy();
+        assertFalse(lock.isHeld());
+        renew.run();
+        assertFalse(lock.isHeld());
+    }
+}

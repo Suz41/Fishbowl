@@ -433,6 +433,7 @@ object JellyfinLibrarySync {
             }
         }
 
+        if (cancelRequested.get()) return cancelledReport(ScanMode.QUICK, startMs, preflight, listener)
         saveSnapshot(context, walk.currentFiles)
         saveStaleNotifiedPaths(context, currentStaleNorm)
 
@@ -557,6 +558,7 @@ object JellyfinLibrarySync {
         val removedCount = prevSnapshot.keys.count { !walk.currentFiles.containsKey(it) && isUnderAnyRoot(it, walk.accessibleRoots) }
 
         PlaybackProgressSync.captureLiveApiSnapshotBeforeRefresh(context)
+        if (cancelRequested.get()) return cancelledReport(ScanMode.FULL, startMs, preflight, listener)
         val refreshRes = JellyfinApiClient.triggerFullLibraryRefresh(context)
         if (!refreshRes.success) {
             errors.add(refreshRes.errorMessage)
@@ -610,6 +612,7 @@ object JellyfinLibrarySync {
             errors.add("Scan task still running on Jellyfin after polling timeout; partial results checked.")
         }
 
+        if (cancelRequested.get()) return cancelledReport(ScanMode.FULL, startMs, preflight, listener)
         saveSnapshot(context, walk.currentFiles)
 
         emit(
@@ -886,6 +889,7 @@ object JellyfinLibrarySync {
         val safBlocked = ArrayList<String>()
         val permRevoked = ArrayList<String>()
 
+        criticalSet.filterTo(offline) { com.fishbowl.app.core.HostMaintenance.offline(listOf(it)) }
         for (health in summary.savedFolders) {
             val norm = StorageDriveHelper.normalizeStoragePath(health.path)
             val isCritical = criticalSet.contains(norm) || health.isRemovable

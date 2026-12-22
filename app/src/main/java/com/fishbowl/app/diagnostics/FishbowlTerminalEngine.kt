@@ -318,7 +318,7 @@ object FishbowlTerminalEngine {
         appendLine("dataDir:        ${AppPaths.jellyfinDataDir.absolutePath}")
         appendLine("jellyfin.db:    ${if (db.exists()) "${db.length() / 1024} KB" else "missing"}")
         if (transcodeStatus != null) {
-            append("transcodeCache: ${transcodeStatus.cacheBytes / 1024} KB (${transcodeStatus.activeFileCount} active)")
+            append("transcodeCache: ${transcodeStatus.cacheBytes / 1024} KB (${transcodeStatus.activeSessionCount} active sessions)")
         } else {
             append("transcodeCache: unavailable")
         }

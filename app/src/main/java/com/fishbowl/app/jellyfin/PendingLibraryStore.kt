@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.fishbowl.app.core.AppPaths
+import com.fishbowl.app.core.HostMaintenance
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -168,6 +169,7 @@ object PendingLibraryStore {
 
     @JvmStatic
     fun clearAllForTesting(context: Context) {
+        deferred.set(null)
         lastAutoScanElapsedMs = 0L
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -474,14 +476,26 @@ object PendingLibraryStore {
         return LibraryActionResult(false, false, false, res.errorMessage.ifBlank { "Could not remove library." })
     }
 
+    // Coalesce startup, app-open and remount work until a successful idle session poll.
+    private val deferred = java.util.concurrent.atomic.AtomicReference<String?>()
+
     @JvmStatic
-    fun triggerAutoSyncAndScanAsync(context: Context, reason: String) {
+    fun requestAutoScan(reason: String) {
+        deferred.set(reason)
+    }
+
+    @JvmStatic
+    fun runDeferredScan(context: Context) {
+        if (syncInFlight.get() || JellyfinLibrarySync.isScanInProgress()) return
+        val reason = deferred.getAndSet(null) ?: return
         val appCtx = context.applicationContext
         autoExecutor.execute {
             try {
-                syncPendingAndAutoScan(appCtx, triggerScanWhenEmpty = true, reason = reason)
-            } catch (t: Throwable) {
-                Log.w(TAG, "Auto library sync/scan failed ($reason): ${t.message}")
+                val result = syncPendingAndAutoScan(appCtx, true, reason)
+                if (!result.serverOnline) deferred.compareAndSet(null, reason)
+            } catch (e: Exception) {
+                Log.w(TAG, "Auto library sync/scan failed ($reason)", e)
+                deferred.compareAndSet(null, reason)
             }
         }
     }
@@ -513,6 +527,10 @@ object PendingLibraryStore {
             }
 
             val currentFolders = ArrayList(liveRes.data)
+            if (HostMaintenance.offline(currentFolders.flatMap { it.locations } + pending.map { it.path })) {
+                return SyncSummary(remainingPending = pending.size, serverOnline = true,
+                    errorMessage = "Library storage disconnected. Waiting for remount.")
+            }
             val remaining = ArrayList<PendingLibraryOp>()
             var adds = 0
             var removes = 0
@@ -599,7 +617,7 @@ object PendingLibraryStore {
 
             val changed = (adds + removes) > 0
             val nowMs = SystemClock.elapsedRealtime()
-            val shouldScan = changed || (triggerScanWhenEmpty && (lastAutoScanElapsedMs == 0L || nowMs - lastAutoScanElapsedMs >= AUTO_SCAN_COOLDOWN_MS))
+            val shouldScan = reason == "drive_returned" || changed || (triggerScanWhenEmpty && (lastAutoScanElapsedMs == 0L || nowMs - lastAutoScanElapsedMs >= AUTO_SCAN_COOLDOWN_MS))
             var scanStarted = false
             if (shouldScan && !JellyfinLibrarySync.isScanInProgress()) {
                 lastAutoScanElapsedMs = nowMs

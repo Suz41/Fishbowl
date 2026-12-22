@@ -398,9 +398,7 @@ public final class FishbowlActivity extends AppCompatActivity
                 && controller != null
                 && controller.getState() == JellyfinController.State.RUNNING) {
             hasTriggeredAppOpenScan = true;
-            com.fishbowl.app.jellyfin.PendingLibraryStore.triggerAutoSyncAndScanAsync(
-                    getApplicationContext(), "app_open"
-            );
+            com.fishbowl.app.jellyfin.PendingLibraryStore.requestAutoScan("app_open");
         }
     }
 

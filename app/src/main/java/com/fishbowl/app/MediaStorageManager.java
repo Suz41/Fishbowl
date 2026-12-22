@@ -492,6 +492,7 @@ public final class MediaStorageManager {
         }
         try {
             String abs = mediaRoot.getAbsolutePath();
+            if (com.fishbowl.app.core.HostMaintenance.offline(java.util.Collections.singletonList(abs))) return false;
             String volumeState = Environment.getExternalStorageState(mediaRoot);
             if (volumeState != null && !volumeState.isEmpty() && !Environment.MEDIA_UNKNOWN.equals(volumeState)) {
                 if (!Environment.MEDIA_MOUNTED.equals(volumeState) && (abs.startsWith("/storage") || abs.startsWith("/sdcard"))) {

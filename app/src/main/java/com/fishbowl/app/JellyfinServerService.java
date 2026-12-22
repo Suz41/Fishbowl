@@ -6,6 +6,13 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.Context;
+import android.content.IntentFilter;
+import android.content.BroadcastReceiver;
+import com.fishbowl.app.core.HostMaintenance;
+import com.fishbowl.app.jellyfin.PendingLibraryStore;
+import com.fishbowl.app.jellyfin.JellyfinLibrarySync;
+import com.fishbowl.app.devices.PlaybackSession;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
@@ -94,7 +101,7 @@ public class JellyfinServerService extends Service implements JellyfinController
             com.fishbowl.app.devices.PlaybackSession pb = snap.get(0);
             if (pb.isPaused()) return;
             if (!isScreenInteractive()) {
-                lockHandler.postDelayed(this, 2000L);
+                // Session polling restarts ticks when the display is interactive again.
                 return;
             }
             long nowMs = android.os.SystemClock.elapsedRealtime();
@@ -167,7 +174,9 @@ public class JellyfinServerService extends Service implements JellyfinController
         t.setDaemon(true);
         return t;
     });
-    private final Runnable debouncedNetworkRefreshRunnable = () -> networkExecutor.execute(this::evaluateNetworkTransition);
+    private final Runnable debouncedNetworkRefreshRunnable = () -> {
+        if (!networkExecutor.isShutdown()) networkExecutor.execute(this::evaluateNetworkTransition);
+    };
 
     private static final String PREF_NAME = "fishbowl_service";
     private static final String KEY_STACK_ACTIVE = "stack_active";
@@ -180,6 +189,46 @@ public class JellyfinServerService extends Service implements JellyfinController
         getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit().putBoolean(KEY_STACK_ACTIVE, active).apply();
     }
 
+    private volatile boolean destroyed;
+    private boolean monitoringVolumes;
+    private boolean storageLow;
+    private final BroadcastReceiver volumeReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (destroyed || intent.getData() == null || intent.getData().getPath() == null) return;
+            boolean mounted = Intent.ACTION_MEDIA_MOUNTED.equals(intent.getAction());
+            boolean changed = HostMaintenance.volumeChanged(intent.getData().getPath(), mounted);
+            if (!mounted && JellyfinLibrarySync.isScanInProgress()) {
+                JellyfinLibrarySync.cancelCurrentScan();
+                PendingLibraryStore.requestAutoScan("drive_recheck");
+            }
+            if (mounted && changed) PendingLibraryStore.requestAutoScan("drive_returned");
+        }
+    };
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            com.fishbowl.app.ui.HomeImageCache.clearMemory();
+            cachedNotifPortraitBmp = null;
+            cachedNotifSquareBmp = null;
+            cachedNotifPosterId = null;
+            cachedNotifPosterTag = null;
+            if (level != TRIM_MEMORY_UI_HIDDEN) HostMaintenance.memoryPressure();
+        }
+    }
+
+    private void checkMaintenance(boolean active, boolean hot) {
+        long free = JellyfinController.getAvailableInternalStorageMb();
+        if (free < 200 && !storageLow) Log.w(TAG, "Low server storage, postponing automatic scans: " + free + " MiB");
+        storageLow = free < 200;
+        boolean idle = HostMaintenance.canRun(active, hot,
+                !active && com.fishbowl.app.diagnostics.DiagnosticsOptimizer.getRamHealth(this).isLowMemory(),
+                free, android.os.SystemClock.elapsedRealtime());
+        if (idle && !destroyed && playbackMonitorActive && controller.isRunning()) {
+            PendingLibraryStore.runDeferredScan(getApplicationContext());
+        }
+    }
+
     // -- Lifecycle -------------------------------------------------------------
 
     @Override
@@ -190,6 +239,18 @@ public class JellyfinServerService extends Service implements JellyfinController
         controller.setContext(getApplicationContext());
         controller.addListener(this);
         registerNetworkMonitor();
+        IntentFilter volumes = new IntentFilter();
+        volumes.addDataScheme("file");
+        volumes.addAction(Intent.ACTION_MEDIA_MOUNTED);
+        volumes.addAction(Intent.ACTION_MEDIA_EJECT);
+        volumes.addAction(Intent.ACTION_MEDIA_UNMOUNTED);
+        volumes.addAction(Intent.ACTION_MEDIA_REMOVED);
+        volumes.addAction(Intent.ACTION_MEDIA_BAD_REMOVAL);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(volumeReceiver, volumes, Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(volumeReceiver, volumes);
+            monitoringVolumes = true;
+        } catch (RuntimeException ex) { Log.w(TAG, "Storage monitoring unavailable", ex); }
         com.fishbowl.app.jellyfin.PendingLibraryStore.addLiveStatusListener(scanNotifListener);
         PasswordResetManager.getInstance(getApplicationContext()).startMonitoring();
         promoteToForeground(buildNotification("Jellyfin Server", "Starting...", false));
@@ -215,9 +276,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                 releaseLocks();
                 controller.stop();
                 updateNotificationState();
-                if (ACTION_STOP_ALL.equals(action) || ACTION_STOP.equals(action)) {
-                    stopSelf();
-                }
+                stopSelf(startId);
             } else if (ACTION_RESTART_ALL.equals(action)) {
                 Log.i(TAG, "Service received restart action - restarting Jellyfin server");
                 setStackActivePref(true);
@@ -268,6 +327,9 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     @Override
     public void onDestroy() {
+        destroyed = true;
+        if (monitoringVolumes) unregisterReceiver(volumeReceiver);
+        HostMaintenance.resetVolumeEvents();
         stopPlaybackMonitoring();
         com.fishbowl.app.jellyfin.PendingLibraryStore.removeLiveStatusListener(scanNotifListener);
         unregisterNetworkMonitor();
@@ -291,7 +353,7 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        Log.i(TAG, "Fishbowl task removed from recents - preserving foreground streaming & download service");
+        Log.i(TAG, "Fishbowl task removed from recents - preserving foreground server");
         super.onTaskRemoved(rootIntent);
     }
 
@@ -314,6 +376,7 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     private void updateNotificationState() {
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            if (destroyed) return;
             JellyfinController.State jfState = controller != null ? controller.getState() : JellyfinController.State.STOPPED;
             boolean jfRunning = (jfState == JellyfinController.State.RUNNING);
             boolean isInitializing = (jfState == JellyfinController.State.INITIALIZING);
@@ -378,9 +441,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                     startPlaybackMonitoring();
                     if (!lastWasRunning) {
                         lastWasRunning = true;
-                        com.fishbowl.app.jellyfin.PendingLibraryStore.triggerAutoSyncAndScanAsync(
-                                getApplicationContext(), "server_start"
-                        );
+                        com.fishbowl.app.jellyfin.PendingLibraryStore.requestAutoScan("server_start");
                     }
                 } else {
                     lastWasRunning = false;
@@ -483,11 +544,13 @@ public class JellyfinServerService extends Service implements JellyfinController
     }
 
     private void scheduleNetworkTransitionCheck() {
+        if (destroyed) return;
         lockHandler.removeCallbacks(debouncedNetworkRefreshRunnable);
         lockHandler.postDelayed(debouncedNetworkRefreshRunnable, 350L);
     }
 
     private void evaluateNetworkTransition() {
+        if (destroyed) return;
         String lan = NetworkUtils.getRawLanIp();
         String tailscale = NetworkUtils.getRawTailscaleIp();
         String signature = (lan != null ? lan : "") + "|" + (tailscale != null ? tailscale : "");
@@ -495,7 +558,7 @@ public class JellyfinServerService extends Service implements JellyfinController
             return;
         }
         lastNetworkSignature = signature;
-        if (controller != null && controller.isRunning()) {
+        if (!destroyed && controller != null && controller.isRunning()) {
             controller.onNetworkChanged(getApplicationContext(), lan != null ? lan : "offline");
             updateNotificationState();
             if (lan != null) {
@@ -506,7 +569,23 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     // -- WakeLock & MulticastLock Management -----------------------------------
 
+    private final Runnable renewWakeLock = () -> {
+        synchronized (this) {
+            if (!destroyed && hasStarted && wakeLock != null) {
+                // Non-reference-counted acquire resets Android's timeout without a release gap.
+                wakeLock.acquire(24L * 60 * 60 * 1000);
+                scheduleRenewal();
+            }
+        }
+    };
+
+    private void scheduleRenewal() {
+        lockHandler.removeCallbacks(renewWakeLock);
+        lockHandler.postDelayed(renewWakeLock, 23L * 60 * 60 * 1000);
+    }
+
     private synchronized void acquireLocks() {
+        if (destroyed) return;
         if (wakeLock == null) {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
             if (pm != null) {
@@ -516,6 +595,7 @@ public class JellyfinServerService extends Service implements JellyfinController
         }
         if (wakeLock != null && !wakeLock.isHeld()) {
             wakeLock.acquire(24 * 60 * 60 * 1000L); // 24 hours
+            scheduleRenewal();
             Log.i(TAG, "CPU WakeLock acquired for Jellyfin background supervision");
         }
     }
@@ -547,6 +627,7 @@ public class JellyfinServerService extends Service implements JellyfinController
     }
 
     private synchronized void releaseLocks() {
+        lockHandler.removeCallbacks(renewWakeLock);
         lockHandler.removeCallbacks(multicastReleaseRunnable);
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
@@ -751,6 +832,7 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     private void stopPlaybackMonitoring() {
         playbackMonitorActive = false;
+        if (controller != null) controller.recordTranscodes(0);
         activePlaybackSessions = java.util.Collections.emptyList();
         notifAnchorKey = "";
         cachedNotifPosterId = null;
@@ -788,6 +870,7 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     private void pollAndUpdatePlaybackNotification() {
         boolean hasActive = false;
+        boolean hot = false;
         try {
             cancelLegacyPlaybackNotification();
             if (controller == null || !controller.isRunning()) {
@@ -819,11 +902,23 @@ public class JellyfinServerService extends Service implements JellyfinController
                     }
                 }
             }
+            if (destroyed || !playbackMonitorActive || !controller.isRunning()) return;
+            hasActive = !active.isEmpty();
+            int transcodes = 0;
+            for (PlaybackSession session : active) {
+                if (session.getOverallMode() == PlaybackSession.PlaybackMode.TRANSCODING) transcodes++;
+            }
+            controller.recordTranscodes(transcodes);
             // Only runs after HTTP 200 /Sessions succeeded; on kill/network error the saved snapshot survives.
             com.fishbowl.app.jellyfin.PlaybackProgressSync.recordActivePlaybackSnapshots(
                     getApplicationContext(), crashSnapshots
             );
-            hasActive = !active.isEmpty();
+            try {
+                hot = !hasActive && new com.fishbowl.app.diagnostics.ResourceMonitor(this).isThermalThrottling();
+                checkMaintenance(hasActive, hot);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Skipping optional maintenance", e);
+            }
             if (!canPostNotifications()) {
                 lockHandler.removeCallbacks(notificationTickRunnable);
                 notifAnchorKey = "";
@@ -860,7 +955,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                         overrideTicks = pb.getPositionTicks();
                     }
                     lockHandler.removeCallbacks(notificationTickRunnable);
-                    if (!pb.isPaused()) {
+                    if (!pb.isPaused() && isScreenInteractive()) {
                         lockHandler.postDelayed(notificationTickRunnable, 1000L);
                     }
                 } else {
@@ -877,7 +972,7 @@ public class JellyfinServerService extends Service implements JellyfinController
         } finally {
             if (playbackMonitorActive && controller != null && controller.isRunning()) {
                 long delay = com.fishbowl.app.core.ServerResources.pollDelayMs(
-                        hasActive, !hasActive && new com.fishbowl.app.diagnostics.ResourceMonitor(this).isThermalThrottling());
+                        hasActive, hot);
                 lockHandler.removeCallbacks(playbackPollRunnable);
                 lockHandler.postDelayed(playbackPollRunnable, delay);
             }
@@ -963,13 +1058,14 @@ public class JellyfinServerService extends Service implements JellyfinController
             android.graphics.Bitmap squarePoster = null;
             String posterId = pb.getPosterItemId();
             String posterTag = pb.getPosterImageTag();
-            if (posterId != null && !posterId.isEmpty()) {
+            if (posterId != null && !posterId.isEmpty() && !HostMaintenance.underPressure()) {
+                android.graphics.Bitmap cached = cachedNotifPortraitBmp;
                 if (Objects.equals(posterId, cachedNotifPosterId)
                         && Objects.equals(posterTag, cachedNotifPosterTag)
-                        && cachedNotifPortraitBmp != null && !cachedNotifPortraitBmp.isRecycled()) {
-                    portraitPoster = cachedNotifPortraitBmp;
+                        && cached != null && !cached.isRecycled()) {
+                    portraitPoster = cached;
                     squarePoster = cachedNotifSquareBmp;
-                } else {
+                } else if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
                     portraitPoster = roundBitmapCorners(
                             com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterPortraitSync(
                                     getApplicationContext(),

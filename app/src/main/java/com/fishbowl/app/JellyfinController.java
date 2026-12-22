@@ -335,41 +335,45 @@ public class JellyfinController {
 
     public static class TranscodeStatus {
         public final boolean isActive;
-        public final int activeFileCount;
+        public final int activeSessionCount;
         public final long cacheBytes;
 
-        public TranscodeStatus(boolean isActive, int activeFileCount, long cacheBytes) {
+        public TranscodeStatus(boolean isActive, int activeSessionCount, long cacheBytes) {
             this.isActive = isActive;
-            this.activeFileCount = activeFileCount;
+            this.activeSessionCount = activeSessionCount;
             this.cacheBytes = cacheBytes;
         }
     }
 
+    private volatile int sessionCount;
+    private volatile long sessionSampleMs;
+
+    void recordTranscodes(int count) {
+        sessionCount = count;
+        sessionSampleMs = android.os.SystemClock.elapsedRealtime();
+    }
+
+    private int recentTranscodeCount() {
+        return android.os.SystemClock.elapsedRealtime() - sessionSampleMs < 45000L ? sessionCount : 0;
+    }
+
     public TranscodeStatus getTranscodeStatus() {
-        boolean active = false;
-        int activeCount = 0;
+        int activeCount = recentTranscodeCount();
         long totalBytes = 0;
         try {
             File transcodeDir = new File(AppPaths.getHomeDir(), ".cache/jellyfin/transcodes");
             if (transcodeDir.exists() && transcodeDir.isDirectory()) {
                 File[] files = transcodeDir.listFiles();
                 if (files != null) {
-                    long now = System.currentTimeMillis();
-                    for (File f : files) {
-                        totalBytes += f.length();
-                        if (now - f.lastModified() < 5000) {
-                            active = true;
-                            activeCount++;
-                        }
-                    }
+                    for (File f : files) totalBytes += f.length();
                 }
             }
         } catch (Throwable ignored) {}
-        return new TranscodeStatus(active, activeCount, totalBytes);
+        return new TranscodeStatus(activeCount > 0, activeCount, totalBytes);
     }
 
     public boolean isTranscodingActive() {
-        return getTranscodeStatus().isActive;
+        return recentTranscodeCount() > 0;
     }
 
     /** Real-time server health and system resource sampler (ultra-lightweight, zero CPU pressure). */
@@ -407,8 +411,8 @@ public class JellyfinController {
             storageTotalMb = stat.getTotalBytes() / (1024 * 1024);
         } catch (Throwable ignored) {}
 
-        TranscodeStatus ts = getTranscodeStatus();
-        return new ServerHealth(healthy, status, uptime, totalMb, usedMb, percent, storageFreeMb, storageTotalMb, ts.isActive, ts.activeFileCount);
+        int activeCount = recentTranscodeCount();
+        return new ServerHealth(healthy, status, uptime, totalMb, usedMb, percent, storageFreeMb, storageTotalMb, activeCount > 0, activeCount);
     }
 
     private static long parseMemKb(String line) {
@@ -1021,6 +1025,12 @@ public class JellyfinController {
         }
 
         try {
+            if (!isPortListening(8096)) {
+                try {
+                    int removed = com.fishbowl.app.core.HostMaintenance.pruneSegments(AppPaths.getHomeDir(), System.currentTimeMillis());
+                    if (removed > 0) Log.i(TAG, "Removed " + removed + " stale transcode files");
+                } catch (Exception ex) { Log.w(TAG, "Transcode cleanup skipped", ex); }
+            }
             long freeStorageMb = getAvailableInternalStorageMb();
             if (freeStorageMb < 50) {
                 synchronized (this) {
