@@ -199,8 +199,8 @@ enum class ResourceProfile(
             profile.gcHeapHardLimitPercent?.let {
                 env["DOTNET_GCHeapHardLimitPercent"] = it.toString(16)
             }
-            env["DOTNET_ThreadPool_MinThreads"] = profile.threadPoolMinThreads.toString()
-            env["DOTNET_ThreadPool_MaxThreads"] = profile.threadPoolMaxThreads.toString()
+            env["DOTNET_ThreadPool_ForceMinWorkerThreads"] = profile.threadPoolMinThreads.toString(16)
+            env["DOTNET_ThreadPool_ForceMaxWorkerThreads"] = profile.threadPoolMaxThreads.toString(16)
             env["DOTNET_DefaultStackSize"] = profile.defaultStackSizeHex
             env["COMPlus_DefaultStackSize"] = profile.defaultStackSizeHex
             env["DOTNET_EnableWriteXorExecute"] = "0"
