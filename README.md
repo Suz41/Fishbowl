@@ -92,9 +92,34 @@ Fishbowl runs Jellyfin through a foreground service. Switching apps or swiping F
 - **Automatic scans** — Startup, app-open, and drive reconnection scans wait until Jellyfin reports no playback. After observing playback, Fishbowl waits at least 60 seconds from the last active sample. Low memory, severe heat, or less than 200 MiB of free internal storage can delay scans further.
 - **Removable storage** — The service listens for drive removal even with the app closed. It requests cancellation of Fishbowl scans and blocks cleanup on affected paths. Reconnecting the same mount path queues a rescan. If Android assigns a different path, check **Media Storage** before scanning.
 
-### Check your host
+### Benchmarks
 
-Start a stream on another device, switch apps on the host, then lock its screen. Check playback on the client and use `sessions` and `health` in **Logs → TERM** to investigate interruptions. A healthy server response alone cannot confirm uninterrupted playback.
+**On-device results are pending.** Startup time, idle resource use, streaming capacity, and screen-off endurance depend on the Android host, library, network, and client.
+
+#### Measure server startup
+
+After Jellyfin reaches **Running**, open **Settings → Media & Playback → Playback & Codecs** and read **Last start**. The same timing summary appears in **Logs** under `[STARTUP_BENCH]`.
+
+| Field | What Fishbowl measures |
+| --- | --- |
+| `total` | Seconds from the start request until Fishbowl confirms Jellyfin is ready over HTTP. Use this for comparisons. |
+| `pre-launch` | Combined preparation timings in milliseconds, including database checks, API key setup, playback sync, and environment setup. Some work runs in parallel. |
+| `proc` | Milliseconds spent starting the Jellyfin process. |
+| `port` | Milliseconds from process launch until Fishbowl first detects the listening port. |
+| `http` | Milliseconds from process launch until the public system information endpoint passes the readiness check. This includes the wait for the port. |
+
+Compare five starts with the same device and library. Record the median and range, keeping starts marked `fast` separate because they skip redundant database work. Record failed attempts separately. The timing fields overlap, so adding them together would overstate startup time.
+
+#### Test remote streaming and multitasking
+
+1. Record the host model, Android version, Fishbowl commit, library size, network type, and client. Let the server sit idle for 10 minutes and record available system RAM and thermal status in **Playback & Codecs**.
+2. Play a known file on another device. In **Logs → TERM**, run `sessions` to confirm the playback mode. Measure time to first frame and count buffering events over 30 minutes. Report Direct Play and transcoding separately.
+3. Repeat while switching apps on the host, swiping Fishbowl out of Recents, and locking the screen. Note interruptions, server restarts, and whether playback resumes at the correct position.
+4. For endurance testing, keep the host powered and ventilated for 26 hours. Stream across hours 23 and 24 to cover wake-lock renewal and the original timeout. Check playback on the client as well as server health. A successful health check alone cannot confirm uninterrupted streaming.
+
+#### Verified build results
+
+At [`4e257fa5`](https://github.com/Suz41/Fishbowl/commit/4e257fa5), the ARM64 debug APK measured **150.4 MiB** (157,710,411 bytes). All **270 JVM unit tests passed** with zero skipped. These checks include simulated Android lifecycle and storage events. The 26-hour test above has yet to run on hardware.
 
 ### Building From Source
 
