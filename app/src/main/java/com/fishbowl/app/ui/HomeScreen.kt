@@ -664,17 +664,27 @@ class HomeScreen(
             }
         }
         btnPrimaryServer?.let { btn ->
+            val justReady = state == JellyfinController.State.RUNNING &&
+                stage == JellyfinController.StartupStage.READY &&
+                startupCompletedTimeMs > 0 &&
+                (System.currentTimeMillis() - startupCompletedTimeMs < STARTUP_READY_GRACE_MS)
             when {
                 isRestartInProgress ->
                     UiStyle.applySolidButtonStyle(activity, btn, "RESTARTING...", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
-                state == JellyfinController.State.STARTING || state == JellyfinController.State.INITIALIZING ->
-                    UiStyle.applySolidButtonStyle(activity, btn, "STARTING...", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
+                state == JellyfinController.State.INITIALIZING ->
+                    UiStyle.applySolidButtonStyle(activity, btn, "INITIALIZING", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
+                state == JellyfinController.State.STARTING &&
+                    (stage == JellyfinController.StartupStage.WAITING_FOR_SERVER ||
+                        stage == JellyfinController.StartupStage.CHECKING_READINESS) ->
+                    UiStyle.applySolidButtonStyle(activity, btn, "STARTING JELLYFIN", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
+                state == JellyfinController.State.STARTING ->
+                    UiStyle.applySolidButtonStyle(activity, btn, "STARTING", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
                 state == JellyfinController.State.STOPPING ->
                     UiStyle.applySolidButtonStyle(activity, btn, "STOPPING...", 0xFF27272A.toInt(), 0xFFF43F5E.toInt(), false)
                 crashLoop ->
-                    UiStyle.applySolidButtonStyle(activity, btn, "SERVER CRASHED", 0xFF3F1D24.toInt(), UiStyle.COLOR_DANGER, false)
+                    UiStyle.applySolidButtonStyle(activity, btn, "FAILED / RETRY", 0xFF3F1D24.toInt(), UiStyle.COLOR_DANGER, false)
                 failed ->
-                    UiStyle.applySolidButtonStyle(activity, btn, "RETRY START SERVER", UiStyle.COLOR_DANGER, Color.WHITE, true)
+                    UiStyle.applySolidButtonStyle(activity, btn, "FAILED / RETRY", UiStyle.COLOR_DANGER, Color.WHITE, true)
                 !JellyfinBootstrapper.isInitialized(activity) ->
                     UiStyle.applySolidButtonStyle(activity, btn, "SETUP / RETRY INSTALL", Color.WHITE, Color.BLACK, true)
                 state == JellyfinController.State.RUNNING -> {
@@ -685,6 +695,8 @@ class HomeScreen(
                             "RESTART PAUSED · SCANNING LIBRARY"
                         }
                         UiStyle.applySolidButtonStyle(activity, btn, pauseLabel, 0xFF27272A.toInt(), 0xFFFACC15.toInt(), false)
+                    } else if (justReady) {
+                        UiStyle.applySolidButtonStyle(activity, btn, "SERVER READY", 0xFF14532D.toInt(), 0xFF22C55E.toInt(), false)
                     } else {
                         UiStyle.applySolidButtonStyle(activity, btn, "RESTART SERVER", Color.WHITE, Color.BLACK, !busy)
                     }
@@ -1203,10 +1215,9 @@ class HomeScreen(
                     state != JellyfinController.State.STOPPING &&
                     state != JellyfinController.State.CRASH_LOOP
                 ) {
-                    UiStyle.applySolidButtonStyle(activity, this, "STARTING...", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
+                    UiStyle.applySolidButtonStyle(activity, this, "STARTING", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
                     btnScanLibrary?.isEnabled = false
                     btnStopServer?.isEnabled = false
-                    ctrl.start(activity.applicationContext)
                     onServerAction.onAction(JellyfinServerService.ACTION_START_JELLYFIN)
                 }
             }
@@ -1237,7 +1248,6 @@ class HomeScreen(
                 UiStyle.applyDockButtonStyle(activity, this, "STOPPING...", 0xFF3F1D24.toInt(), 0xFFF43F5E.toInt(), false)
                 btnPrimaryServer?.isEnabled = false
                 btnScanLibrary?.isEnabled = false
-                controller?.stop()
                 onServerAction.onAction(JellyfinServerService.ACTION_STOP_JELLYFIN)
             }
         }

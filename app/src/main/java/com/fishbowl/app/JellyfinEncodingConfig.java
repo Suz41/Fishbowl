@@ -123,6 +123,15 @@ public final class JellyfinEncodingConfig {
             opts.allowHevcEncoding = Boolean.parseBoolean(extractTagValue(xml, "AllowHevcEncoding", "false"));
             opts.allowAv1Encoding = Boolean.parseBoolean(extractTagValue(xml, "AllowAv1Encoding", "false"));
             opts.enableThrottling = Boolean.parseBoolean(extractTagValue(xml, "EnableThrottling", "false"));
+            try {
+                opts.throttleDelaySeconds = Integer.parseInt(extractTagValue(xml, "ThrottleDelaySeconds", "180"));
+            } catch (Throwable ignored) {}
+            try {
+                opts.maxMuxingQueueSize = Integer.parseInt(extractTagValue(xml, "MaxMuxingQueueSize", "2048"));
+            } catch (Throwable ignored) {}
+            try {
+                opts.segmentKeepSeconds = Integer.parseInt(extractTagValue(xml, "SegmentKeepSeconds", "720"));
+            } catch (Throwable ignored) {}
             opts.fallbackFontPath = extractTagValue(xml, "FallbackFontPath", opts.fallbackFontPath);
             opts.enableFallbackFont = Boolean.parseBoolean(extractTagValue(xml, "EnableFallbackFont", String.valueOf(opts.enableFallbackFont)));
             opts.enableSubtitleExtraction = Boolean.parseBoolean(extractTagValue(xml, "EnableSubtitleExtraction", "true"));
@@ -174,9 +183,11 @@ public final class JellyfinEncodingConfig {
         sb.append("</EncodingOptions>\n");
 
         File tempFile = new File(xmlFile.getParentFile(), "encoding.xml.tmp");
-        try (FileOutputStream out = new FileOutputStream(tempFile)) {
-            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
-            out.flush();
+        try {
+            try (FileOutputStream out = new FileOutputStream(tempFile)) {
+                out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
             if (xmlFile.exists()) xmlFile.delete();
             return tempFile.renameTo(xmlFile);
         } catch (Throwable t) {
@@ -256,6 +267,32 @@ public final class JellyfinEncodingConfig {
             opts.enableFallbackFont = !opts.fallbackFontPath.isEmpty();
         }
         saveEncodingXml(opts);
+    }
+
+    public static synchronized boolean applyResourceProfile(Context context, com.fishbowl.app.core.ResourceProfile profile) {
+        if (profile == null) return false;
+        com.fishbowl.app.core.ResourceProfile.setSelectedProfile(context, profile);
+        if (!profile.getUpdatesEncodingXmlOnSelect()) {
+            // Balanced leaves the user's proven reliable encoding.xml defaults untouched.
+            return true;
+        }
+        EncodingOptions opts = loadEncodingConfig(context);
+        // Never overwrite an explicitly configured hardware acceleration backend.
+        if (HW_ACCEL_NONE.equalsIgnoreCase(opts.hardwareAccelerationType)) {
+            opts.enableHardwareEncoding = false;
+        }
+        opts.threadCount = profile.getFfmpegThreads();
+        opts.maxMuxingQueueSize = profile.getFfmpegMaxMuxQueue();
+        opts.enableThrottling = profile.getFfmpegEnableThrottling();
+        opts.throttleDelaySeconds = profile.getFfmpegThrottleDelaySec();
+        opts.segmentKeepSeconds = profile.getFfmpegSegmentKeepSec();
+        // Always keep subtitle extraction enabled so ASS/SSA/VTT/SRT playback works cleanly.
+        opts.enableSubtitleExtraction = true;
+        if (opts.fallbackFontPath == null || opts.fallbackFontPath.isEmpty()) {
+            opts.fallbackFontPath = detectSystemFallbackFont();
+            opts.enableFallbackFont = !opts.fallbackFontPath.isEmpty();
+        }
+        return saveEncodingXml(opts);
     }
 
     /**

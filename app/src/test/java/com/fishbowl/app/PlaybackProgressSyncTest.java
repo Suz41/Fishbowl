@@ -481,6 +481,98 @@ public class PlaybackProgressSyncTest {
         }
     }
 
+    @Test
+    public void testUnwatchedNewerLiveItemIsNeverAutoMarkedWatchedByStalePlaceholder() {
+        SQLiteDatabase rw = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE);
+        try {
+            rw.execSQL("INSERT INTO BaseItems (Id, Name, Path, ProductionYear, IsFolder, IsMovie, Type) " +
+                    "VALUES ('F2-LIVE', 'Fall 2: Deadpoint', '/movies/Fall 2 (2026).mkv', 2026, 0, 1, 'MediaBrowser.Controller.Entities.Movies.Movie')");
+            rw.execSQL("INSERT INTO BaseItemProviders (ItemId, ProviderId, ProviderValue) VALUES ('F2-LIVE', 'Tmdb', '1101412')");
+            // Old PLACEHOLDER mistakenly marked Played=1 on 2026-12-21
+            rw.execSQL("INSERT INTO UserData (ItemId, UserId, CustomDataKey, IsFavorite, LastPlayedDate, PlayCount, PlaybackPositionTicks, Played, RetentionDate) " +
+                            "VALUES (?, ?, '1101412', 0, '2026-12-21T18:31:27Z', 7, ?, 1, '2036-01-01 00:00:00')",
+                    new Object[]{PlaybackProgressSync.PLACEHOLDER_ITEM_ID, USER_A_ID, TICKS_12_MIN});
+            // User explicitly unmarked / restarted unwatched on 2026-12-22
+            rw.execSQL("INSERT INTO UserData (ItemId, UserId, CustomDataKey, IsFavorite, LastPlayedDate, PlayCount, PlaybackPositionTicks, Played, RetentionDate) " +
+                            "VALUES ('F2-LIVE', ?, '1101412', 0, '2026-12-22T10:06:19Z', 5, 0, 0, NULL)",
+                    new Object[]{USER_A_ID});
+        } finally {
+            rw.close();
+        }
+
+        PlaybackProgressSync.DbSyncSummary summary = PlaybackProgressSync.preserveAndRestorePlaybackInDbLocked(context, dbFile);
+        assertEquals(0, summary.getItemsRestoredInDb());
+
+        SQLiteDatabase ro = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+        try {
+            try (Cursor live = ro.rawQuery("SELECT Played, PlaybackPositionTicks FROM UserData WHERE ItemId = 'F2-LIVE'", null)) {
+                assertTrue(live.moveToFirst());
+                assertEquals(0, live.getInt(0));
+                assertEquals(0L, live.getLong(1));
+            }
+            try (Cursor ph = ro.rawQuery(
+                    "SELECT Played, PlaybackPositionTicks FROM UserData WHERE ItemId = ? AND CustomDataKey = '1101412'",
+                    new String[]{PlaybackProgressSync.PLACEHOLDER_ITEM_ID})) {
+                assertTrue(ph.moveToFirst());
+                assertEquals("Newer unwatched live state must clear stale sticky Played=1", 0, ph.getInt(0));
+                assertEquals(0L, ph.getLong(1));
+            }
+        } finally {
+            ro.close();
+        }
+    }
+
+    @Test
+    public void testCrashSnapshotRestoresInterruptedPositionAcrossKillWithoutMarkingWatched() {
+        long duration = 100_000_000_000L; // ~166 min
+        SQLiteDatabase rw = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE);
+        try {
+            rw.execSQL("INSERT INTO BaseItems (Id, Name, Path, ProductionYear, IsFolder, IsMovie, Type) " +
+                    "VALUES ('43B27604-E31A-1C5F-23C1-346144A33874', 'O M Operation Mole', '/movies/Mole.mkv', 2026, 0, 1, 'MediaBrowser.Controller.Entities.Movies.Movie')");
+            rw.execSQL("INSERT INTO UserData (ItemId, UserId, CustomDataKey, IsFavorite, LastPlayedDate, PlayCount, PlaybackPositionTicks, Played, RetentionDate) " +
+                            "VALUES ('43B27604-E31A-1C5F-23C1-346144A33874', ?, '43b27604-e31a-1c5f-23c1-346144a33874', 0, '2026-12-22T11:00:00Z', 1, 0, 0, NULL)",
+                    new Object[]{USER_A_ID});
+        } finally {
+            rw.close();
+        }
+
+        // REST API sends lowercase dashless UUIDs while jellyfin.db stores uppercase dashed UUIDs.
+        PlaybackProgressSync.recordActivePlaybackSnapshots(
+                context,
+                java.util.Arrays.asList(
+                        new PlaybackProgressSync.CrashPlaybackSnapshot(
+                                "43b27604e31a1c5f23c1346144a33874",
+                                USER_A_ID.replace("-", "").toLowerCase(),
+                                TICKS_45_MIN,
+                                duration,
+                                System.currentTimeMillis()
+                        ),
+                        // Near-end (>=90%) snapshot must be ignored so nothing gets falsely saved/watched.
+                        new PlaybackProgressSync.CrashPlaybackSnapshot(
+                                "NEAREND111",
+                                USER_A_ID.replace("-", "").toLowerCase(),
+                                (long) (duration * 0.95),
+                                duration,
+                                System.currentTimeMillis()
+                        )
+                )
+        );
+        assertTrue(PlaybackProgressSync.hasCrashPlaybackSnapshot(context));
+
+        int restored = PlaybackProgressSync.restoreCrashSnapshotsIntoDbLocked(context, dbFile);
+        assertEquals(1, restored);
+        assertFalse(PlaybackProgressSync.hasCrashPlaybackSnapshot(context));
+
+        SQLiteDatabase ro = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+        try (Cursor c = ro.rawQuery("SELECT PlaybackPositionTicks, Played FROM UserData WHERE ItemId = '43B27604-E31A-1C5F-23C1-346144A33874'", null)) {
+            assertTrue(c.moveToFirst());
+            assertEquals(TICKS_45_MIN, c.getLong(0));
+            assertEquals(0, c.getInt(1));
+        } finally {
+            ro.close();
+        }
+    }
+
     private int countDbFiles(File dir) {
         int count = 0;
         File[] list = dir.listFiles();

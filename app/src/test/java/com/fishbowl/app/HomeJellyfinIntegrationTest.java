@@ -533,9 +533,9 @@ public class HomeJellyfinIntegrationTest {
                     )
             ));
             assertEquals(View.VISIBLE, moviesSection.getVisibility());
-            boolean foundTick = collectViews(moviesSection, TextView.class).stream()
-                    .anyMatch(tv -> tv.getText() != null && "✓".equals(tv.getText().toString()));
-            assertTrue("Watched movie poster must render marked tick", foundTick);
+            boolean foundTick = collectViews(moviesSection, android.widget.ImageView.class).stream()
+                    .anyMatch(iv -> "Watched".equals(String.valueOf(iv.getContentDescription())));
+            assertTrue("Watched movie poster must render monochrome watched checkmark badge", foundTick);
 
             // Transient API failure must NOT hide populated movies section
             sections.onMediaRefreshError();

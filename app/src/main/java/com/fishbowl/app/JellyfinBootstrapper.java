@@ -57,16 +57,22 @@ public class JellyfinBootstrapper {
 
     private static final Object EXTRACT_LOCK = new Object();
     private static volatile Boolean isInitializedCached = null;
+    private static volatile boolean symlinksVerified = false;
     private static volatile boolean installInProgress = false;
     private static final AtomicBoolean installCancelled = new AtomicBoolean(false);
     private static volatile RuntimeUpdater activeUpdater = null;
 
     static void resetCachedStateForTesting() {
         isInitializedCached = null;
+        symlinksVerified = false;
         installInProgress = false;
         installCancelled.set(false);
         activeUpdater = null;
         lastError = null;
+    }
+
+    public static void invalidateSymlinkCache() {
+        symlinksVerified = false;
     }
 
     public static void cancelOngoingInstall() {
@@ -182,13 +188,76 @@ public class JellyfinBootstrapper {
                 }
             }
 
-            // Ensure Jellyfin network configuration explicitly enables binding across all interfaces (0.0.0.0)
+            // Ensure Jellyfin network configuration defaults remote access (WAN) to disabled while allowing LAN
             ensureJellyfinNetworkXml();
             ensureStorageSymlinks();
             ensureNativeLibrarySymlinks();
         } catch (Exception e) {
             Log.e(TAG, "Failed to write network config: " + e.getMessage(), e);
         }
+    }
+
+    public static boolean isRemoteAccessEnabled() {
+        try {
+            File networkXml = new File(AppPaths.getJellyfinConfigDir(), "network.xml");
+            if (!networkXml.exists() || networkXml.length() == 0) return false;
+            String xml = new String(readAllBytesCompat(networkXml), StandardCharsets.UTF_8);
+            int start = xml.indexOf("<EnableRemoteAccess>");
+            if (start == -1) return false;
+            int end = xml.indexOf("</EnableRemoteAccess>", start);
+            if (end == -1) return false;
+            String val = xml.substring(start + "<EnableRemoteAccess>".length(), end).trim();
+            return "true".equalsIgnoreCase(val);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean setRemoteAccessEnabled(boolean enabled) {
+        try {
+            ensureJellyfinNetworkXml();
+            File networkXml = new File(AppPaths.getJellyfinConfigDir(), "network.xml");
+            String xml = new String(readAllBytesCompat(networkXml), StandardCharsets.UTF_8);
+            String updated = patchRemoteAccessXml(xml, enabled);
+            if (updated.equals(xml)) return true;
+            File tmp = new File(networkXml.getParentFile(), "network.xml.tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(updated.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+            if (networkXml.exists()) networkXml.delete();
+            boolean ok = tmp.renameTo(networkXml);
+            if (!ok && tmp.exists()) tmp.delete();
+            return ok;
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to update EnableRemoteAccess: " + t.getMessage());
+            return false;
+        }
+    }
+
+    static String patchRemoteAccessXml(String xml, boolean enabled) {
+        String val = enabled ? "true" : "false";
+        String open = "<EnableRemoteAccess>";
+        String close = "</EnableRemoteAccess>";
+        int start = xml.indexOf(open);
+        if (start != -1) {
+            int end = xml.indexOf(close, start + open.length());
+            if (end != -1) {
+                return xml.substring(0, start + open.length()) + val + xml.substring(end);
+            }
+        }
+        int rootClose = xml.indexOf("</NetworkConfiguration>");
+        if (rootClose != -1) {
+            return xml.substring(0, rootClose)
+                    + "  <EnableRemoteAccess>" + val + "</EnableRemoteAccess>\n"
+                    + xml.substring(rootClose);
+        }
+        return xml;
+    }
+
+    public static void ensureNativeLibrarySymlinksIfNeeded() {
+        if (symlinksVerified) return;
+        ensureNativeLibrarySymlinks();
     }
 
     public static void ensureStorageSymlinks() {
@@ -240,7 +309,7 @@ public class JellyfinBootstrapper {
                         + "  <PublicHttpPort>8096</PublicHttpPort>\n"
                         + "  <PublicHttpsPort>8920</PublicHttpsPort>\n"
                         + "  <AutoRunWebApp>false</AutoRunWebApp>\n"
-                        + "  <EnableRemoteAccess>true</EnableRemoteAccess>\n"
+                        + "  <EnableRemoteAccess>false</EnableRemoteAccess>\n"
                         + "  <LocalNetworkAddresses />\n"
                         + "  <LocalNetworkSubnets />\n"
                         + "  <KnownProxies />\n"
@@ -249,9 +318,9 @@ public class JellyfinBootstrapper {
                         + "  <EnablePublishedServerUriByRequest>true</EnablePublishedServerUriByRequest>\n"
                         + "</NetworkConfiguration>";
                 try (FileOutputStream out = new FileOutputStream(networkXml)) {
-                    out.write(xmlContent.getBytes());
+                    out.write(xmlContent.getBytes(StandardCharsets.UTF_8));
                 }
-                Log.i(TAG, "Written default network.xml enabling remote access and virtual interface binding.");
+                Log.i(TAG, "Written default network.xml with LAN enabled and remote access (WAN) disabled by default.");
             } else {
                 Log.i(TAG, "Preserving existing custom network.xml.");
             }
@@ -268,6 +337,7 @@ public class JellyfinBootstrapper {
     public static void ensureNativeLibrarySymlinks(File libDir) {
         try {
             StagedInstall.repairExpatSymlinks(libDir);
+            symlinksVerified = (libDir != null && libDir.exists());
         } catch (Throwable t) {
             Log.w(TAG, "ensureNativeLibrarySymlinks error: " + t.getMessage());
         }
@@ -372,6 +442,7 @@ public class JellyfinBootstrapper {
 
             cleanupLegacyMarkers();
             isInitializedCached = true;
+            symlinksVerified = false;
             installInProgress = false;
             ensureNetworkConfig(context);
             Log.i(TAG, "Jellyfin staged environment committed successfully (" + format.name() + ", "

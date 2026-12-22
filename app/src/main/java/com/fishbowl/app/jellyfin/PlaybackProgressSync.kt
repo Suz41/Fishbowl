@@ -73,6 +73,242 @@ object PlaybackProgressSync {
             "(?i)\\b(?:extended|theatrical|unrated|uncut|redux|remastered|criterion|imax|workprint)\\b"
     )
     private const val EDITION_KEY_MARKER = "|ed:"
+    private const val CRASH_SNAPSHOT_FILE = ".last_active_playback.json"
+    private const val MIN_CRASH_SNAPSHOT_TICKS = 300_000_000L // 30 seconds
+    private const val MAX_CRASH_SNAPSHOT_FRACTION = 0.90
+    private const val CRASH_SNAPSHOT_WRITE_INTERVAL_MS = 10_000L
+    private const val CRASH_SNAPSHOT_SEEK_DELTA_TICKS = 100_000_000L // 10 seconds
+    private val CRASH_LOCK = Any()
+    @Volatile private var lastCrashWriteMs = 0L
+    private var lastCrashWrittenMap: Map<String, CrashPlaybackSnapshot> = emptyMap()
+
+    data class CrashPlaybackSnapshot(
+        val itemId: String,
+        val userId: String,
+        val positionTicks: Long,
+        val durationTicks: Long,
+        val updatedAtMs: Long
+    )
+
+    @JvmStatic
+    fun hasCrashPlaybackSnapshot(context: Context?): Boolean {
+        val dir = context?.filesDir ?: return false
+        val f = File(dir, CRASH_SNAPSHOT_FILE)
+        return f.isFile && f.length() > 2L
+    }
+
+    /**
+     * Persists active in-progress playback coordinates from Jellyfin's 5s `/Sessions` poll so an
+     * abrupt SIGKILL/LMK/reboot can restore exact resume progress even if the client's final
+     * `POST /Sessions/Playing/Progress` never committed.
+     *
+     * Strictly stores `{itemId, userId, positionTicks, durationTicks, updatedAtMs}` — zero tokens,
+     * passwords, or private paths. Never persists items below 30s or at/above 90% completion.
+     */
+    @JvmStatic
+    fun recordActivePlaybackSnapshots(context: Context?, snapshots: List<CrashPlaybackSnapshot>) {
+        val dir = context?.filesDir ?: return
+        val eligible = LinkedHashMap<String, CrashPlaybackSnapshot>()
+        for (s in snapshots) {
+            if (s.itemId.isBlank() || s.userId.isBlank()) continue
+            if (s.positionTicks < MIN_CRASH_SNAPSHOT_TICKS) continue
+            if (s.durationTicks > 0L && s.positionTicks >= (s.durationTicks * MAX_CRASH_SNAPSHOT_FRACTION).toLong()) {
+                continue
+            }
+            eligible["${normalizeUuid(s.userId)}|${normalizeUuid(s.itemId)}"] = s
+        }
+        synchronized(CRASH_LOCK) {
+            val file = File(dir, CRASH_SNAPSHOT_FILE)
+            if (eligible.isEmpty()) {
+                // Server responded 200 OK to /Sessions with zero active playback -> clean stop.
+                lastCrashWrittenMap = emptyMap()
+                lastCrashWriteMs = 0L
+                if (file.exists()) file.delete()
+                return
+            }
+            val nowMs = System.currentTimeMillis()
+            val keysChanged = eligible.keys != lastCrashWrittenMap.keys
+            val seekJumped = eligible.any { (k, v) ->
+                val prev = lastCrashWrittenMap[k] ?: return@any true
+                kotlin.math.abs(v.positionTicks - prev.positionTicks) >= CRASH_SNAPSHOT_SEEK_DELTA_TICKS
+            }
+            if (!keysChanged && !seekJumped && (nowMs - lastCrashWriteMs) < CRASH_SNAPSHOT_WRITE_INTERVAL_MS) {
+                return
+            }
+            try {
+                val arr = org.json.JSONArray()
+                for (s in eligible.values) {
+                    val obj = org.json.JSONObject()
+                    obj.put("itemId", s.itemId)
+                    obj.put("userId", s.userId)
+                    obj.put("positionTicks", s.positionTicks)
+                    obj.put("durationTicks", s.durationTicks)
+                    obj.put("updatedAtMs", if (s.updatedAtMs > 0L) s.updatedAtMs else nowMs)
+                    arr.put(obj)
+                }
+                val tmp = File(dir, "$CRASH_SNAPSHOT_FILE.tmp")
+                FileOutputStream(tmp).use { it.write(arr.toString().toByteArray(StandardCharsets.UTF_8)); it.flush() }
+                if (file.exists()) file.delete()
+                if (!tmp.renameTo(file)) tmp.delete()
+                lastCrashWrittenMap = eligible
+                lastCrashWriteMs = nowMs
+            } catch (t: Throwable) {
+                Log.d(TAG, "Crash playback snapshot write skipped: ${t.message}")
+            }
+        }
+    }
+
+    /**
+     * Restores interrupted active playback positions saved before a server kill/crash into
+     * Jellyfin's native `UserData` table while Jellyfin is stopped.
+     *
+     * Never marks any item watched (`Played` is strictly kept `0`) and never overwrites a live
+     * `UserData` row that is already marked watched, has equal/higher progress, or was touched
+     * more than 15 seconds after the crash snapshot.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun restoreCrashSnapshotsIntoDbLocked(
+        context: Context?,
+        dbFileOverride: File? = null
+    ): Int {
+        val dir = context?.filesDir ?: return 0
+        val file = File(dir, CRASH_SNAPSHOT_FILE)
+        if (!file.isFile || file.length() <= 2L) return 0
+        if (JellyfinApiClient.isDatabaseWriteBlocked()) return 0
+
+        val snapshots = ArrayList<CrashPlaybackSnapshot>()
+        synchronized(CRASH_LOCK) {
+            try {
+                val raw = file.readText(Charsets.UTF_8)
+                val arr = org.json.JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val itemId = obj.optString("itemId", "").trim()
+                    val userId = obj.optString("userId", "").trim()
+                    val pos = obj.optLong("positionTicks", 0L)
+                    val dur = obj.optLong("durationTicks", 0L)
+                    val ts = obj.optLong("updatedAtMs", 0L)
+                    if (itemId.isNotEmpty() && userId.isNotEmpty() && pos >= MIN_CRASH_SNAPSHOT_TICKS) {
+                        if (dur <= 0L || pos < (dur * MAX_CRASH_SNAPSHOT_FRACTION).toLong()) {
+                            snapshots.add(CrashPlaybackSnapshot(itemId, userId, pos, dur, ts))
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.d(TAG, "Unreadable crash playback snapshot cleared: ${t.message}")
+                file.delete()
+                return 0
+            }
+        }
+        if (snapshots.isEmpty()) {
+            file.delete()
+            return 0
+        }
+
+        val dbFile = dbFileOverride ?: JellyfinApiClient.resolveJellyfinDatabaseFile(context)
+        if (!dbFile.exists() || !dbFile.isFile || dbFile.length() == 0L) return 0
+
+        var restored = 0
+        synchronized(DB_SYNC_LOCK) {
+            if (JellyfinApiClient.isDatabaseWriteBlocked()) return 0
+            var db: SQLiteDatabase? = null
+            try {
+                db = SQLiteDatabase.openDatabase(
+                    dbFile.absolutePath,
+                    null,
+                    SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+                )
+                executePragma(db, "PRAGMA busy_timeout = 3000;")
+                if (!tableExists(db, "UserData") || !tableExists(db, "BaseItems") || !tableExists(db, "Users")) {
+                    return 0
+                }
+                val usersByNorm = readUsersRaw(db)
+                val itemsByNorm = HashMap<String, String>()
+                db.rawQuery("SELECT Id FROM BaseItems", null).use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0) ?: continue
+                        itemsByNorm[normalizeUuid(id)] = id
+                    }
+                }
+                data class ExistingRow(
+                    val rawKey: String,
+                    val ticks: Long,
+                    val played: Boolean,
+                    val lastPlayedMs: Long
+                )
+                val rowsByUserItem = HashMap<String, MutableList<ExistingRow>>()
+                db.rawQuery(
+                    "SELECT ItemId, UserId, CustomDataKey, PlaybackPositionTicks, Played, LastPlayedDate FROM UserData",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val iNorm = normalizeUuid(c.getString(0) ?: continue)
+                        val uNorm = normalizeUuid(c.getString(1) ?: continue)
+                        val k = c.getString(2) ?: ""
+                        val ticks = c.getLong(3)
+                        val played = c.getInt(4) == 1
+                        val lastMs = parseIsoTimestampMs(c.getString(5))
+                        rowsByUserItem.getOrPut("$uNorm|$iNorm") { ArrayList() }
+                            .add(ExistingRow(k, ticks, played, lastMs))
+                    }
+                }
+
+                db.beginTransaction()
+                try {
+                    for (snap in snapshots) {
+                        val uNorm = normalizeUuid(snap.userId)
+                        val iNorm = normalizeUuid(snap.itemId)
+                        val rawUserId = usersByNorm[uNorm] ?: continue
+                        val rawItemId = itemsByNorm[iNorm] ?: continue
+                        val snapIso = JellyfinApiClient.formatJellyfinUtcTimestamp(
+                            if (snap.updatedAtMs > 0L) snap.updatedAtMs else System.currentTimeMillis()
+                        )
+                        val existingRows = rowsByUserItem["$uNorm|$iNorm"].orEmpty()
+                        if (existingRows.isNotEmpty()) {
+                            // Respect explicit watched state or strictly newer manual resets.
+                            if (existingRows.any { it.played }) continue
+                            val newestLiveMs = existingRows.maxOf { it.lastPlayedMs }
+                            if (newestLiveMs > 0L && snap.updatedAtMs > 0L && newestLiveMs > snap.updatedAtMs + 15_000L) {
+                                continue
+                            }
+                            if (existingRows.any { it.ticks >= snap.positionTicks }) continue
+                            for (row in existingRows) {
+                                db.execSQL(
+                                    "UPDATE UserData SET PlaybackPositionTicks = ?, Played = 0, LastPlayedDate = ? WHERE ItemId = ? AND UserId = ? AND CustomDataKey = ?",
+                                    arrayOf<Any>(snap.positionTicks, snapIso, rawItemId, rawUserId, row.rawKey)
+                                )
+                            }
+                            restored++
+                        } else {
+                            db.execSQL(
+                                "INSERT INTO UserData (ItemId, UserId, CustomDataKey, IsFavorite, LastPlayedDate, PlayCount, PlaybackPositionTicks, Played, RetentionDate) VALUES (?, ?, ?, 0, ?, 1, ?, 0, NULL)",
+                                arrayOf<Any>(rawItemId, rawUserId, iNorm, snapIso, snap.positionTicks)
+                            )
+                            restored++
+                        }
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+                executePragma(db, "PRAGMA wal_checkpoint(TRUNCATE);")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Crash playback snapshot restore skipped: ${t.message}")
+            } finally {
+                try { db?.close() } catch (_: Throwable) {}
+            }
+        }
+        synchronized(CRASH_LOCK) {
+            lastCrashWrittenMap = emptyMap()
+            lastCrashWriteMs = 0L
+            if (file.exists()) file.delete()
+        }
+        if (restored > 0) {
+            Log.i(TAG, "Restored $restored interrupted playback position(s) from crash snapshot.")
+        }
+        return restored
+    }
 
     data class SidecarIds(
         val tmdbId: String? = null,
@@ -291,7 +527,9 @@ object PlaybackProgressSync {
                         }
 
                         for (attached in existingAttached.values) {
-                            if (attached.playbackPositionTicks <= 0L && !attached.played && !attached.isFavorite) continue
+                            val hasContent = attached.playbackPositionTicks > 0L || attached.played || attached.isFavorite
+                            val hasTimestamp = parseIsoTimestampMs(attached.lastPlayedDate) > 0L
+                            if (!hasContent && !hasTimestamp) continue
                             val keysToEnsure = LinkedHashSet<String>()
                             attached.tmdbId?.let { keysToEnsure.add(it) }
                             attached.imdbId?.let { keysToEnsure.add(it) }
@@ -302,6 +540,7 @@ object PlaybackProgressSync {
                                 val mapKey = "${attached.normalizedUserId}|$key"
                                 val cur = detachedLookup[mapKey]
                                 if (cur == null) {
+                                    if (!hasContent) continue
                                     db.execSQL(
                                         "INSERT INTO UserData (ItemId, UserId, CustomDataKey, IsFavorite, LastPlayedDate, PlayCount, PlaybackPositionTicks, Played, RetentionDate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                         arrayOf<Any?>(
@@ -328,15 +567,20 @@ object PlaybackProgressSync {
                                     )
                                     preservedWritten++
                                 } else if (isStateSuperior(attached, cur)) {
-                                    val mergedPlayed = attached.played || cur.played
-                                    val mergedFav = attached.isFavorite || cur.isFavorite
                                     val attachedTs = parseIsoTimestampMs(attached.lastPlayedDate)
                                     val curTs = parseIsoTimestampMs(cur.lastPlayedDate)
                                     val attachedNewer = attachedTs > 0L && curTs > 0L && attachedTs > curTs
-                                    val mergedTicks = if (attachedNewer) {
-                                        attached.playbackPositionTicks
-                                    } else {
-                                        maxOf(attached.playbackPositionTicks, cur.playbackPositionTicks)
+                                    val curNewer = attachedTs > 0L && curTs > 0L && curTs > attachedTs
+                                    val mergedPlayed = when {
+                                        attachedNewer -> attached.played
+                                        curNewer -> cur.played
+                                        else -> attached.played
+                                    }
+                                    val mergedFav = attached.isFavorite || cur.isFavorite
+                                    val mergedTicks = when {
+                                        attachedNewer -> attached.playbackPositionTicks
+                                        curNewer -> cur.playbackPositionTicks
+                                        else -> maxOf(attached.playbackPositionTicks, cur.playbackPositionTicks)
                                     }
                                     val mergedCount = maxOf(attached.playCount, cur.playCount)
                                     val mergedDate = pickMoreRecentTimestamp(attached.lastPlayedDate, cur.lastPlayedDate)
@@ -384,7 +628,14 @@ object PlaybackProgressSync {
                             ) ?: continue
 
                             if (!candidate.played && candidate.playbackPositionTicks <= 0L) continue
-                            if (existing != null && !isCandidateMoreRecentThanLive(candidate, existing.playbackPositionTicks, existing.played, existing.lastPlayedDate)) {
+                            if (existing != null && !isCandidateMoreRecentThanLive(
+                                    candidate,
+                                    existing.playbackPositionTicks,
+                                    existing.played,
+                                    existing.lastPlayedDate,
+                                    existing.playCount
+                                )
+                            ) {
                                 continue
                             }
 
@@ -579,7 +830,14 @@ object PlaybackProgressSync {
                     edition = targetEdition
                 ) ?: continue
 
-                if (!isCandidateMoreRecentThanLive(match, item.playbackPositionTicks, item.played, item.lastPlayedDate)) {
+                if (!isCandidateMoreRecentThanLive(
+                        match,
+                        item.playbackPositionTicks,
+                        item.played,
+                        item.lastPlayedDate,
+                        item.playCount
+                    )
+                ) {
                     continue
                 }
 
@@ -1237,13 +1495,13 @@ object PlaybackProgressSync {
     }
 
     private fun scoreState(s: PreservedState): Long {
-        val playedWeight = if (s.played) 1_000_000_000_000_000L else 0L
-        return playedWeight + s.playbackPositionTicks
+        // Never inflate Played=1 by 1e15 over an active resume position on equal/missing timestamps.
+        return s.playbackPositionTicks
     }
 
     /**
      * Prefers strictly newer playback timestamps before comparing progress ticks so stale history
-     * never overwrites fresher watch activity.
+     * never overwrites fresher watch activity or auto-marks an unwatched movie watched.
      */
     private fun compareStates(candidate: PreservedState, existing: PreservedState): Int {
         val candTs = parseIsoTimestampMs(candidate.lastPlayedDate)
@@ -1251,19 +1509,30 @@ object PlaybackProgressSync {
         if (candTs > 0L && existTs > 0L && candTs != existTs) {
             return candTs.compareTo(existTs)
         }
-        return scoreState(candidate).compareTo(scoreState(existing))
+        val tickCmp = scoreState(candidate).compareTo(scoreState(existing))
+        if (tickCmp != 0) return tickCmp
+        if (candidate.played == existing.played) return 0
+        // Tie-breaker: prefer unwatched only when neither timestamp proves completion later.
+        return if (!candidate.played) 1 else -1
     }
 
     private fun isCandidateMoreRecentThanLive(
         candidate: PreservedState,
         liveTicks: Long,
         livePlayed: Boolean,
-        liveLastPlayedDate: String?
+        liveLastPlayedDate: String?,
+        livePlayCount: Int = 0
     ): Boolean {
         val liveTs = parseIsoTimestampMs(liveLastPlayedDate)
         val candTs = parseIsoTimestampMs(candidate.lastPlayedDate)
         if (liveTs > 0L && candTs > 0L && candTs < liveTs) {
             return false
+        }
+        // Protect an explicitly unmarked/reset live row from being auto-marked watched by stale history.
+        if (candidate.played && !livePlayed && (livePlayCount > 0 || liveTs > 0L)) {
+            if (liveTs <= 0L || candTs <= liveTs) {
+                return false
+            }
         }
         if (livePlayed && !candidate.played) return false
         if (liveTicks > 0L && !livePlayed && candidate.playbackPositionTicks <= liveTicks && !candidate.played) {
@@ -1278,12 +1547,9 @@ object PlaybackProgressSync {
         if (attachedTs > 0L && detachedTs > 0L && attachedTs < detachedTs) {
             return false
         }
-        if (attachedTs > 0L && detachedTs > 0L && attachedTs > detachedTs &&
-            (attached.played || attached.playbackPositionTicks > 0L || attached.isFavorite)
-        ) {
+        if (attachedTs > 0L && detachedTs > 0L && attachedTs > detachedTs) {
             return true
         }
-        if (attached.played && !detached.played) return true
         if (attached.playbackPositionTicks > detached.playbackPositionTicks) return true
         if (attached.isFavorite && !detached.isFavorite) return true
         return false

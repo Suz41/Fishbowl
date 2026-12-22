@@ -802,12 +802,29 @@ public class JellyfinServerService extends Service implements JellyfinController
                 return;
             }
             java.util.List<com.fishbowl.app.devices.PlaybackSession> active = new java.util.ArrayList<>();
+            java.util.List<com.fishbowl.app.jellyfin.PlaybackProgressSync.CrashPlaybackSnapshot> crashSnapshots =
+                    new java.util.ArrayList<>();
+            long snapNowMs = System.currentTimeMillis();
             for (com.fishbowl.app.jellyfin.JellyfinApiClient.SessionInfo s :
                     com.fishbowl.app.devices.DeviceCapabilityAnalyzer.deduplicateSessions(res.getData())) {
                 if (s.getNowPlaying() != null) {
-                    active.add(com.fishbowl.app.devices.PlaybackSession.fromSession(s));
+                    com.fishbowl.app.devices.PlaybackSession pb = com.fishbowl.app.devices.PlaybackSession.fromSession(s);
+                    active.add(pb);
+                    String uid = s.getUserId();
+                    String iid = s.getNowPlaying().getItemId();
+                    Long dur = s.getNowPlaying().getRunTimeTicks();
+                    long pos = pb.getPositionTicks();
+                    if (uid != null && !uid.isEmpty() && iid != null && !iid.isEmpty() && pos > 0L) {
+                        crashSnapshots.add(new com.fishbowl.app.jellyfin.PlaybackProgressSync.CrashPlaybackSnapshot(
+                                iid, uid, pos, dur != null ? dur : 0L, snapNowMs
+                        ));
+                    }
                 }
             }
+            // Only runs after HTTP 200 /Sessions succeeded; on kill/network error the saved snapshot survives.
+            com.fishbowl.app.jellyfin.PlaybackProgressSync.recordActivePlaybackSnapshots(
+                    getApplicationContext(), crashSnapshots
+            );
             boolean changedFromEmpty = activePlaybackSessions.isEmpty() != active.isEmpty();
             activePlaybackSessions = active;
             if (active.isEmpty()) {

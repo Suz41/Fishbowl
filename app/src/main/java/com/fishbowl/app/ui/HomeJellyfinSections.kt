@@ -21,6 +21,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.fishbowl.app.R
 import com.fishbowl.app.devices.DeviceCapabilityAnalyzer
 import com.fishbowl.app.devices.DeviceCapabilityStore
 import com.fishbowl.app.devices.DeviceDetailActivity
@@ -384,20 +385,17 @@ class HomeJellyfinSections @JvmOverloads constructor(
             }
 
             if (item.played) {
-                val tickBadge = TextView(activity).apply {
-                    text = "✓"
-                    textSize = 10f
-                    typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                    setTextColor(UiStyle.COLOR_SUCCESS)
-                    gravity = Gravity.CENTER
-                    background = UiStyle.borderedRoundedDrawable(
-                        0xCC000000.toInt(),
-                        UiStyle.COLOR_SUCCESS,
-                        UiStyle.dp(activity, 1),
-                        UiStyle.dp(activity, 10)
-                    )
+                imageView.alpha = 0.72f
+                val badgeSize = UiStyle.dp(activity, 15)
+                val tickBadge = ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_check)
+                    setColorFilter(Color.BLACK)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    val pad = UiStyle.dp(activity, 2)
+                    setPadding(pad, pad, pad, pad)
+                    background = UiStyle.roundedDrawable(0xEBFFFFFF.toInt(), UiStyle.dp(activity, 4))
+                    contentDescription = "Watched"
                 }
-                val badgeSize = UiStyle.dp(activity, 20)
                 val badgeLp = FrameLayout.LayoutParams(badgeSize, badgeSize).apply {
                     gravity = Gravity.TOP or Gravity.END
                     topMargin = UiStyle.dp(activity, 5)
@@ -412,7 +410,7 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 text = item.name
                 textSize = 11f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                setTextColor(if (item.played) UiStyle.COLOR_SECONDARY_TEXT else UiStyle.COLOR_PRIMARY_TEXT)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(UiStyle.dp(activity, 1), UiStyle.dp(activity, 5), UiStyle.dp(activity, 1), 0)
@@ -1280,7 +1278,7 @@ class HomeJellyfinSections @JvmOverloads constructor(
         val subtitleText = buildString {
             append(if (initialItem.type.equals("Series", ignoreCase = true)) "TV Series" else "Movie")
             initialItem.productionYear?.takeIf { it > 0 }?.let { append(" · ").append(it) }
-            if (initialItem.played) append(" · Watched ✓")
+            if (initialItem.played) append(" · Watched")
             append(" · Media Info")
         }
 

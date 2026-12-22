@@ -6,15 +6,17 @@ import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
 import com.fishbowl.app.JellyfinController
+import com.fishbowl.app.core.ResourceProfile
 
 /**
- * Lightweight, non-intrusive diagnostics monitor for storage thresholds and thermal state.
- * CPU monitoring is intentionally omitted and RAM monitoring has been removed to preserve resources.
+ * Lightweight on-demand diagnostics monitor for storage thresholds, RAM headroom,
+ * thermal state, and effective resource profile resolution.
+ * Uses zero background polling loops or WakeLocks.
  */
 class ResourceMonitor(private val context: Context) {
 
     /**
-     * Captures a point-in-time diagnostics snapshot of storage and thermal state.
+     * Captures a point-in-time diagnostics snapshot of storage, RAM, thermal state, and active profile.
      */
     fun captureSnapshot(): SystemResourceSnapshot {
         var internalStorageFree = 0L
@@ -26,6 +28,15 @@ class ResourceMonitor(private val context: Context) {
             internalStorageTotal = stat.totalBytes
         } catch (_: Exception) {}
 
+        val ram = DiagnosticsOptimizer.getRamHealth(context)
+        val thermal = getThermalStatus()
+        val selected = ResourceProfile.getSelectedProfile(context)
+        val effective = ResourceProfile.resolveEffectiveProfile(
+            selected = selected,
+            thermalStatus = thermal,
+            thermalCapEnabled = ResourceProfile.isThermalCapEnabled(context)
+        )
+
         val activeServices = try {
             if (JellyfinController.getInstance()?.isRunning == true) 1 else 0
         } catch (_: Exception) {
@@ -36,9 +47,48 @@ class ResourceMonitor(private val context: Context) {
             internalStorageFreeBytes = internalStorageFree,
             internalStorageTotalBytes = internalStorageTotal,
             activeServicesCount = activeServices,
-            thermalStatus = getThermalStatus(),
-            timestampMs = System.currentTimeMillis()
+            thermalStatus = thermal,
+            timestampMs = System.currentTimeMillis(),
+            totalRamBytes = ram.totalBytes,
+            availRamBytes = ram.availBytes,
+            activeProfileName = effective.displayName
         )
+    }
+
+    fun getRecommendedProfile(): ResourceProfile {
+        val ram = DiagnosticsOptimizer.getRamHealth(context)
+        return ResourceProfile.recommendForDevice(ram.totalBytes)
+    }
+
+    fun getEffectiveProfile(): ResourceProfile {
+        return ResourceProfile.resolveEffectiveProfile(
+            selected = ResourceProfile.getSelectedProfile(context),
+            thermalStatus = getThermalStatus(),
+            thermalCapEnabled = ResourceProfile.isThermalCapEnabled(context)
+        )
+    }
+
+    fun isThermalThrottling(): Boolean {
+        val status = getThermalStatus()
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            status >= PowerManager.THERMAL_STATUS_SEVERE
+    }
+
+    /**
+     * Human-readable thermal state label suitable for compact diagnostics rows.
+     */
+    fun getThermalLabel(status: Int = getThermalStatus()): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || status < 0) return "Unknown"
+        return when (status) {
+            PowerManager.THERMAL_STATUS_NONE -> "Normal"
+            PowerManager.THERMAL_STATUS_LIGHT -> "Light"
+            PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"
+            PowerManager.THERMAL_STATUS_SEVERE -> "Severe"
+            PowerManager.THERMAL_STATUS_CRITICAL -> "Critical"
+            PowerManager.THERMAL_STATUS_EMERGENCY -> "Emergency"
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> "Shutdown"
+            else -> "Status $status"
+        }
     }
 
     /**
