@@ -47,6 +47,15 @@ Fishbowl hosts **Jellyfin Server 12.4.0** directly on ARM64 Android using Micros
 - **Offline Library Cache & Recovery:** Browse cached libraries and artwork when Jellyfin is stopped, create selective `v3` backups with SAF folder selection, schedule auto-backups, recover databases and plugins after reinstall, and preserve native Jellyfin playback progress.
 - **Faster Setup & Reliability:** Leaner runtime packaging, faster repeat setup checks, automatic database health checks, network-change recovery, and updated Quick Settings tile and Home-screen widget controls.
 
+### Why Companion (`*arr`) Apps Were Removed
+
+Earlier builds (`v1.4.10-beta.2` and before) shipped optional companion services such as Radarr, Sonarr, Prowlarr, Jackett, Transmission, Bazarr, Seerr, and Lidarr. They were removed starting with the standalone Jellyfin redesign for four practical reasons:
+
+- **Mobile stability & memory pressure:** Running multiple .NET, Python, Node.js, and torrent daemons together on Android consumed significant RAM, storage, and battery, making background kills and broken inter-service setups far more common.
+- **Smaller footprint & simpler setup:** Dropping those runtimes, installers, and extra assets keeps the app smaller, faster to install, and easier to configure and back up.
+- **Focused reliability:** Concentrating on Jellyfin Server alone lets development focus on dependable hosting, playback monitoring, library management, and recovery instead of maintaining eight separate upstream stacks.
+- **Clearer project scope:** Keeping Fishbowl strictly as a personal Jellyfin media server avoids bundling torrent/indexer automation tools and keeps the app focused on lawful self-hosted media.
+
 ---
 
 ## Quick Start
