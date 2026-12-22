@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=test%2Fopt&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
-  <a href="https://github.com/Suz41/Fishbowl/tree/test/opt"><img src="https://img.shields.io/badge/Branch-test%2Fopt-orange?style=flat-square" alt="Branch test/opt" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=fix%2Fplayback-and-startup&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/tree/fix/playback-and-startup"><img src="https://img.shields.io/badge/Branch-fix%2Fplayback--and--startup-orange?style=flat-square" alt="Branch fix/playback-and-startup" /></a>
   <img src="https://img.shields.io/badge/Version-v1.4.11--beta.1-00A4DC?style=flat-square" alt="Version" />
   <a href="https://jellyfin.org"><img src="https://img.shields.io/badge/Jellyfin%20Core-12.4.0-9B59B6?style=flat-square&logo=jellyfin&logoColor=white" alt="Jellyfin" /></a>
   <a href="https://dotnet.microsoft.com"><img src="https://img.shields.io/badge/.NET-10.0%20ARM64-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET" /></a>
@@ -23,10 +23,10 @@
 
 ## Overview
 
-Fishbowl hosts **Jellyfin Server 12.4.0** directly on ARM64 Android using Microsoft .NET 10.0 and FFmpeg 7.1.4-Jellyfin, giving you a self-contained media server accessible from browsers, phones, and Smart TVs on your local network.
+Use an ARM64 Android phone or tablet as a **Jellyfin server**. Keep your media on the host or an attached drive and watch it from a TV, browser, or another phone on your local network. The Android host can keep serving media while you use other apps or turn off its screen.
 
-- **Unprivileged Execution:** Runs in standard Android user space with no root, Docker, or unlocked bootloader required.
-- **Standalone Jellyfin Focus:** Dedicated purely to hosting Jellyfin Server — no companion automation or torrent daemons are bundled on `test/opt`.
+Fishbowl bundles Jellyfin Server 12.4.0, .NET 10.0, and FFmpeg 7.1.4-Jellyfin. It runs without root, Docker, an unlocked bootloader, or companion download services.
+
 - **On-Device Quick Connect Scanner:** Authorize TVs and Jellyfin clients by scanning numeric codes or QR codes directly with the camera, or entering the code manually.
 - **Live Playback Monitoring:** Track active sessions, Direct Play / Direct Stream / Transcoding status, HDR/DV-to-SDR conversions, color-coded codecs, aspect ratios, and live playback progress.
 - **Direct Library & MKV Tools:** Manage multi-path Jellyfin libraries online or offline, repair MKV containers without re-encoding, and run recursive library health checks in the background.
@@ -41,7 +41,9 @@ Fishbowl hosts **Jellyfin Server 12.4.0** directly on ARM64 Android using Micros
 - **Quick Connect Camera Scanner (OCR + QR):** Added `Connect Device` in the top-right header with simultaneous on-device numeric OCR and QR scanning, aligned viewfinder cropping, contrast-enhanced second-pass digit reading, manual pinch and slider zoom, gentle auto-zoom with focus settle, auto-retry, manual entry fallback, auto-return to Home after connecting, and a hosted `Connected Devices` list.
 - **Upgraded Playback Monitoring & Diagnostics:** Expanded `Now Playing` card docked above Home server controls and a matching `Device Detail` view showing playback mode, stream conversions (including HDR/Dolby Vision to SDR), aspect ratio, transcoding reasons, semantic codec colors, and smooth 1-second live elapsed/remaining tickers.
 - **Unified Adaptive Notification:** Consolidated into a single ongoing lockscreen-visible notification with transparent native-adaptive styling, rounded portrait poster artwork, color-coded playback details, live progress, and library scan status.
-- **Multi-Path Library Manager & Refined Media Storage:** Create or remove Jellyfin libraries and manage multiple folder paths per library directly inside `Media Storage` whether Jellyfin is online or offline (auto-syncs and scans when online), with cleaner drive cards, capacity bars, folder previews, hidden storage access card when granted, once-per-launch app-open scans, and live scan progress across Media Storage, Home (explaining when Restart is paused), and the ongoing notification.
+- **Library management** — Use **Media Storage** to manage multiple folders per library. Fishbowl queues offline edits and waits for an idle session check before automatic synchronization and scanning.
+- **Playback recovery** — Fishbowl periodically saves eligible resume positions even when notifications are disabled. After an unexpected shutdown, it retries failed database restores on a later startup and respects watched items.
+- **Server diagnostics** — The active transcode count comes from Jellyfin playback sessions. Transcode cache size is reported separately. Before launching Jellyfin, Fishbowl can remove matching generated segments and playlists at least 24 hours old.
 - **Background MKV Repair & Library Health Check:** Consolidated into one tool inside `Media Importer` powered by a foreground service with WakeLock support, accurate live remux progress tracking (zero-re-encode stream copy preserving original codecs), and recursive health scans (`Healthy`, `Warning`, `Broken`) that also run automatically after a successful Home `Scan Library`.
 - **Logs Terminal Mode:** Toggleable `TERM` mode inside Tab 2 offering diagnostic commands (`url`, `status`, `health`, `sessions`, `server`, `port`, `heal-db`, `user`, `storage`, `logs`) plus a redacted shell fallback for troubleshooting directly on-device.
 - **Offline Library Cache & Recovery:** Browse cached libraries and artwork when Jellyfin is stopped, create selective `v3` backups with SAF folder selection, schedule auto-backups, recover databases and plugins after reinstall, and preserve native Jellyfin playback progress.
@@ -73,22 +75,39 @@ Earlier builds (`v1.4.10-beta.2` and before) shipped optional companion services
 2. Install the APK on a compatible ARM64 Android device and grant requested permissions:
    - **All-Files Access:** Required to index and manage media libraries on shared storage.
    - **Notifications:** Required to show server status, live playback, scan, and repair notifications.
-   - **Battery Optimization Exemption:** Set battery usage to **Unrestricted** for reliable background hosting.
+   - **Battery usage** — Select **Unrestricted** where available to reduce background interruptions.
    - **Camera (optional):** Requested only when scanning TV Quick Connect codes.
 3. Open Fishbowl and let the initial runtime setup finish.
-4. Tap **Start Server**, then tap **Open Jellyfin** or connect from any Jellyfin client using the address shown in the app.
+4. Tap **Start Server**. Open Jellyfin to complete the first-time setup and add your media folders.
+5. On another device on the same network, enter the host’s LAN address in your Jellyfin client, for example `http://192.168.1.42:8096`. Use the address shown in Fishbowl. On a TV, you can also use **Connect Device** to authorize a Quick Connect code.
 
-> Back up important Fishbowl data before installing development builds from `test/opt`.
+**Remote Access (WAN)** is off by default on fresh installations. Leave it off for normal home network streaming. If the client cannot connect, check that both devices are on the same LAN and that the router allows devices to communicate.
+
+### Background hosting and multitasking
+
+Fishbowl runs Jellyfin through a foreground service. Switching apps or swiping Fishbowl out of Recents leaves the service running under normal Android behavior. Use **Stop Server** to stop hosting intentionally.
+
+- **Screen off** — Fishbowl renews its CPU wake lock before the 24-hour timeout. For long sessions, keep the host powered and ventilated. Android or manufacturer battery controls can still stop the service. A force-stop requires reopening the app.
+- **Memory pressure** — Fishbowl sets the .NET garbage collection threshold at startup based on available memory and releases cached artwork when Android signals memory pressure. There are no manual resource profiles. Automatic tuning leaves Jellyfin’s encoding preferences alone.
+- **Automatic scans** — Startup, app-open, and drive reconnection scans wait until Jellyfin reports no playback. After observing playback, Fishbowl waits at least 60 seconds from the last active sample. Low memory, severe heat, or less than 200 MiB of free internal storage can delay scans further.
+- **Removable storage** — The service listens for drive removal even with the app closed. It requests cancellation of Fishbowl scans and blocks cleanup on affected paths. Reconnecting the same mount path queues a rescan. If Android assigns a different path, check **Media Storage** before scanning.
+
+### Check your host
+
+Start a stream on another device, switch apps on the host, then lock its screen. Check playback on the client and use `sessions` and `health` in **Logs → TERM** to investigate interruptions. A healthy server response alone cannot confirm uninterrupted playback.
 
 ### Building From Source
+
+Use JDK 17 and Android SDK Platform 36. Back up your Fishbowl data before trying a development build. Published releases may differ from this branch.
+
 ```bash
-git clone --branch test/opt https://github.com/Suz41/Fishbowl.git
+git clone --branch fix/playback-and-startup https://github.com/Suz41/Fishbowl.git
 cd Fishbowl
 
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
 ```
-Debug APKs are generated in `app/build/outputs/apk/debug/`.
+Debug APKs are generated in `app/build/outputs/apk/debug/`. These builds use a public test key and are for testing only. The unit suite covers simulated service lifecycle and storage events. Long-running, screen-off streaming still needs verification on physical hardware.
 
 ---
 
