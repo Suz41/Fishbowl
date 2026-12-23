@@ -232,6 +232,9 @@ public class DiagnosticFeaturesTest {
                 + "Response status code does not indicate success: 422 (Unprocessable Entity).\n";
         assertEquals(2, TranscodeLogTracker.countTrakt422Errors(serverLog));
         assertEquals(1, TranscodeLogTracker.countFontDirWarnings(serverLog));
+        assertFalse(TranscodeLogTracker.shouldRescanFile("log_20261223.log:100:5000", "log_20261223.log", 100L, 5000L));
+        assertTrue(TranscodeLogTracker.shouldRescanFile("log_20261223.log:100:5000", "log_20261223.log", 120L, 5000L));
+        assertTrue(TranscodeLogTracker.shouldRescanFile("log_20261223.log:100:5000", "log_20261224.log", 100L, 5000L));
     }
 
     @Test public void detectsSeekJumpsAndSummarizesMultipleStartsAndStops() throws Exception {

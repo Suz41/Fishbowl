@@ -36,6 +36,7 @@ public final class TranscodeLogTracker {
     private static final int MAX_TAIL_BYTES = 4 * 1024;
     private static final int MAX_SERVER_LOG_TAIL_BYTES = 256 * 1024;
     private static final long SCAN_COOLDOWN_MS = 15_000L;
+    private static final long IDLE_SCREEN_OFF_COOLDOWN_MS = 60_000L;
 
     private static final String PREF_NAME = "fishbowl_diagnostics";
     private static final String KEY_LOG_NAME = "log_issue_file";
@@ -46,6 +47,8 @@ public final class TranscodeLogTracker {
     private static final Object SCAN_LOCK = new Object();
     private static final Set<String> SEEN_FILES = new HashSet<>();
     private static long lastScanElapsedMs = 0L;
+    private static long lastLogDirModifiedMs = -1L;
+    private static String lastServerLogSignature = "";
 
     private static final Pattern FILENAME_STAMP = Pattern.compile(
             "^FFmpeg\\.([A-Za-z]+)-(\\d{4}-\\d{2}-\\d{2})_(\\d{2}-\\d{2}-\\d{2})_");
@@ -68,23 +71,43 @@ public final class TranscodeLogTracker {
     }
 
     public static void scanIfDue(Context context) {
-        scan(context, false);
+        scan(context, false, false);
+    }
+
+    public static void scanIfDue(Context context, boolean idleScreenOff) {
+        scan(context, false, idleScreenOff);
     }
 
     public static void scan(Context context, boolean force) {
+        scan(context, force, false);
+    }
+
+    public static void scan(Context context, boolean force, boolean idleScreenOff) {
         if (context == null) return;
         synchronized (SCAN_LOCK) {
             long now = SystemClock.elapsedRealtime();
-            if (!force && lastScanElapsedMs > 0L && now - lastScanElapsedMs < SCAN_COOLDOWN_MS) {
+            long cooldown = idleScreenOff ? IDLE_SCREEN_OFF_COOLDOWN_MS : SCAN_COOLDOWN_MS;
+            if (!force && lastScanElapsedMs > 0L && now - lastScanElapsedMs < cooldown) {
                 return;
             }
             lastScanElapsedMs = now;
             File logDir = new File(AppPaths.getJellyfinDataDir(), "log");
             if (!logDir.isDirectory() || !logDir.canRead()) return;
 
-            scanFfmpegLogs(context, logDir);
-            scanLatestServerLog(context, logDir);
+            long dirMod = logDir.lastModified();
+            boolean dirChanged = force || lastLogDirModifiedMs != dirMod;
+            if (dirChanged) {
+                scanFfmpegLogs(context, logDir);
+                lastLogDirModifiedMs = dirMod;
+            }
+            scanLatestServerLog(context, logDir, force);
         }
+    }
+
+    static boolean shouldRescanFile(String previousSignature, String fileName, long fileLength, long fileModifiedMs) {
+        if (fileName == null || fileName.isEmpty()) return false;
+        String current = fileName + ":" + fileLength + ":" + fileModifiedMs;
+        return !current.equals(previousSignature);
     }
 
     public static LogIssueCounts getCachedLogIssueCounts(Context context) {
@@ -131,7 +154,7 @@ public final class TranscodeLogTracker {
         }
     }
 
-    private static void scanLatestServerLog(Context context, File logDir) {
+    private static void scanLatestServerLog(Context context, File logDir, boolean force) {
         File[] raw = logDir.listFiles((dir, name) ->
                 name.startsWith("log_") && name.endsWith(".log"));
         if (raw == null || raw.length == 0) return;
@@ -139,6 +162,12 @@ public final class TranscodeLogTracker {
         Arrays.sort(raw, Comparator.comparingLong(File::lastModified).reversed());
         File latest = raw[0];
         if (latest == null || !latest.isFile() || latest.length() == 0L) return;
+
+        String sig = latest.getName() + ":" + latest.length() + ":" + latest.lastModified();
+        if (!force && !shouldRescanFile(lastServerLogSignature, latest.getName(), latest.length(), latest.lastModified())) {
+            return;
+        }
+        lastServerLogSignature = sig;
 
         long offset = Math.max(0L, latest.length() - MAX_SERVER_LOG_TAIL_BYTES);
         String tail = readSlice(latest, offset, MAX_SERVER_LOG_TAIL_BYTES);

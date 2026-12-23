@@ -1615,6 +1615,15 @@ public class JellyfinController {
         DiagnosticHistory.put(stopEvent, "forceKillRequested", !exited);
         DiagnosticHistory.eventAsync(appContext, stopEvent);
         BackupRestoreManager.autoBackupJellyfinDatabase(appContext);
+        if (!portStillBound) {
+            try {
+                int removed = com.fishbowl.app.core.HostMaintenance.pruneSegments(
+                        AppPaths.getHomeDir(), System.currentTimeMillis());
+                if (removed > 0) Log.i(TAG, "Pruned " + removed + " expired/excess transcode segment(s) after stop");
+            } catch (Exception ex) {
+                Log.w(TAG, "Post-stop transcode cleanup skipped", ex);
+            }
+        }
         if (canCacheShutdown(exited, exited ? process.exitValue() : -1, portStillBound)) {
             recordCleanDbSignature(appContext);
         }

@@ -49,14 +49,39 @@ object HostMaintenance {
             }
         }
 
-    // Only run before launching the server, never while an FFmpeg session may be writing.
-    @JvmStatic fun pruneSegments(home: File, now: Long): Int {
+    private const val MAX_TRANSCODE_CACHE_BYTES = 512L * 1024L * 1024L
+    private const val TARGET_TRANSCODE_CACHE_BYTES = 256L * 1024L * 1024L
+
+    // Only run before launching or after a verified clean stop — never while FFmpeg may be writing.
+    @JvmStatic fun pruneSegments(home: File, now: Long): Int =
+        pruneSegments(home, now, MAX_TRANSCODE_CACHE_BYTES, TARGET_TRANSCODE_CACHE_BYTES)
+
+    @JvmStatic fun pruneSegments(home: File, now: Long, maxBytes: Long, targetBytes: Long): Int {
         val dir = File(home, ".cache/jellyfin/transcodes")
         if (!dir.isDirectory || dir.canonicalFile != File(home.canonicalFile, ".cache/jellyfin/transcodes")) return 0
         val segment = Regex("[0-9a-fA-F]{32}[0-9]*[.](ts|m4s|m3u8)")
-        return dir.listFiles().orEmpty().count { file ->
-            segment.matches(file.name) && file.isFile && file.canonicalFile == file.absoluteFile &&
-                file.lastModified() in 1L..(now - 86_400_000L) && file.delete()
+        var removed = 0
+        val remaining = mutableListOf<File>()
+        for (file in dir.listFiles().orEmpty()) {
+            if (!segment.matches(file.name) || !file.isFile || file.canonicalFile != file.absoluteFile) continue
+            if (file.lastModified() in 1L..(now - 86_400_000L)) {
+                if (file.delete()) removed++
+            } else {
+                remaining.add(file)
+            }
         }
+        var totalBytes = remaining.sumOf { it.length() }
+        if (maxBytes > 0L && totalBytes > maxBytes) {
+            val safeTarget = targetBytes.coerceIn(0L, maxBytes)
+            for (file in remaining.sortedBy { it.lastModified() }) {
+                if (totalBytes <= safeTarget) break
+                val len = file.length()
+                if (file.delete()) {
+                    totalBytes -= len
+                    removed++
+                }
+            }
+        }
+        return removed
     }
 }

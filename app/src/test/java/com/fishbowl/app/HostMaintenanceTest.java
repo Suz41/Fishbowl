@@ -92,6 +92,30 @@ public class HostMaintenanceTest {
         assertTrue(media.exists());
     }
 
+    @Test public void excessRecentSegmentsAreTrimmedOldestFirstDownToTarget() throws Exception {
+        File dir = temp.newFolder(".cache", "jellyfin", "transcodes");
+        String id = "0123456789abcdef0123456789abcdef";
+        long now = System.currentTimeMillis();
+        File s1 = new File(dir, id + "1.ts");
+        File s2 = new File(dir, id + "2.ts");
+        File s3 = new File(dir, id + "3.ts");
+        File keep = new File(dir, "keep.ts");
+        byte[] chunk = new byte[100];
+        java.nio.file.Files.write(s1.toPath(), chunk);
+        java.nio.file.Files.write(s2.toPath(), chunk);
+        java.nio.file.Files.write(s3.toPath(), chunk);
+        java.nio.file.Files.write(keep.toPath(), chunk);
+        assertTrue(s1.setLastModified(now - 30_000L));
+        assertTrue(s2.setLastModified(now - 20_000L));
+        assertTrue(s3.setLastModified(now - 10_000L));
+        assertTrue(keep.setLastModified(now - 40_000L));
+        assertEquals(2, HostMaintenance.pruneSegments(temp.getRoot(), now, 250L, 150L));
+        assertFalse(s1.exists());
+        assertFalse(s2.exists());
+        assertTrue(s3.exists());
+        assertTrue(keep.exists());
+    }
+
     @Test public void transcodeCountExpiresWhenSessionPollingFails() {
         JellyfinController controller = JellyfinController.getInstance();
         controller.recordTranscodes(2);

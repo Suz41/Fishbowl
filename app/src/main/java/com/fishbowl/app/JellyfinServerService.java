@@ -234,6 +234,9 @@ public class JellyfinServerService extends Service implements JellyfinController
     private volatile boolean destroyed;
     private boolean monitoringVolumes;
     private boolean storageLow;
+    private com.fishbowl.app.diagnostics.ResourceMonitor resourceMonitor;
+    private long idleSinceElapsedMs;
+    private boolean idleCachesTrimmed;
     private final BroadcastReceiver volumeReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (destroyed || intent.getData() == null || intent.getData().getPath() == null) return;
@@ -279,15 +282,20 @@ public class JellyfinServerService extends Service implements JellyfinController
         controller = JellyfinController.getInstance();
         controller.setContext(getApplicationContext());
         controller.addListener(this);
+        resourceMonitor = new com.fishbowl.app.diagnostics.ResourceMonitor(getApplicationContext());
         diagnosticsExecutor.scheduleWithFixedDelay(() -> {
             if (destroyed) return;
             try {
                 SessionMetrics m = lastSessionMetrics;
+                boolean activeNow = m != null && m.total > 0;
                 performanceSampler.capture(getApplicationContext(), controller,
                         m != null ? m.total : 0, m != null ? m.transcode : 0,
                         m != null ? m.directPlay : 0, m != null ? m.directStream : 0,
                         m != null ? m.observedAt : 0L);
-                com.fishbowl.app.diagnostics.TranscodeLogTracker.scanIfDue(getApplicationContext());
+                if (controller.isRunning() || activeNow) {
+                    boolean idleScreenOff = !activeNow && !isScreenInteractive();
+                    com.fishbowl.app.diagnostics.TranscodeLogTracker.scanIfDue(getApplicationContext(), idleScreenOff);
+                }
             } catch (RuntimeException e) {
                 Log.w(TAG, "Optional diagnostic sample failed", e);
             }
@@ -957,7 +965,10 @@ public class JellyfinServerService extends Service implements JellyfinController
             // Observe pressure even if the Sessions request subsequently fails.
             boolean lowMemory = false;
             try {
-                int thermal = new com.fishbowl.app.diagnostics.ResourceMonitor(this).getThermalStatus();
+                if (resourceMonitor == null) {
+                    resourceMonitor = new com.fishbowl.app.diagnostics.ResourceMonitor(getApplicationContext());
+                }
+                int thermal = resourceMonitor.getThermalStatus();
                 com.fishbowl.app.diagnostics.DiagnosticsOptimizer.RamHealthInfo ram =
                         com.fishbowl.app.diagnostics.DiagnosticsOptimizer.getRamHealth(this);
                 lowMemory = ram.isLowMemory();
@@ -1012,6 +1023,23 @@ public class JellyfinServerService extends Service implements JellyfinController
             }
             if (destroyed || !playbackMonitorActive || !controller.isRunning()) return;
             hasActive = !active.isEmpty();
+            long pollNowElapsed = android.os.SystemClock.elapsedRealtime();
+            if (hasActive) {
+                idleSinceElapsedMs = 0L;
+                idleCachesTrimmed = false;
+            } else {
+                if (idleSinceElapsedMs == 0L) idleSinceElapsedMs = pollNowElapsed;
+                long idleMs = Math.max(0L, pollNowElapsed - idleSinceElapsedMs);
+                long trimAfterMs = isScreenInteractive() ? 5L * 60_000L : 2L * 60_000L;
+                if (!idleCachesTrimmed && idleMs >= trimAfterMs) {
+                    idleCachesTrimmed = true;
+                    com.fishbowl.app.ui.HomeImageCache.clearMemory();
+                    cachedNotifPortraitBmp = null;
+                    cachedNotifSquareBmp = null;
+                    cachedNotifPosterId = null;
+                    cachedNotifPosterTag = null;
+                }
+            }
             int transcodes = 0, directPlay = 0, directStream = 0;
             for (PlaybackSession session : active) {
                 if (session.getOverallMode() == PlaybackSession.PlaybackMode.TRANSCODING) transcodes++;
@@ -1090,8 +1118,11 @@ public class JellyfinServerService extends Service implements JellyfinController
             Log.w(TAG, "Playback notification poll failed: " + t.getMessage());
         } finally {
             if (playbackMonitorActive && controller != null && controller.isRunning()) {
+                boolean screenOn = isScreenInteractive();
+                long idleMs = (!hasActive && idleSinceElapsedMs > 0L)
+                        ? Math.max(0L, android.os.SystemClock.elapsedRealtime() - idleSinceElapsedMs) : 0L;
                 long delay = com.fishbowl.app.core.ServerResources.pollDelayMs(
-                        hasActive, hot);
+                        hasActive, hot, screenOn, idleMs);
                 lockHandler.removeCallbacks(playbackPollRunnable);
                 lockHandler.postDelayed(playbackPollRunnable, delay);
             }
