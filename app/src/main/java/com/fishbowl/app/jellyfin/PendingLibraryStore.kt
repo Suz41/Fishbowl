@@ -102,8 +102,18 @@ object PendingLibraryStore {
         }
     }
 
+    @JvmStatic
+    fun isScanActiveState(state: JellyfinLibrarySync.ScanState?): Boolean =
+        state == JellyfinLibrarySync.ScanState.PREFLIGHT ||
+            state == JellyfinLibrarySync.ScanState.RUNNING ||
+            state == JellyfinLibrarySync.ScanState.RECONCILING
+
     private fun scanProgressBridge() = object : JellyfinLibrarySync.ProgressListener {
         override fun onProgress(progress: JellyfinLibrarySync.ScanProgress) {
+            if (!isScanActiveState(progress.state)) {
+                publishLiveStatus(LiveScanStatus())
+                return
+            }
             val pct = progress.progressPercent.coerceIn(0, 100)
             val msg = progress.stageMessage.ifBlank { "Scanning Jellyfin libraries..." }
             publishLiveStatus(

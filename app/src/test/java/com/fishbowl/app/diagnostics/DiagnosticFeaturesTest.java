@@ -254,4 +254,109 @@ public class DiagnosticFeaturesTest {
         assertTrue(stats.contains("full 11.00s (2)"));
         assertTrue(stats.contains("avg 1.50s (last 1.50s) · port released"));
     }
+
+    @Test public void seedsPermanentBaselinesAndFormatsFirstVsLatest() throws Exception {
+        JSONObject base = new JSONObject();
+        JSONArray firstEvents = new JSONArray()
+                .put(new JSONObject().put("type", "startup_http_ready").put("totalMs", 16000).put("timeMs", 1_700_000_000_000L))
+                .put(new JSONObject().put("type", "library_scan_completed").put("durationSeconds", 12).put("timeMs", 1_700_000_000_000L))
+                .put(new JSONObject().put("type", "splashscreen_post_scan").put("durationSeconds", 9).put("timeMs", 1_700_000_000_000L));
+        JSONArray firstSamples = new JSONArray()
+                .put(new JSONObject().put("sessionCount", 0).put("combinedPssKiB", 110 * 1024.0)
+                        .put("combinedSwapPssKiB", 360 * 1024.0).put("healthLatencyMs", 40.0));
+        assertTrue(DiagnosticHistory.seedBaselines(base, firstEvents, firstSamples, null, null));
+
+        // Later faster events must NOT overwrite the locked first baselines.
+        JSONArray newerEvents = new JSONArray()
+                .put(new JSONObject().put("type", "startup_http_ready").put("totalMs", 7000).put("timeMs", 1_700_010_000_000L))
+                .put(new JSONObject().put("type", "library_scan_completed").put("durationSeconds", 0).put("timeMs", 1_700_010_000_000L))
+                .put(new JSONObject().put("type", "splashscreen_post_scan").put("durationSeconds", 0).put("timeMs", 1_700_010_000_000L));
+        JSONArray newerSamples = new JSONArray()
+                .put(new JSONObject().put("sessionCount", 0).put("combinedPssKiB", 60 * 1024.0)
+                        .put("combinedSwapPssKiB", 300 * 1024.0).put("healthLatencyMs", 15.0));
+        assertFalse(DiagnosticHistory.seedBaselines(base, newerEvents, newerSamples, null, null));
+        assertEquals(16000, base.getJSONObject("firstStartupHttp").getInt("totalMs"));
+
+        String diff = DiagnosticHistory.buildFirstVsLatestText(base, newerEvents, newerSamples, new JSONArray(), new JSONArray());
+        assertTrue(diff.contains("Server Start (ready)"));
+        assertTrue(diff.contains("9.00s faster"));
+        assertTrue(diff.contains("Library Scan"));
+        assertTrue(diff.contains("12s faster"));
+        assertTrue(diff.contains("Splash Artwork Task"));
+        assertTrue(diff.contains("9s faster"));
+        assertTrue(diff.contains("110 MB lower"));
+        assertTrue(diff.contains("25 ms faster"));
+    }
+
+    @Test public void installedRuntimeInfoParsesVersionsDynamically() throws Exception {
+        assertEquals("8.1.3-Jellyfin (Fishbowl 8.1.3-2)",
+                com.fishbowl.app.core.InstalledRuntimeInfo.parseFfmpegVersionLine(
+                        "ffmpeg version 8.1.3-Jellyfin-Fishbowl-8.1.3-2 Copyright (c)"));
+        assertEquals("8.1.3-Jellyfin",
+                com.fishbowl.app.core.InstalledRuntimeInfo.parseFfmpegVersionFromLog(
+                        "[INF] MediaEncoder: Found ffmpeg version \"8.1.3\""));
+
+        File prefix = java.nio.file.Files.createTempDirectory("fb-runtime-info").toFile();
+        try {
+            File dotnetDir = new File(prefix, "lib/dotnet/shared/Microsoft.NETCore.App/10.0.16");
+            File dotnetOld = new File(prefix, "lib/dotnet/shared/Microsoft.NETCore.App/10.0.12");
+            assertTrue(dotnetDir.mkdirs() && dotnetOld.mkdirs());
+            File libDir = new File(prefix, "lib");
+            assertTrue(libDir.isDirectory());
+            assertTrue(new File(libDir, "libsqlite3.so.3.55.0").createNewFile());
+            assertTrue(new File(libDir, ".fishbowl-sqlite-3.55.0").createNewFile());
+            assertTrue(new File(libDir, "libssl.so.4").createNewFile());
+
+            assertEquals("10.0.16", com.fishbowl.app.core.InstalledRuntimeInfo.detectDotnetVersion(prefix));
+            assertEquals("3.55.0 (verified)", com.fishbowl.app.core.InstalledRuntimeInfo.detectSqliteVersion(prefix));
+            assertEquals("OpenSSL 3 (libssl.so.4)", com.fishbowl.app.core.InstalledRuntimeInfo.detectOpenSslLabel(prefix));
+        } finally {
+            deleteRec(prefix);
+        }
+    }
+
+    @Test public void buildsFfmpegMediaCodecVsSwComparisonsIncludingEncodeRss() throws Exception {
+        JSONArray benchmarks = new JSONArray()
+                .put(new JSONObject().put("backend", "software").put("sourceCodec", "h264")
+                        .put("status", "completed").put("speedX", 30.40))
+                .put(new JSONObject().put("backend", "ffmpeg_mediacodec").put("sourceCodec", "h264")
+                        .put("status", "completed").put("speedX", 7.57))
+                .put(new JSONObject().put("type", "synthetic_encode").put("encoder", "h264_mediacodec")
+                        .put("status", "completed").put("speedX", 1.82).put("peakRssKiB", 171 * 1024.0))
+                .put(new JSONObject().put("type", "synthetic_encode").put("encoder", "libx264")
+                        .put("status", "completed").put("speedX", 4.72).put("peakRssKiB", 234 * 1024.0));
+        String out = DiagnosticHistory.buildComparisons(new JSONArray(), new JSONArray(), benchmarks, new JSONArray());
+        assertTrue(out.contains("Decode H264 FFmpeg MediaCodec vs FFmpeg SW: 7.57x vs 30.40x (4.02x slower; ratio 0.25x)"));
+        assertTrue(out.contains("Encode H264 FFmpeg MediaCodec vs libx264: 1.82x vs 4.72x (2.59x slower; ratio 0.39x · RSS -63 MB)"));
+    }
+
+    @Test public void detectsFailedMediaCodecDecodeAndEncodeLogsForAutoFallback() {
+        String decCmd = "/bin/ffmpeg -c:v h264_mediacodec -ndk_codec 1 -i file:\"/secret/a.mkv\" -codec:v:0 libx264 -f hls \"/cache/o.m3u8\"\n";
+        JSONObject decFail = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-23_20-00-00_aa_bb.log", 1L, 100L, decCmd,
+                "[h264_mediacodec @ 0x1] Failed to configure: -542398533\nConversion failed!\n");
+        assertNotNull(decFail);
+        assertEquals("h264_mediacodec", TranscodeLogTracker.detectFailedMediaCodec(decFail));
+
+        String encCmd = "/bin/ffmpeg -i file:\"/secret/a.mkv\" -codec:v:0 hevc_mediacodec -ndk_codec 1 -f hls \"/cache/o.m3u8\"\n";
+        JSONObject encFail = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-23_20-00-01_aa_bb.log", 2L, 100L, encCmd,
+                "[hevc_mediacodec @ 0x2] Configure failed\n");
+        assertNotNull(encFail);
+        assertEquals("hevc_mediacodec", TranscodeLogTracker.detectFailedMediaCodec(encFail));
+
+        JSONObject okJob = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-23_20-00-02_aa_bb.log", 3L, 100L, encCmd,
+                "[q] command received. Exiting.\nframe=100 speed=1.4x\n");
+        assertNotNull(okJob);
+        assertEquals("", TranscodeLogTracker.detectFailedMediaCodec(okJob));
+    }
+
+    private static void deleteRec(File f) {
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteRec(k);
+        }
+        f.delete();
+    }
 }

@@ -671,6 +671,13 @@ class SettingsScreen(
         }, "CANCEL", null)
     }
 
+    private var hwAccelStatusTv: TextView? = null
+    private var shiftAutoBtn: Button? = null
+    private var shiftHwBtn: Button? = null
+    private var shiftSwBtn: Button? = null
+    private var ffmpegVersionTv: TextView? = null
+    private var shiftVerifyBusy = false
+
     private fun buildStreamingSection(): View {
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
@@ -684,17 +691,90 @@ class SettingsScreen(
 
         content.addView(UiStyle.createHairlineDivider(activity))
 
+        // Experimental MediaCodec opt-in card (default OFF; auto-falls back to SW on runtime error)
+        val mcBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.COLOR_SURFACE_ELEVATED,
+                UiStyle.borderColor(),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 8)
+            )
+            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = UiStyle.dp(activity, 8)
+                bottomMargin = UiStyle.dp(activity, 8)
+            }
+        }
+        mcBox.addView(TextView(activity).apply {
+            text = "Transcoding Mode (Auto + Manual)"
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+        })
+        hwAccelStatusTv = TextView(activity).apply {
+            textSize = 10.5f
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            setPadding(0, UiStyle.dp(activity, 3), 0, UiStyle.dp(activity, 8))
+        }
+        mcBox.addView(hwAccelStatusTv)
+        val seg = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.COLOR_CARD,
+                UiStyle.borderColor(),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 8)
+            )
+            setPadding(UiStyle.dp(activity, 3), UiStyle.dp(activity, 3), UiStyle.dp(activity, 3), UiStyle.dp(activity, 3))
+        }
+        shiftAutoBtn = Button(activity).apply {
+            text = "AUTO"
+            setOnClickListener { onShiftModeSelected(com.fishbowl.app.JellyfinEncodingConfig.SHIFT_AUTO) }
+        }
+        shiftHwBtn = Button(activity).apply {
+            text = "HW"
+            setOnClickListener { onShiftModeSelected(com.fishbowl.app.JellyfinEncodingConfig.SHIFT_HW) }
+        }
+        shiftSwBtn = Button(activity).apply {
+            text = "SW"
+            setOnClickListener { onShiftModeSelected(com.fishbowl.app.JellyfinEncodingConfig.SHIFT_SW) }
+        }
+        seg.addView(shiftAutoBtn, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 30), 1f))
+        seg.addView(shiftHwBtn, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 30), 1f))
+        seg.addView(shiftSwBtn, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 30), 1f))
+        mcBox.addView(seg)
+        content.addView(mcBox)
+
         val specs = listOf(
-            "Transcoding" to "Software CPU (Auto / Direct Play first)",
             "Video Codecs" to "H.264, HEVC, AV1, VP9",
             "Audio Codecs" to "AAC, AC3, E-AC3, Opus, FLAC, MP3",
-            "Subtitles" to "SRT, VTT, ASS/SSA (libass)",
-            "FFmpeg Binary" to "7.1.4-Jellyfin ARM64"
+            "Subtitles" to "SRT, VTT, ASS/SSA (libass)"
         )
-        specs.forEachIndexed { idx, (k, v) ->
+        specs.forEach { (k, v) ->
             content.addView(UiStyle.createSpecRow(activity, k, v))
-            if (idx < specs.lastIndex) content.addView(UiStyle.createHairlineDivider(activity))
+            content.addView(UiStyle.createHairlineDivider(activity))
         }
+        val ffmpegRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiStyle.dp(activity, 7), 0, UiStyle.dp(activity, 7))
+            addView(TextView(activity).apply {
+                text = "FFmpeg Binary"
+                textSize = 12f
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            }, LinearLayout.LayoutParams(0, -2, 0.45f))
+            ffmpegVersionTv = TextView(activity).apply {
+                text = "Detecting..."
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                gravity = Gravity.END
+            }
+            addView(ffmpegVersionTv, LinearLayout.LayoutParams(0, -2, 0.55f))
+        }
+        content.addView(ffmpegRow)
         refreshResourceSummary()
         return UiStyle.buildCollapsibleCard(
             activity,
@@ -706,12 +786,117 @@ class SettingsScreen(
         )
     }
 
+    private fun styleShiftPill(btn: Button?, selected: Boolean, enabled: Boolean) {
+        btn ?: return
+        btn.isEnabled = enabled
+        btn.isAllCaps = true
+        btn.textSize = 10f
+        btn.minHeight = 0
+        btn.minimumHeight = 0
+        btn.stateListAnimator = null
+        btn.alpha = if (enabled) 1f else 0.45f
+        if (selected) {
+            btn.setTextColor(android.graphics.Color.BLACK)
+            btn.background = UiStyle.roundedDrawable(android.graphics.Color.WHITE, UiStyle.dp(activity, 6))
+        } else {
+            btn.setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            btn.background = null
+        }
+    }
+
+    private fun onShiftModeSelected(targetMode: String) {
+        if (shiftVerifyBusy) return
+        val appCtx = activity.applicationContext
+        if (targetMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_SW) {
+            com.fishbowl.app.JellyfinEncodingConfig.setManualSoftwareMode(appCtx)
+            refreshResourceSummary()
+            Toast.makeText(activity, "Switched to manual SW mode.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val wasEnvReady = com.fishbowl.app.JellyfinEncodingConfig.isOptInMediaCodecActive(appCtx)
+        if (com.fishbowl.app.JellyfinEncodingConfig.isVerifiedForCurrentFfmpeg(appCtx)) {
+            com.fishbowl.app.JellyfinEncodingConfig.setShiftModeWithVerified(appCtx, targetMode, null)
+            refreshResourceSummary()
+            val restartHint = if (!wasEnvReady && controller?.isRunning == true) " Restart server to activate HW." else ""
+            Toast.makeText(activity, "Mode set to ${targetMode.uppercase(java.util.Locale.ROOT)}.$restartHint", Toast.LENGTH_LONG).show()
+            return
+        }
+        shiftVerifyBusy = true
+        hwAccelStatusTv?.text = "Verifying 720p H.264 / HEVC hardware support…"
+        styleShiftPill(shiftAutoBtn, false, false)
+        styleShiftPill(shiftHwBtn, false, false)
+        styleShiftPill(shiftSwBtn, false, false)
+        bgExecutor.execute {
+            val res = com.fishbowl.app.core.HardwareAccelerationPolicy.runMediaCodecSelfCheck(appCtx)
+            val ok = res.hasAnyVerified() &&
+                com.fishbowl.app.JellyfinEncodingConfig.setShiftModeWithVerified(appCtx, targetMode, res)
+            activity.runOnUiThread {
+                shiftVerifyBusy = false
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                refreshResourceSummary()
+                if (ok) {
+                    val restartHint = if (!wasEnvReady && controller?.isRunning == true) " Restart server to activate HW." else ""
+                    Toast.makeText(activity, "${targetMode.uppercase(java.util.Locale.ROOT)} enabled (${res.summary}).$restartHint", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(activity, "Kept SW mode: ${res.summary}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     private fun refreshResourceSummary() {
+        val appCtx = activity.applicationContext
         val monitor = ResourceMonitor(activity)
         val snap = monitor.captureSnapshot()
         val thermalLabel = monitor.getThermalLabel(snap.thermalStatus)
         val benchLine = controller?.lastStartupTimingSummary?.takeIf { it.isNotEmpty() }?.let { "\n$it" }.orEmpty()
         resourceMonitorSummaryTv?.text = "RAM: ${snap.availRamMb} MB free / ${snap.totalRamMb} MB · Thermal: $thermalLabel$benchLine"
+
+        val shiftMode = com.fishbowl.app.JellyfinEncodingConfig.getShiftMode(appCtx)
+        val backendOk = com.fishbowl.app.core.NativeRuntimeCandidate.hasMediaCodecBackend(
+            com.fishbowl.app.core.AppPaths.prefixDir
+        )
+        val encNow = com.fishbowl.app.JellyfinEncodingConfig.loadEncodingConfig(appCtx)
+        val runningHw = com.fishbowl.app.JellyfinEncodingConfig.HW_ACCEL_MEDIACODEC.equals(
+            encNow.hardwareAccelerationType, ignoreCase = true
+        )
+        val lastNote = com.fishbowl.app.JellyfinEncodingConfig.getLastShiftNote(appCtx)
+        val lastFallback = com.fishbowl.app.JellyfinEncodingConfig.getLastHwFallbackReason(appCtx)
+        hwAccelStatusTv?.text = buildString {
+            when {
+                !backendOk -> append("Backend not installed · Software only")
+                shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_AUTO -> {
+                    append("AUTO · currently ").append(if (runningHw) "HW (h264/hevc)" else "SW")
+                    append(" · shifts automatically with RAM/heat")
+                }
+                shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_HW -> {
+                    append("Manual HW · ").append(com.fishbowl.app.JellyfinEncodingConfig.getVerifiedMediaCodecSummary(appCtx))
+                    append(" (auto-protects on codec error)")
+                }
+                else -> append("Manual SW · VP9/AV1/HDR always stay on software")
+            }
+            if (lastNote.isNotEmpty() && shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_AUTO) {
+                append("\n").append(lastNote)
+            }
+            if (lastFallback.isNotEmpty()) {
+                append("\nLast auto-fallback: ").append(lastFallback)
+            }
+        }
+        styleShiftPill(shiftAutoBtn, shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_AUTO, backendOk)
+        styleShiftPill(shiftHwBtn, shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_HW, backendOk)
+        styleShiftPill(shiftSwBtn, shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_SW, true)
+        bgExecutor.execute {
+            val ffVer = runCatching {
+                com.fishbowl.app.core.InstalledRuntimeInfo.detectFfmpegVersion(
+                    com.fishbowl.app.core.AppPaths.prefixDir
+                )
+            }.getOrDefault("Unknown")
+            activity.runOnUiThread {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    ffmpegVersionTv?.text = ffVer
+                }
+            }
+        }
     }
 
     private fun buildUpdatesSection(): View {

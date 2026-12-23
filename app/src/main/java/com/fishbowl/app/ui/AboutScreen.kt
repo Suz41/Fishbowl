@@ -16,6 +16,8 @@ import com.fishbowl.app.FishbowlQuickSettingsTileService
 import com.fishbowl.app.JellyfinBootstrapper
 import com.fishbowl.app.JellyfinController
 import com.fishbowl.app.UpdateManager
+import com.fishbowl.app.core.InstalledRuntimeInfo
+import com.fishbowl.app.install.RuntimeManifest
 import com.fishbowl.app.install.RuntimeUpdater
 import com.fishbowl.app.install.StagedInstall
 import java.util.Locale
@@ -33,8 +35,11 @@ class AboutScreen(
     private var runtimeStatusBadge: TextView? = null
     private var runtimeStatusText: TextView? = null
     private var runtimeChecklistContainer: LinearLayout? = null
+    private var specsContainer: LinearLayout? = null
     private var btnSettingsRetry: Button? = null
     private var btnSettingsReinstall: Button? = null
+    @Volatile
+    private var cachedRuntimeInfo: InstalledRuntimeInfo.Snapshot? = null
 
     fun buildSection(): View {
         val content = LinearLayout(activity).apply {
@@ -56,25 +61,17 @@ class AboutScreen(
             textSize = 10f
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(0xFF38BDF8.toInt())
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
             letterSpacing = 0.1f
             setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 6))
         })
 
-        val specs = listOf(
-            Triple("Jellyfin Server Core", "v12.4.0 (.NET 10 ARM64)", 0xFFC084FC.toInt()),
-            Triple("Microsoft .NET Runtime", "v10.0.12 Linux Bionic", 0xFF60A5FA.toInt()),
-            Triple("Hardware Transcoder", "FFmpeg 7.1.4-Jellyfin ARM64", 0xFFFB923C.toInt()),
-            Triple("CPU Architecture", "ARM64 (aarch64)", 0xFF818CF8.toInt()),
-            Triple("Database Engine", "SQLite3 (Embedded Local)", 0xFF2DD4BF.toInt()),
-            Triple("Security & TLS Stack", "OpenSSL 3.x System Native", 0xFF22C55E.toInt()),
-            Triple("Package Scope", activity.packageName, 0xFF94A3B8.toInt()),
-            Triple("Privacy & Telemetry", "100% Local • Zero Trackers", 0xFF22C55E.toInt())
-        )
-        for ((k, v, c) in specs) {
-            content.addView(coloredSpecRow(k, v, c))
-            content.addView(UiStyle.createDivider(activity))
+        specsContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
         }
+        content.addView(specsContainer)
+        renderSpecsRows(cachedRuntimeInfo)
+        refreshRuntimeInfoAsync()
 
         content.addView(TextView(activity).apply {
             text = "OPEN SOURCE LICENSING"
@@ -255,20 +252,31 @@ class AboutScreen(
                 statusTv.text = "Runtime binaries are verified in application storage."
                 statusTv.setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
                 checklist?.visibility = View.VISIBLE
-                checklist?.addView(runtimeComponentRow("FishBowl & Jellyfin Core", "12.4.0", 0xFFC084FC.toInt()))
-                checklist?.addView(runtimeComponentRow("Microsoft .NET Runtime", "10.0.12", 0xFF60A5FA.toInt()))
-                checklist?.addView(runtimeComponentRow("FFmpeg Transcoder", "7.1.4-Jellyfin", 0xFFFB923C.toInt()))
-                checklist?.addView(runtimeComponentRow("OpenSSL & SQLite3", "System Native", 0xFF2DD4BF.toInt()))
+                val info = cachedRuntimeInfo
+                val jfBadge = when {
+                    info != null && info.mediaCodecBackendInstalled -> "${info.jellyfinVersion} (HW gated)"
+                    info != null -> info.jellyfinVersion
+                    else -> RuntimeManifest.CURRENT_RUNTIME_VERSION
+                }
+                val dotnetBadge = info?.dotnetVersion ?: "Detecting..."
+                val ffmpegBadge = info?.ffmpegVersion ?: "Detecting..."
+                val dbTlsBadge = if (info != null) "SQLite ${info.sqliteVersion}" else "Detecting..."
+                checklist?.addView(runtimeComponentRow("Fishbowl App", BuildConfig.VERSION_NAME, Color.WHITE))
+                checklist?.addView(runtimeComponentRow("Jellyfin Core", jfBadge, 0xFFE4E4E7.toInt()))
+                checklist?.addView(runtimeComponentRow(".NET Runtime", dotnetBadge, 0xFFE4E4E7.toInt()))
+                checklist?.addView(runtimeComponentRow("FFmpeg", ffmpegBadge, 0xFFE4E4E7.toInt()))
+                checklist?.addView(runtimeComponentRow("Database", dbTlsBadge, 0xFFE4E4E7.toInt()))
                 JellyfinBootstrapper.getInstalledRuntimeManifest()?.let { manifest ->
                     val pkgInfo = buildString {
                         append(manifest.archiveFormat.uppercase(Locale.ROOT))
                         append(" (").append(manifest.sourceType).append(")")
                         if (manifest.entryCount > 0) {
-                            append(" • ").append(manifest.entryCount).append(" entries")
+                            append(" · ").append(manifest.entryCount).append(" entries")
                         }
                     }
-                    checklist?.addView(runtimeComponentRow("Runtime Package", pkgInfo, 0xFF818CF8.toInt()))
+                    checklist?.addView(runtimeComponentRow("Package", pkgInfo, UiStyle.COLOR_SECONDARY_TEXT))
                 }
+                if (info == null) refreshRuntimeInfoAsync()
             }
             else -> {
                 badgeTv?.text = "INCOMPLETE"
@@ -294,6 +302,45 @@ class AboutScreen(
         btnSettingsReinstall?.isEnabled = !busy
     }
 
+    private fun refreshRuntimeInfoAsync() {
+        val appCtx = activity.applicationContext
+        bgExecutor.execute {
+            val info = runCatching { InstalledRuntimeInfo.detect(appCtx) }.getOrNull() ?: return@execute
+            cachedRuntimeInfo = info
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                renderSpecsRows(info)
+                refreshRuntimeStatusUI()
+            }
+        }
+    }
+
+    private fun renderSpecsRows(info: InstalledRuntimeInfo.Snapshot?) {
+        val box = specsContainer ?: return
+        box.removeAllViews()
+        val jfText = when {
+            info != null && info.mediaCodecBackendInstalled -> "v${info.jellyfinVersion} (MediaCodec backend gated)"
+            info != null -> "v${info.jellyfinVersion} (.NET 10)"
+            else -> "v${RuntimeManifest.CURRENT_RUNTIME_VERSION}"
+        }
+        val specs = listOf(
+            Pair("Fishbowl App", "v${BuildConfig.VERSION_NAME}"),
+            Pair("Jellyfin Server", jfText),
+            Pair(".NET Runtime", info?.let { "v${it.dotnetVersion}" } ?: "Detecting..."),
+            Pair("FFmpeg", info?.ffmpegVersion ?: "Detecting..."),
+            Pair("Hardware Accel", info?.hwAccelLabel ?: "Checking..."),
+            Pair("Database Engine", info?.let { "SQLite ${it.sqliteVersion}" } ?: "Detecting..."),
+            Pair("TLS / OpenSSL", info?.openSslLabel ?: "Detecting..."),
+            Pair("Device / ABI", info?.let { "${it.androidLabel} · ${it.archLabel}" } ?: "Android ${Build.VERSION.RELEASE}"),
+            Pair("Package ID", activity.packageName),
+            Pair("Privacy", "100% local · Zero trackers")
+        )
+        for ((k, v) in specs) {
+            box.addView(coloredSpecRow(k, v, UiStyle.COLOR_PRIMARY_TEXT))
+            box.addView(UiStyle.createDivider(activity))
+        }
+    }
+
     private fun coloredSpecRow(label: String, value: String, valueColor: Int): View {
         return LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -303,15 +350,16 @@ class AboutScreen(
                 text = label
                 textSize = 12f
                 setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 10) })
+            }, LinearLayout.LayoutParams(0, -2, 0.42f).apply { rightMargin = UiStyle.dp(activity, 8) })
             addView(TextView(activity).apply {
                 text = value
-                textSize = 11.5f
+                textSize = 11f
                 typeface = Typeface.MONOSPACE
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(valueColor)
                 gravity = Gravity.END
-            })
+                maxLines = 2
+            }, LinearLayout.LayoutParams(0, -2, 0.58f))
         }
     }
 

@@ -68,6 +68,8 @@ class MkvRepairService : Service() {
         private const val TAG = "MkvRepairService"
         const val CHANNEL_ID = "fishbowl_mkv_repair"
         const val NOTIFICATION_ID = 1003
+        private const val COMPLETION_NOTIFICATION_ID = 1004
+        private const val COMPLETION_TIMEOUT_MS = 15_000L
         private const val WAKELOCK_TIMEOUT_MS = 60L * 60L * 1000L
         private const val NOTIF_THROTTLE_MS = 450L
 
@@ -127,6 +129,7 @@ class MkvRepairService : Service() {
                 try {
                     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                     nm?.cancel(NOTIFICATION_ID)
+                    nm?.cancel(COMPLETION_NOTIFICATION_ID)
                 } catch (_: Throwable) {}
             }
         }
@@ -382,6 +385,8 @@ class MkvRepairService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotifTimeMs = 0L
     private var lastNotifPct = Int.MIN_VALUE
+    @Volatile
+    private var jobFinishing = false
 
     override fun onCreate() {
         super.onCreate()
@@ -396,6 +401,9 @@ class MkvRepairService : Service() {
             return START_NOT_STICKY
         }
 
+        jobFinishing = false
+        lastNotifPct = Int.MIN_VALUE
+        lastNotifTimeMs = 0L
         promoteForeground(buildNotification(currentState, ongoing = true))
         acquireWakeLock()
 
@@ -765,6 +773,7 @@ class MkvRepairService : Service() {
     }
 
     private fun updateNotification(state: State, ongoing: Boolean, force: Boolean) {
+        if (jobFinishing || (ongoing && !state.isBusy)) return
         val now = System.currentTimeMillis()
         val pctDelta = if (state.progressPercent >= 0 && lastNotifPct >= 0) {
             kotlin.math.abs(state.progressPercent - lastNotifPct)
@@ -781,23 +790,27 @@ class MkvRepairService : Service() {
     }
 
     private fun finishForeground(state: State, title: String, body: String) {
+        jobFinishing = true
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         val doneNotif = buildCompletionNotification(title, body)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(if (uiVisible) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
+                stopForeground(STOP_FOREGROUND_REMOVE)
             } else {
                 @Suppress("DEPRECATION")
-                stopForeground(uiVisible)
+                stopForeground(true)
             }
+        } catch (_: Throwable) {}
+        try {
+            nm?.cancel(NOTIFICATION_ID)
         } catch (_: Throwable) {}
         if (!uiVisible) {
             try {
-                nm?.notify(NOTIFICATION_ID, doneNotif)
+                nm?.notify(COMPLETION_NOTIFICATION_ID, doneNotif)
             } catch (_: Throwable) {}
         } else {
             try {
-                nm?.cancel(NOTIFICATION_ID)
+                nm?.cancel(COMPLETION_NOTIFICATION_ID)
             } catch (_: Throwable) {}
         }
         stopSelf()
@@ -865,6 +878,8 @@ class MkvRepairService : Service() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setOngoing(false)
             .setAutoCancel(true)
+            .setProgress(0, 0, false)
+            .setTimeoutAfter(COMPLETION_TIMEOUT_MS)
             .setContentIntent(openIntent)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)

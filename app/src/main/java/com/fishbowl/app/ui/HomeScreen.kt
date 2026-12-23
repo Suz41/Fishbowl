@@ -1286,30 +1286,38 @@ class HomeScreen(
         renderState()
 
         scanExecutor.execute {
-            val report = JellyfinLibrarySync.runFullScan(
-                activity.applicationContext,
-                object : JellyfinLibrarySync.ProgressListener {
-                    override fun onProgress(progress: JellyfinLibrarySync.ScanProgress) {
-                        val pct = progress.progressPercent
-                        scanStatusText = if (pct > 0 && pct < 100) "SCANNING $pct%" else "SCANNING..."
-                        PendingLibraryStore.publishExternalScanProgress(
-                            true,
-                            if (pct > 0) pct else -1,
-                            progress.stageMessage.ifBlank { "Scanning Jellyfin libraries..." }
-                        )
-                        activity.runOnUiThread {
-                            if (!activity.isFinishing && !activity.isDestroyed) {
-                                renderState()
+            val report = try {
+                JellyfinLibrarySync.runFullScan(
+                    activity.applicationContext,
+                    object : JellyfinLibrarySync.ProgressListener {
+                        override fun onProgress(progress: JellyfinLibrarySync.ScanProgress) {
+                            if (!PendingLibraryStore.isScanActiveState(progress.state)) {
+                                PendingLibraryStore.publishExternalScanProgress(false, 0, "")
+                                return
+                            }
+                            val pct = progress.progressPercent
+                            scanStatusText = if (pct > 0 && pct < 100) "SCANNING $pct%" else "SCANNING..."
+                            PendingLibraryStore.publishExternalScanProgress(
+                                true,
+                                if (pct > 0) pct else -1,
+                                progress.stageMessage.ifBlank { "Scanning Jellyfin libraries..." }
+                            )
+                            activity.runOnUiThread {
+                                if (!activity.isFinishing && !activity.isDestroyed) {
+                                    renderState()
+                                }
                             }
                         }
                     }
-                }
-            )
+                )
+            } finally {
+                PendingLibraryStore.publishExternalScanProgress(false, 0, "")
+            }
             activity.runOnUiThread {
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 isScanInProgress = false
                 scanStatusText = "SCAN LIBRARY"
-                PendingLibraryStore.publishExternalScanProgress(false, 100, "")
+                PendingLibraryStore.publishExternalScanProgress(false, 0, "")
                 renderState()
                 if (report.success) {
                     val healthStarted = !MkvRepairService.getState().isBusy

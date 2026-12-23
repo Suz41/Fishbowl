@@ -84,4 +84,72 @@ object HostMaintenance {
         }
         return removed
     }
+
+    /**
+     * Automatically removes strictly unused build-time / temporary leftovers (never user media,
+     * databases, configs, active transcodes, or manual backup folders).
+     * Safe to invoke before launching the server.
+     */
+    @JvmStatic fun pruneUnusedRuntimeArtifacts(filesDir: File?, cacheDir: File?, now: Long): Long {
+        var freedBytes = 0L
+        if (filesDir != null && filesDir.isDirectory) {
+            val usrDir = File(filesDir, "usr")
+            if (usrDir.isDirectory) {
+                val usrCanon = runCatching { usrDir.canonicalPath }.getOrNull()
+                if (usrCanon != null) {
+                    usrDir.walkTopDown().forEach { f ->
+                        if (f.isFile && f.name.endsWith(".a") &&
+                            runCatching { f.canonicalPath.startsWith("$usrCanon${File.separator}") }.getOrDefault(false)) {
+                            val len = f.length()
+                            if (f.delete()) freedBytes += len
+                        }
+                    }
+                }
+            }
+            val oneHourAgo = now - 3_600_000L
+            for (child in filesDir.listFiles().orEmpty()) {
+                val name = child.name
+                if ((name.startsWith("usr.staging") || name.startsWith("usr.failed")) &&
+                    child.lastModified() in 1L..oneHourAgo) {
+                    freedBytes += deleteTreeBytes(child)
+                }
+            }
+            val configDir = File(filesDir, "home/.config/jellyfin")
+            if (configDir.isDirectory) {
+                for (child in configDir.listFiles().orEmpty()) {
+                    if (child.isFile && child.name.endsWith(".tmp") && child.lastModified() in 1L..oneHourAgo) {
+                        val len = child.length()
+                        if (child.delete()) freedBytes += len
+                    }
+                }
+            }
+        }
+        if (cacheDir != null && cacheDir.isDirectory) {
+            val selfCheckDir = File(cacheDir, "mc-selfcheck")
+            if (selfCheckDir.exists() && selfCheckDir.lastModified() in 1L..(now - 600_000L)) {
+                freedBytes += deleteTreeBytes(selfCheckDir)
+            }
+            val exportDir = File(cacheDir, "diagnostic-exports")
+            if (exportDir.isDirectory) {
+                val dayAgo = now - 86_400_000L
+                for (f in exportDir.listFiles().orEmpty()) {
+                    if (f.isFile && f.name.endsWith(".zip") && f.lastModified() in 1L..dayAgo) {
+                        val len = f.length()
+                        if (f.delete()) freedBytes += len
+                    }
+                }
+            }
+        }
+        return freedBytes
+    }
+
+    private fun deleteTreeBytes(root: File): Long {
+        var freed = 0L
+        if (root.isDirectory) {
+            for (child in root.listFiles().orEmpty()) freed += deleteTreeBytes(child)
+        }
+        val len = if (root.isFile) root.length() else 0L
+        if (root.delete()) freed += len
+        return freed
+    }
 }

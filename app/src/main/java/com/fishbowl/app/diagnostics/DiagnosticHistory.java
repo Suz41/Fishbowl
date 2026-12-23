@@ -101,11 +101,148 @@ public final class DiagnosticHistory {
         }
     }
 
-    public static void event(Context context, JSONObject item) { append(context, "events", 250, item); }
-    public static void sample(Context context, JSONObject item) { append(context, "samples", 720, item); }
-    public static void benchmark(Context context, JSONObject item) { append(context, "benchmarks", 80, item); }
+    private static final int LIMIT_EVENTS = 500;
+    private static final int LIMIT_SAMPLES = 1440;
+    private static final int LIMIT_BENCHMARKS = 160;
+    private static final int LIMIT_REPORTS = 120;
+
+    private static JSONObject readObject(AtomicFile file) {
+        try {
+            if (!file.getBaseFile().exists() && !new File(file.getBaseFile().getPath() + ".bak").exists()) {
+                return new JSONObject();
+            }
+            return new JSONObject(new String(file.readFully(), StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            return new JSONObject();
+        }
+    }
+
+    private static void writeObjectLocked(AtomicFile target, JSONObject obj) {
+        FileOutputStream stream = null;
+        try {
+            stream = target.startWrite();
+            stream.write(obj.toString().getBytes(StandardCharsets.UTF_8));
+            target.finishWrite(stream);
+        } catch (Exception e) {
+            if (stream != null) target.failWrite(stream);
+            Log.w(TAG, "Could not persist baselines", e);
+        }
+    }
+
+    private static JSONObject syncBaselinesLocked(Context context, JSONArray events, JSONArray samples,
+                                                  JSONArray reports, JSONArray benchmarks) {
+        AtomicFile target = file(context, "baselines");
+        JSONObject base = readObject(target);
+        boolean changed = seedBaselines(base, events, samples, reports, benchmarks);
+        if (changed) writeObjectLocked(target, base);
+        return base;
+    }
+
+    static boolean seedBaselines(JSONObject base, JSONArray events, JSONArray samples,
+                                 JSONArray reports, JSONArray benchmarks) {
+        if (base == null) return false;
+        boolean changed = false;
+        if (events != null) {
+            for (int i = 0; i < events.length(); i++) {
+                JSONObject e = events.optJSONObject(i);
+                if (e == null) continue;
+                String t = e.optString("type", "");
+                if ("startup_http_ready".equals(t) && !base.has("firstStartupHttp")) {
+                    put(base, "firstStartupHttp", e);
+                    changed = true;
+                } else if ("startup_core_complete".equals(t) && !base.has("firstStartupCore")) {
+                    put(base, "firstStartupCore", e);
+                    changed = true;
+                } else if ("library_scan_completed".equals(t) && !base.has("firstLibraryScan")) {
+                    put(base, "firstLibraryScan", e);
+                    changed = true;
+                } else if ("splashscreen_post_scan".equals(t) && !base.has("firstSplashScan")) {
+                    put(base, "firstSplashScan", e);
+                    changed = true;
+                }
+            }
+        }
+        if (samples != null && !base.has("firstIdleSample")) {
+            for (int i = 0; i < samples.length(); i++) {
+                JSONObject s = samples.optJSONObject(i);
+                if (s != null && s.optInt("sessionCount", -1) == 0) {
+                    put(base, "firstIdleSample", s);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (reports != null && reports.length() > 0 && !base.has("firstMovieReport")) {
+            JSONObject first = reports.optJSONObject(0);
+            if (first != null) {
+                put(base, "firstMovieReport", first);
+                changed = true;
+            }
+        }
+        if (benchmarks != null) {
+            JSONObject firstByCodec = base.optJSONObject("firstBenchmarks");
+            if (firstByCodec == null) firstByCodec = new JSONObject();
+            boolean benchChanged = false;
+            for (int i = 0; i < benchmarks.length(); i++) {
+                JSONObject b = benchmarks.optJSONObject(i);
+                if (b == null || !"completed".equals(b.optString("status"))) continue;
+                String type = b.optString("type", "");
+                if ("codec_inventory".equals(type) || "decode_fixture".equals(type) || "idle_snapshot".equals(type)) continue;
+                String key = nonEmpty(b, "backend", "type") + " · "
+                        + nonEmpty(b, "encoder", "decoder", "codec", "sourceCodec");
+                if (!firstByCodec.has(key)) {
+                    put(firstByCodec, key, b);
+                    benchChanged = true;
+                }
+            }
+            if (benchChanged) {
+                put(base, "firstBenchmarks", firstByCodec);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static void maybeCaptureBaselineLocked(Context context, String ring, JSONObject item) {
+        if (item == null) return;
+        AtomicFile target = file(context, "baselines");
+        JSONObject base = readObject(target);
+        boolean changed = false;
+        if ("events".equals(ring)) {
+            JSONArray one = new JSONArray().put(item);
+            changed = seedBaselines(base, one, null, null, null);
+        } else if ("samples".equals(ring)) {
+            JSONArray one = new JSONArray().put(item);
+            changed = seedBaselines(base, null, one, null, null);
+        } else if ("reports".equals(ring)) {
+            JSONArray one = new JSONArray().put(item);
+            changed = seedBaselines(base, null, null, one, null);
+        } else if ("benchmarks".equals(ring)) {
+            JSONArray one = new JSONArray().put(item);
+            changed = seedBaselines(base, null, null, null, one);
+        }
+        if (changed) writeObjectLocked(target, base);
+    }
+
+    public static void event(Context context, JSONObject item) {
+        if (append(context, "events", LIMIT_EVENTS, item)) {
+            synchronized (LOCK) { maybeCaptureBaselineLocked(context, "events", item); }
+        }
+    }
+    public static void sample(Context context, JSONObject item) {
+        if (append(context, "samples", LIMIT_SAMPLES, item)) {
+            synchronized (LOCK) { maybeCaptureBaselineLocked(context, "samples", item); }
+        }
+    }
+    public static void benchmark(Context context, JSONObject item) {
+        if (append(context, "benchmarks", LIMIT_BENCHMARKS, item)) {
+            synchronized (LOCK) { maybeCaptureBaselineLocked(context, "benchmarks", item); }
+        }
+    }
     public static void playbackReport(Context context, JSONObject item) {
-        upsert(context, "reports", 60, "reportId", item);
+        if (upsert(context, "reports", LIMIT_REPORTS, "reportId", item)) {
+            synchronized (LOCK) { maybeCaptureBaselineLocked(context, "reports", item); }
+        }
     }
 
     private static boolean upsert(Context context, String ring, int limit, String idKey, JSONObject item) {
@@ -203,7 +340,7 @@ public final class DiagnosticHistory {
             }
         }
         synchronized (LOCK) {
-            for (String ring : new String[]{"events", "samples", "benchmarks", "reports"}) {
+            for (String ring : new String[]{"events", "samples", "benchmarks", "reports", "baselines"}) {
                 try {
                     AtomicFile target = file(context, ring);
                     target.delete();
@@ -263,7 +400,7 @@ public final class DiagnosticHistory {
                 put(item, "rssKiB", exit.getRss() > 0 ? exit.getRss() : null);
                 // Version/PID in entry describe the importer, not necessarily the old process.
                 put(item, "historicalRecord", true);
-                if (!append(app, "events", 250, item)) return;
+                if (!append(app, "events", LIMIT_EVENTS, item)) return;
                 newest = Math.max(newest, exit.getTimestamp());
             }
             // Keep the most recent timestamp inclusive so equal-time records can be deduplicated.
@@ -316,6 +453,666 @@ public final class DiagnosticHistory {
             }
         }
         return "";
+    }
+
+    static String formatDeltaSeconds(double firstSec, double latestSec) {
+        double diff = latestSec - firstSec;
+        if (Math.abs(diff) < 0.05) return "About the same";
+        return diff < 0
+                ? String.format(java.util.Locale.US, "%.2fs faster", -diff)
+                : String.format(java.util.Locale.US, "%.2fs slower", diff);
+    }
+
+    static String formatDeltaIntSeconds(int firstSec, int latestSec) {
+        int diff = latestSec - firstSec;
+        if (diff == 0) return "Same";
+        return diff < 0 ? (-diff) + "s faster" : diff + "s slower";
+    }
+
+    static String buildFirstVsLatestText(JSONObject baselines, JSONArray events, JSONArray samples,
+                                         JSONArray benchmarks, JSONArray reports) {
+        java.util.List<ComparisonRow> rows = buildFirstVsLatestRows(baselines, events, samples, benchmarks, reports);
+        StringBuilder sb = new StringBuilder();
+        for (ComparisonRow r : rows) {
+            sb.append(r.label).append(": ").append(r.firstLabel)
+                    .append(" -> ").append(r.latestLabel)
+                    .append(" (").append(r.deltaLabel).append(")\n");
+        }
+        return sb.toString();
+    }
+
+    static java.util.List<ComparisonRow> buildFirstVsLatestRows(JSONObject baselines, JSONArray events,
+                                                                JSONArray samples, JSONArray benchmarks,
+                                                                JSONArray reports) {
+        java.util.List<ComparisonRow> rows = new java.util.ArrayList<>();
+        if (baselines == null) baselines = new JSONObject();
+        java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("MMM d HH:mm", java.util.Locale.US);
+
+        JSONObject latestHttp = null, latestCore = null, latestScan = null, latestSplash = null;
+        if (events != null) {
+            for (int i = events.length() - 1; i >= 0; i--) {
+                JSONObject e = events.optJSONObject(i);
+                if (e == null) continue;
+                String t = e.optString("type", "");
+                if ("startup_http_ready".equals(t) && latestHttp == null) latestHttp = e;
+                else if ("startup_core_complete".equals(t) && latestCore == null) latestCore = e;
+                else if ("library_scan_completed".equals(t) && latestScan == null) latestScan = e;
+                else if ("splashscreen_post_scan".equals(t) && latestSplash == null) latestSplash = e;
+            }
+        }
+
+        JSONObject firstHttp = baselines.optJSONObject("firstStartupHttp");
+        if (firstHttp != null && latestHttp != null && firstHttp.has("totalMs") && latestHttp.has("totalMs")) {
+            double f = firstHttp.optDouble("totalMs") / 1000.0;
+            double l = latestHttp.optDouble("totalMs") / 1000.0;
+            double d = l - f;
+            rows.add(new ComparisonRow(
+                    "Server Start (ready)",
+                    String.format(java.util.Locale.US, "%.2fs (%s)", f, shortTime(df, firstHttp.optLong("timeMs"))),
+                    String.format(java.util.Locale.US, "%.2fs (%s)", l, shortTime(df, latestHttp.optLong("timeMs"))),
+                    formatDeltaSeconds(f, l),
+                    Math.abs(d) < 0.05 ? 0 : (d < 0 ? 1 : 2)));
+        }
+
+        JSONObject firstCore = baselines.optJSONObject("firstStartupCore");
+        if (firstCore != null && latestCore != null && firstCore.has("msFromLaunch") && latestCore.has("msFromLaunch")) {
+            double f = firstCore.optDouble("msFromLaunch") / 1000.0;
+            double l = latestCore.optDouble("msFromLaunch") / 1000.0;
+            double d = l - f;
+            rows.add(new ComparisonRow(
+                    "Full Jellyfin Start",
+                    String.format(java.util.Locale.US, "%.2fs (%s)", f, shortTime(df, firstCore.optLong("timeMs"))),
+                    String.format(java.util.Locale.US, "%.2fs (%s)", l, shortTime(df, latestCore.optLong("timeMs"))),
+                    formatDeltaSeconds(f, l),
+                    Math.abs(d) < 0.05 ? 0 : (d < 0 ? 1 : 2)));
+        }
+
+        JSONObject firstScan = baselines.optJSONObject("firstLibraryScan");
+        if (firstScan != null && latestScan != null) {
+            int f = firstScan.optInt("durationSeconds", -1);
+            int l = latestScan.optInt("durationSeconds", -1);
+            if (f >= 0 && l >= 0) {
+                rows.add(new ComparisonRow(
+                        "Library Scan",
+                        f + "s (" + shortTime(df, firstScan.optLong("timeMs")) + ")",
+                        l + "s (" + shortTime(df, latestScan.optLong("timeMs")) + ")",
+                        formatDeltaIntSeconds(f, l),
+                        l == f ? 0 : (l < f ? 1 : 2)));
+            }
+        }
+
+        JSONObject firstSplash = baselines.optJSONObject("firstSplashScan");
+        if (firstSplash != null && latestSplash != null) {
+            int f = firstSplash.optInt("durationSeconds", -1);
+            int l = latestSplash.optInt("durationSeconds", -1);
+            if (f >= 0 && l >= 0) {
+                rows.add(new ComparisonRow(
+                        "Splash Artwork Task",
+                        f + "s (" + shortTime(df, firstSplash.optLong("timeMs")) + ")",
+                        l + "s (" + shortTime(df, latestSplash.optLong("timeMs")) + ")",
+                        formatDeltaIntSeconds(f, l),
+                        l == f ? 0 : (l < f ? 1 : 2)));
+            }
+        }
+
+        JSONObject firstIdle = baselines.optJSONObject("firstIdleSample");
+        JSONObject latestIdle = null;
+        if (samples != null) {
+            for (int i = samples.length() - 1; i >= 0; i--) {
+                JSONObject s = samples.optJSONObject(i);
+                if (s != null && s.optInt("sessionCount", -1) == 0) { latestIdle = s; break; }
+            }
+        }
+        if (firstIdle != null && latestIdle != null
+                && firstIdle.has("combinedPssKiB") && latestIdle.has("combinedPssKiB")) {
+            double fMem = (firstIdle.optDouble("combinedPssKiB", 0) + firstIdle.optDouble("combinedSwapPssKiB", 0)) / 1024.0;
+            double lMem = (latestIdle.optDouble("combinedPssKiB", 0) + latestIdle.optDouble("combinedSwapPssKiB", 0)) / 1024.0;
+            double diff = lMem - fMem;
+            rows.add(new ComparisonRow(
+                    "Idle Memory (RAM+Swap)",
+                    String.format(java.util.Locale.US, "%.0f MB", fMem),
+                    String.format(java.util.Locale.US, "%.0f MB", lMem),
+                    Math.abs(diff) < 5.0 ? "About the same"
+                            : String.format(java.util.Locale.US, "%.0f MB %s", Math.abs(diff), diff < 0 ? "lower" : "higher"),
+                    Math.abs(diff) < 5.0 ? 0 : (diff < 0 ? 1 : 2)));
+        }
+
+        if (firstIdle != null && latestIdle != null
+                && firstIdle.has("healthLatencyMs") && !firstIdle.isNull("healthLatencyMs")
+                && latestIdle.has("healthLatencyMs") && !latestIdle.isNull("healthLatencyMs")) {
+            double fMs = firstIdle.optDouble("healthLatencyMs");
+            double lMs = latestIdle.optDouble("healthLatencyMs");
+            double diff = lMs - fMs;
+            rows.add(new ComparisonRow(
+                    "Health Response",
+                    String.format(java.util.Locale.US, "%.0f ms", fMs),
+                    String.format(java.util.Locale.US, "%.0f ms", lMs),
+                    Math.abs(diff) < 3.0 ? "About the same"
+                            : String.format(java.util.Locale.US, "%.0f ms %s", Math.abs(diff), diff < 0 ? "faster" : "slower"),
+                    Math.abs(diff) < 3.0 ? 0 : (diff < 0 ? 1 : 2)));
+        }
+
+        JSONObject firstBenchMap = baselines.optJSONObject("firstBenchmarks");
+        if (firstBenchMap != null && benchmarks != null && benchmarks.length() > 0) {
+            java.util.Map<String, JSONObject> latestByKey = new java.util.LinkedHashMap<>();
+            for (int i = benchmarks.length() - 1; i >= 0; i--) {
+                JSONObject b = benchmarks.optJSONObject(i);
+                if (b == null || !"completed".equals(b.optString("status"))) continue;
+                String type = b.optString("type", "");
+                if ("codec_inventory".equals(type) || "decode_fixture".equals(type) || "idle_snapshot".equals(type)) continue;
+                if (!b.has("speedX") || b.isNull("speedX")) continue;
+                String key = nonEmpty(b, "backend", "type") + " · "
+                        + nonEmpty(b, "encoder", "decoder", "codec", "sourceCodec");
+                if (!latestByKey.containsKey(key)) latestByKey.put(key, b);
+            }
+            for (java.util.Map.Entry<String, JSONObject> entry : latestByKey.entrySet()) {
+                JSONObject firstB = firstBenchMap.optJSONObject(entry.getKey());
+                JSONObject latestB = entry.getValue();
+                if (firstB == null || !firstB.has("speedX") || firstB.isNull("speedX")) continue;
+                double fSp = firstB.optDouble("speedX");
+                double lSp = latestB.optDouble("speedX");
+                double diff = lSp - fSp;
+                if (Math.abs(diff) < 0.01 && firstB.optLong("timeMs") == latestB.optLong("timeMs")) continue;
+                String label = friendlyCodecTestName(entry.getKey());
+                rows.add(new ComparisonRow(
+                        label,
+                        String.format(java.util.Locale.US, "%.2fx", fSp),
+                        String.format(java.util.Locale.US, "%.2fx", lSp),
+                        Math.abs(diff) < 0.05 ? "About the same"
+                                : String.format(java.util.Locale.US, "%+.2fx", diff),
+                        Math.abs(diff) < 0.05 ? 0 : (diff > 0 ? 1 : 2)));
+            }
+        }
+        return rows;
+    }
+
+    private static String shortTime(java.text.SimpleDateFormat df, long ms) {
+        return ms > 0L ? df.format(new java.util.Date(ms)) : "n/a";
+    }
+
+    private static String friendlyCodecTestName(String rawKey) {
+        if (rawKey == null) return "Speed test";
+        return rawKey
+                .replace("android_mediacodec_encoder", "Android HW Enc")
+                .replace("android_mediacodec", "Android HW Probe")
+                .replace("ffmpeg_mediacodec", "FFmpeg HW Dec")
+                .replace("ffmpeg_v4l2m2m", "FFmpeg V4L2")
+                .replace("synthetic_encode", "FFmpeg Enc")
+                .replace("software", "FFmpeg SW Dec");
+    }
+
+    private static String friendlyHardwareReason(String gate) {
+        if (gate == null || gate.isEmpty()) return "Software encoding only";
+        if (gate.contains("lacks --enable-mediacodec")) return "This FFmpeg build has no MediaCodec support";
+        if (gate.contains("lacks mediacodec backend")) return "Jellyfin backend does not have MediaCodec enabled";
+        if (gate.contains("not runtime-verified")) return "Hardware backend installed, turned off until verified";
+        if (gate.contains("no Android Codec2")) return "This device does not report hardware video decoders";
+        return gate;
+    }
+
+    public static final class MetricRow {
+        public final String label;
+        public final String value;
+        public final String note;
+        public final int tone; // 0 neutral, 1 good, 2 warn, 3 bad
+        public MetricRow(String label, String value, String note, int tone) {
+            this.label = label; this.value = value; this.note = note; this.tone = tone;
+        }
+    }
+
+    public static final class ComparisonRow {
+        public final String label;
+        public final String firstLabel;
+        public final String latestLabel;
+        public final String deltaLabel;
+        public final String firstTag;
+        public final String latestTag;
+        public final int tone;
+        public ComparisonRow(String label, String firstLabel, String latestLabel, String deltaLabel, int tone) {
+            this(label, firstLabel, latestLabel, deltaLabel, "1st", "Latest", tone);
+        }
+        public ComparisonRow(String label, String firstLabel, String latestLabel, String deltaLabel,
+                             String firstTag, String latestTag, int tone) {
+            this.label = label; this.firstLabel = firstLabel; this.latestLabel = latestLabel;
+            this.deltaLabel = deltaLabel; this.firstTag = firstTag; this.latestTag = latestTag;
+            this.tone = tone;
+        }
+    }
+
+    public static final class MovieCard {
+        public final String title;
+        public final String whenLabel;
+        public final String modeBadge;
+        public final String formatLine;
+        public final String statsLine;
+        public final String deviceLine;
+        public final int tone;
+        public MovieCard(String title, String whenLabel, String modeBadge, String formatLine,
+                         String statsLine, String deviceLine, int tone) {
+            this.title = title; this.whenLabel = whenLabel; this.modeBadge = modeBadge;
+            this.formatLine = formatLine; this.statsLine = statsLine; this.deviceLine = deviceLine;
+            this.tone = tone;
+        }
+    }
+
+    public static final class StartEntry {
+        public final int index;
+        public final boolean isFirst;
+        public final boolean isLatest;
+        public final String whenLabel;
+        public final String duration;
+        public final String detail;
+        public StartEntry(int index, boolean isFirst, boolean isLatest, String whenLabel, String duration, String detail) {
+            this.index = index; this.isFirst = isFirst; this.isLatest = isLatest;
+            this.whenLabel = whenLabel; this.duration = duration; this.detail = detail;
+        }
+    }
+
+    public static final class BenchViewData {
+        public final String deviceLabel;
+        public final String countsLine;
+        public final int totalMovies;
+        public final int totalStarts;
+        public final java.util.List<String> activeNow;
+        public final java.util.List<MetricRow> healthRows;
+        public final java.util.List<MetricRow> memoryPowerRows;
+        public final java.util.List<MetricRow> libraryTranscodeRows;
+        public final java.util.List<MovieCard> movies;
+        public final java.util.List<ComparisonRow> firstVsLatest;
+        public final java.util.List<ComparisonRow> otherComparisons;
+        public final java.util.List<StartEntry> starts;
+        public final java.util.List<MetricRow> speedTests;
+        public BenchViewData(String deviceLabel, String countsLine, int totalMovies, int totalStarts,
+                             java.util.List<String> activeNow,
+                             java.util.List<MetricRow> healthRows,
+                             java.util.List<MetricRow> memoryPowerRows,
+                             java.util.List<MetricRow> libraryTranscodeRows,
+                             java.util.List<MovieCard> movies,
+                             java.util.List<ComparisonRow> firstVsLatest,
+                             java.util.List<ComparisonRow> otherComparisons,
+                             java.util.List<StartEntry> starts,
+                             java.util.List<MetricRow> speedTests) {
+            this.deviceLabel = deviceLabel; this.countsLine = countsLine;
+            this.totalMovies = totalMovies; this.totalStarts = totalStarts;
+            this.activeNow = activeNow; this.healthRows = healthRows;
+            this.memoryPowerRows = memoryPowerRows; this.libraryTranscodeRows = libraryTranscodeRows;
+            this.movies = movies; this.firstVsLatest = firstVsLatest;
+            this.otherComparisons = otherComparisons; this.starts = starts; this.speedTests = speedTests;
+        }
+    }
+
+    public static BenchViewData buildBenchViewData(Context context, java.util.List<String> activeLines) throws Exception {
+        try { TranscodeLogTracker.scanIfDue(context); } catch (RuntimeException ignored) {}
+        synchronized (LOCK) {
+            JSONArray events = read(file(context, "events"));
+            JSONArray samples = read(file(context, "samples"));
+            JSONArray benchmarks = read(file(context, "benchmarks"));
+            JSONArray reports = read(file(context, "reports"));
+            JSONObject baselines = syncBaselinesLocked(context, events, samples, reports, benchmarks);
+            java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.US);
+
+            java.util.List<MetricRow> healthRows = new java.util.ArrayList<>();
+            java.util.List<MetricRow> memoryPowerRows = new java.util.ArrayList<>();
+            java.util.List<MetricRow> libraryRows = new java.util.ArrayList<>();
+            java.util.List<MovieCard> movieCards = new java.util.ArrayList<>();
+            java.util.List<StartEntry> startEntries = new java.util.ArrayList<>();
+            java.util.List<ComparisonRow> otherComparisons = new java.util.ArrayList<>();
+            java.util.List<MetricRow> speedRows = new java.util.ArrayList<>();
+
+            // Starts + crashes + scans
+            java.util.List<JSONObject> startEvents = new java.util.ArrayList<>();
+            java.util.List<Double> startSecs = new java.util.ArrayList<>();
+            int lmk = 0, crashes = 0, anrs = 0, restarts = 0, ffmpegJobCount = 0;
+            JSONObject lastCore = null, lastScan = null, prevScan = null, lastSplash = null;
+            for (int i = 0; i < events.length(); i++) {
+                JSONObject e = events.optJSONObject(i);
+                if (e == null) continue;
+                String t = e.optString("type", "");
+                if ("startup_http_ready".equals(t) && e.has("totalMs") && !e.isNull("totalMs")) {
+                    startEvents.add(e);
+                    startSecs.add(e.optDouble("totalMs") / 1000.0);
+                } else if ("startup_core_complete".equals(t)) {
+                    lastCore = e;
+                } else if ("library_scan_completed".equals(t)) {
+                    prevScan = lastScan;
+                    lastScan = e;
+                } else if ("splashscreen_post_scan".equals(t)) {
+                    lastSplash = e;
+                } else if ("android_process_exit".equals(t)) {
+                    String r = e.optString("reason", "");
+                    if ("low_memory".equals(r)) lmk++;
+                    else if ("crash".equals(r) || "native_crash".equals(r)) crashes++;
+                    else if ("anr".equals(r)) anrs++;
+                } else if ("restart_scheduled".equals(t) || "native_exit_unexpected".equals(t)) {
+                    restarts++;
+                } else if ("ffmpeg_job_observed".equals(t)) {
+                    ffmpegJobCount++;
+                }
+            }
+
+            if (!startEvents.isEmpty()) {
+                double latestSec = startSecs.get(startSecs.size() - 1);
+                double bestSec = java.util.Collections.min(startSecs);
+                String note = String.format(java.util.Locale.US, "Best %.2fs · %d starts saved", bestSec, startSecs.size());
+                if (lastCore != null) {
+                    note += String.format(java.util.Locale.US, " · Full %.1fs", lastCore.optDouble("msFromLaunch") / 1000.0);
+                }
+                healthRows.add(new MetricRow("Server Start Time",
+                        String.format(java.util.Locale.US, "%.2fs", latestSec), note,
+                        latestSec <= 8.0 ? 1 : (latestSec <= 15.0 ? 0 : 2)));
+                for (int i = startEvents.size() - 1; i >= 0; i--) {
+                    JSONObject se = startEvents.get(i);
+                    boolean fast = se.optBoolean("fastPath", false);
+                    String ctx = se.has("appInForeground") && !se.isNull("appInForeground")
+                            ? (se.optBoolean("appInForeground") ? "Foreground" : "Background")
+                            : "Unknown";
+                    String detail = (fast ? "Fast start" : "Full start") + " · " + ctx;
+                    String ver = nonEmpty(se, "appVersion");
+                    if (!ver.isEmpty()) detail += " · v" + ver;
+                    startEntries.add(new StartEntry(
+                            i + 1, i == 0, i == startEvents.size() - 1,
+                            shortTime(df, se.optLong("timeMs")),
+                            String.format(java.util.Locale.US, "%.2fs", startSecs.get(i)),
+                            detail));
+                }
+                if (startSecs.size() >= 2) {
+                    double prevSec = startSecs.get(startSecs.size() - 2);
+                    double currSec = startSecs.get(startSecs.size() - 1);
+                    otherComparisons.add(new ComparisonRow(
+                            "Start (Prev vs Latest)",
+                            String.format(java.util.Locale.US, "%.2fs", prevSec),
+                            String.format(java.util.Locale.US, "%.2fs", currSec),
+                            formatDeltaSeconds(prevSec, currSec),
+                            "Prev", "Latest",
+                            Math.abs(currSec - prevSec) < 0.05 ? 0 : (currSec < prevSec ? 1 : 2)));
+                }
+            } else {
+                healthRows.add(new MetricRow("Server Start Time", "No starts yet",
+                        "Start the server once to begin tracking", 0));
+            }
+
+            // Health & uptime & power/memory averages
+            int hOk = 0, hTot = 0, idleN = 0, playN = 0, scrOnN = 0, scrOffN = 0, chgOnN = 0, chgOffN = 0;
+            double hSum = 0, idleCpu = 0, playCpu = 0, scrOnCpu = 0, scrOffCpu = 0, pssSum = 0, swapSum = 0, peakTemp = -1;
+            int pssN = 0, swapN = 0;
+            long maxUptime = 0L;
+            JSONObject lastSample = samples.length() > 0 ? samples.optJSONObject(samples.length() - 1) : null;
+            for (int i = 0; i < samples.length(); i++) {
+                JSONObject s = samples.optJSONObject(i);
+                if (s == null) continue;
+                if (s.has("healthHttpStatus") && !s.isNull("healthHttpStatus")) {
+                    hTot++;
+                    if (s.optInt("healthHttpStatus") == 200) hOk++;
+                } else if (s.has("healthProbeError")) hTot++;
+                if (s.has("healthLatencyMs") && !s.isNull("healthLatencyMs")) {
+                    hSum += s.optDouble("healthLatencyMs");
+                }
+                maxUptime = Math.max(maxUptime, s.optLong("uptimeSeconds", 0L));
+                JSONObject jf = s.optJSONObject("jellyfinProcess");
+                double cpu = (jf != null && jf.has("cpuPercentAllCores") && !jf.isNull("cpuPercentAllCores"))
+                        ? jf.optDouble("cpuPercentAllCores") : 0.0;
+                if (s.has("sessionCount") && !s.isNull("sessionCount")) {
+                    if (s.optInt("sessionCount") > 0) { playN++; playCpu += cpu; }
+                    else { idleN++; idleCpu += cpu; }
+                }
+                if (s.has("combinedPssKiB") && !s.isNull("combinedPssKiB")) {
+                    pssSum += s.optDouble("combinedPssKiB") / 1024.0; pssN++;
+                }
+                if (s.has("combinedSwapPssKiB") && !s.isNull("combinedSwapPssKiB")) {
+                    swapSum += s.optDouble("combinedSwapPssKiB") / 1024.0; swapN++;
+                }
+                JSONObject dev = s.optJSONObject("device");
+                if (dev != null) {
+                    if (dev.has("screenInteractive") && !dev.isNull("screenInteractive")) {
+                        if (dev.optBoolean("screenInteractive")) { scrOnN++; scrOnCpu += cpu; }
+                        else { scrOffN++; scrOffCpu += cpu; }
+                    }
+                    if (dev.has("plugged") && !dev.isNull("plugged")) {
+                        if (dev.optBoolean("plugged")) chgOnN++;
+                        else chgOffN++;
+                    }
+                    if (dev.has("batteryTempC") && !dev.isNull("batteryTempC")) {
+                        peakTemp = Math.max(peakTemp, dev.optDouble("batteryTempC"));
+                    }
+                }
+            }
+
+            if (hTot > 0) {
+                double pct = hOk * 100.0 / hTot;
+                double avgMs = hSum / hTot;
+                healthRows.add(new MetricRow("Health Checks",
+                        String.format(java.util.Locale.US, "%d / %d OK (%.0f%%)", hOk, hTot, pct),
+                        String.format(java.util.Locale.US, "Average response %.0f ms · Max uptime %s",
+                                avgMs, formatDurationShort(maxUptime * 1000L)),
+                        pct >= 99.0 ? 1 : 2));
+            } else {
+                healthRows.add(new MetricRow("Health Checks", "Waiting",
+                        "Checks run automatically every minute while server is on", 0));
+            }
+
+            String stabilityVal = crashes == 0 && anrs == 0 && restarts == 0
+                    ? (lmk == 0 ? "Stable (0 issues)" : lmk + " low-RAM kill" + (lmk == 1 ? "" : "s"))
+                    : crashes + " crash · " + anrs + " freeze · " + lmk + " low-RAM";
+            healthRows.add(new MetricRow("Stability", stabilityVal,
+                    "Unexpected restarts: " + restarts,
+                    (crashes > 0 || anrs > 0) ? 3 : (lmk > 0 || restarts > 0 ? 2 : 1)));
+
+            // Memory & power
+            if (lastSample != null && lastSample.has("combinedPssKiB") && !lastSample.isNull("combinedPssKiB")) {
+                double curPss = lastSample.optDouble("combinedPssKiB") / 1024.0;
+                double curSwap = lastSample.optDouble("combinedSwapPssKiB", 0.0) / 1024.0;
+                String note = pssN > 0
+                        ? String.format(java.util.Locale.US, "Average %.0f MB RAM + %.0f MB swap",
+                                pssSum / pssN, swapN > 0 ? swapSum / swapN : 0.0)
+                        : "Fishbowl app + Jellyfin combined";
+                memoryPowerRows.add(new MetricRow("Memory (Latest)",
+                        String.format(java.util.Locale.US, "%.0f MB RAM + %.0f MB swap", curPss, curSwap), note, 0));
+            } else {
+                memoryPowerRows.add(new MetricRow("Memory", "No samples yet",
+                        "Recorded automatically while the server runs", 0));
+            }
+            if (idleN > 0 || playN > 0) {
+                String cpuVal;
+                if (idleN > 0 && playN > 0) {
+                    cpuVal = String.format(java.util.Locale.US, "Idle %.2f%% · Playing %.2f%%",
+                            idleCpu / idleN, playCpu / playN);
+                } else if (idleN > 0) {
+                    cpuVal = String.format(java.util.Locale.US, "Idle %.2f%%", idleCpu / idleN);
+                } else {
+                    cpuVal = String.format(java.util.Locale.US, "Playing %.2f%%", playCpu / playN);
+                }
+                String note = idleN + " min idle · " + playN + " min playing";
+                memoryPowerRows.add(new MetricRow("CPU Usage", cpuVal, note, 0));
+            }
+            if (scrOnN > 0 && scrOffN > 0) {
+                otherComparisons.add(new ComparisonRow(
+                        "CPU (Screen On vs Off)",
+                        String.format(java.util.Locale.US, "%.2f%% (%d min)", scrOnCpu / scrOnN, scrOnN),
+                        String.format(java.util.Locale.US, "%.2f%% (%d min)", scrOffCpu / scrOffN, scrOffN),
+                        String.format(java.util.Locale.US, "%+.2f%% with screen off",
+                                (scrOffCpu / scrOffN) - (scrOnCpu / scrOnN)),
+                        "On", "Off",
+                        0));
+            }
+            Double drain = computeUnpluggedDrainPerHour(samples);
+            String batVal = drain != null ? String.format(java.util.Locale.US, "%.1f%% per hour", drain) : "Need 5+ min unplugged";
+            String batNote = "Unplugged " + chgOffN + " min · Charging " + chgOnN + " min"
+                    + (peakTemp > 0 ? String.format(java.util.Locale.US, " · Peak temp %.1f C", peakTemp) : "");
+            memoryPowerRows.add(new MetricRow("Battery & Temp", batVal, batNote,
+                    peakTemp >= 42.0 ? 2 : 0));
+
+            // Library & transcoding
+            if (lastScan != null) {
+                int scanSec = lastScan.optInt("durationSeconds", 0);
+                String note = lastSplash != null
+                        ? "Splash artwork took " + lastSplash.optInt("durationSeconds", 0) + "s"
+                        : "Automatic or manual scan";
+                libraryRows.add(new MetricRow("Last Library Scan", scanSec + "s", note, scanSec <= 2 ? 1 : 0));
+                if (prevScan != null) {
+                    int p = prevScan.optInt("durationSeconds", 0);
+                    otherComparisons.add(new ComparisonRow("Library Scan (Prev vs Latest)",
+                            p + "s", scanSec + "s", formatDeltaIntSeconds(p, scanSec),
+                            "Prev", "Latest",
+                            scanSec == p ? 0 : (scanSec < p ? 1 : 2)));
+                }
+            } else {
+                libraryRows.add(new MetricRow("Last Library Scan", "None recorded yet",
+                        "Tap Scan Library on Home to measure scan speed", 0));
+            }
+
+            try {
+                com.fishbowl.app.JellyfinEncodingConfig.EncodingOptions enc =
+                        com.fishbowl.app.JellyfinEncodingConfig.loadEncodingConfig(context);
+                boolean hwActive = !com.fishbowl.app.JellyfinEncodingConfig.HW_ACCEL_NONE
+                        .equalsIgnoreCase(enc.hardwareAccelerationType);
+                com.fishbowl.app.core.HardwareAccelerationPolicy.Capabilities caps =
+                        com.fishbowl.app.core.HardwareAccelerationPolicy.probeRuntimeCapabilities(context);
+                String gate = com.fishbowl.app.core.HardwareAccelerationPolicy.gateSummary(caps);
+                libraryRows.add(new MetricRow("Video Transcoding",
+                        hwActive ? "Hardware (" + enc.hardwareAccelerationType + ")" : "Software only",
+                        friendlyHardwareReason(gate),
+                        hwActive ? 1 : 0));
+            } catch (RuntimeException ignored) {}
+
+            TranscodeLogTracker.LogIssueCounts logCounts = TranscodeLogTracker.getCachedLogIssueCounts(context);
+            if (ffmpegJobCount > 0 || logCounts.scannedAtMs > 0L) {
+                String val = ffmpegJobCount + " FFmpeg job" + (ffmpegJobCount == 1 ? "" : "s")
+                        + (logCounts.trakt422Count > 0 ? " · " + logCounts.trakt422Count + " Trakt errors" : "");
+                String note = logCounts.fontDirWarnCount > 0
+                        ? "Font path warnings: " + logCounts.fontDirWarnCount + " (fallback active)"
+                        : "Short jobs do not prove client playback";
+                libraryRows.add(new MetricRow("Runtime Log Notes", val, note,
+                        logCounts.trakt422Count > 0 ? 2 : 0));
+            }
+
+            // All movies (newest first, up to 120)
+            int dpN = 0, dpStall = 0, trN = 0, trStall = 0;
+            for (int i = reports.length() - 1; i >= 0; i--) {
+                JSONObject r = reports.optJSONObject(i);
+                if (r == null) continue;
+                String mode = r.optString("overallMode", "Unknown");
+                int stalls = r.optInt("stallEvents");
+                if ("Direct Play".equals(mode) || "Direct Stream".equals(mode)) { dpN++; dpStall += stalls; }
+                else if ("Transcoding".equals(mode)) { trN++; trStall += stalls; }
+                String title = nonEmpty(r, "mediaTitle", "mediaType");
+                if (title.isEmpty()) title = "Playback session";
+                String verdict = r.optString("verdict", "Tracking");
+                int tone = "Smooth".equals(verdict) ? 1 : (("Throttled".equals(verdict) || "Interrupted".equals(verdict)) ? 3 : 2);
+                String fmt = nonEmpty(r, "formatSummary");
+                String conv = nonEmpty(r, "conversionSummary");
+                if (!conv.isEmpty()) fmt = (fmt.isEmpty() ? "" : fmt + " · ") + "Converted: " + conv;
+                StringBuilder st = new StringBuilder();
+                st.append(formatDurationShort(r.optLong("durationMs")))
+                        .append(" · Stalls: ").append(stalls)
+                        .append(" · Pauses: ").append(r.optInt("pauseEvents"));
+                if (r.optInt("seekEvents") > 0) st.append(" · Seeks: ").append(r.optInt("seekEvents"));
+                StringBuilder devLine = new StringBuilder();
+                devLine.append(shortTime(df, r.optLong("startedAtMs")));
+                String dn = nonEmpty(r, "deviceName", "clientName");
+                if (!dn.isEmpty()) devLine.append(" · ").append(dn);
+                if (r.has("batteryStartPct") && !r.isNull("batteryStartPct")
+                        && r.has("batteryEndPct") && !r.isNull("batteryEndPct")) {
+                    devLine.append(String.format(java.util.Locale.US, " · Battery %.0f%% to %.0f%%",
+                            r.optDouble("batteryStartPct"), r.optDouble("batteryEndPct")));
+                }
+                if (r.has("batteryTempPeakC") && !r.isNull("batteryTempPeakC")) {
+                    devLine.append(String.format(java.util.Locale.US, " · Peak %.1f C", r.optDouble("batteryTempPeakC")));
+                }
+                movieCards.add(new MovieCard(title, shortTime(df, r.optLong("startedAtMs")),
+                        mode + " · " + verdict, fmt, st.toString(), devLine.toString(), tone));
+            }
+            if (dpN > 0 && trN > 0) {
+                otherComparisons.add(new ComparisonRow(
+                        "Direct Play vs Transcoding",
+                        String.format(java.util.Locale.US, "Direct: %.1f stalls avg (%d)", dpStall / (double) dpN, dpN),
+                        String.format(java.util.Locale.US, "Transcode: %.1f stalls avg (%d)", trStall / (double) trN, trN),
+                        dpStall / (double) dpN <= trStall / (double) trN ? "Direct Play smoother" : "Check playback",
+                        "", "",
+                        0));
+            }
+
+            // Speed tests (newest first) + FFmpeg MediaCodec vs SW comparisons
+            java.util.Map<String, Double> latestSwDec = new java.util.LinkedHashMap<>();
+            java.util.Map<String, Double> latestFfHwDec = new java.util.LinkedHashMap<>();
+            JSONObject latestEncHw = null, latestEncSw = null;
+            for (int i = benchmarks.length() - 1; i >= 0; i--) {
+                JSONObject b = benchmarks.optJSONObject(i);
+                if (b == null) continue;
+                String type = b.optString("type", "");
+                if ("codec_inventory".equals(type) || "decode_fixture".equals(type) || "idle_snapshot".equals(type)) continue;
+                if ("completed".equals(b.optString("status")) && b.has("speedX") && !b.isNull("speedX")) {
+                    if ("synthetic_encode".equals(type)) {
+                        String enc = b.optString("encoder", "");
+                        if ("h264_mediacodec".equals(enc) && latestEncHw == null) latestEncHw = b;
+                        else if ("libx264".equals(enc) && latestEncSw == null) latestEncSw = b;
+                    } else {
+                        String be = b.optString("backend", "");
+                        String sc = b.optString("sourceCodec", "");
+                        if ("software".equals(be) && !sc.isEmpty() && !latestSwDec.containsKey(sc)) {
+                            latestSwDec.put(sc, b.optDouble("speedX"));
+                        } else if ("ffmpeg_mediacodec".equals(be) && !sc.isEmpty() && !latestFfHwDec.containsKey(sc)) {
+                            latestFfHwDec.put(sc, b.optDouble("speedX"));
+                        }
+                    }
+                }
+                String label = friendlyCodecTestName(nonEmpty(b, "backend", "type") + " · "
+                        + nonEmpty(b, "encoder", "decoder", "codec", "sourceCodec"));
+                String status = b.optString("status", "unknown");
+                String val = b.has("speedX") && !b.isNull("speedX")
+                        ? String.format(java.util.Locale.US, "%.2fx", b.optDouble("speedX"))
+                        : status.replace('_', ' ');
+                String note = shortTime(df, b.optLong("timeMs"));
+                if (b.has("peakRssKiB") && !b.isNull("peakRssKiB")) {
+                    note += String.format(java.util.Locale.US, " · %.0f MB peak", b.optDouble("peakRssKiB") / 1024.0);
+                }
+                if (b.has("failureCategory") && !b.isNull("failureCategory")) {
+                    note += " · " + b.optString("failureCategory").replace('_', ' ');
+                }
+                int tone = "completed".equals(status) ? 1 : ("failed".equals(status) ? 3 : 0);
+                speedRows.add(new MetricRow(label, val, note, tone));
+            }
+            for (java.util.Map.Entry<String, Double> e : latestFfHwDec.entrySet()) {
+                Double swSpeed = latestSwDec.get(e.getKey());
+                if (swSpeed == null || swSpeed <= 0.0) continue;
+                double hwSpeed = e.getValue();
+                double ratio = hwSpeed / swSpeed;
+                String delta = Math.abs(ratio - 1.0) < 0.01 ? "About equal"
+                        : (ratio > 1.0 ? String.format(java.util.Locale.US, "%.2fx faster", ratio)
+                                       : String.format(java.util.Locale.US, "%.2fx slower", swSpeed / hwSpeed));
+                otherComparisons.add(new ComparisonRow(
+                        e.getKey().toUpperCase(java.util.Locale.US) + " Decode (FFmpeg HW vs SW)",
+                        String.format(java.util.Locale.US, "%.2fx", hwSpeed),
+                        String.format(java.util.Locale.US, "%.2fx", swSpeed),
+                        delta, "HW", "SW", 0));
+            }
+            if (latestEncHw != null && latestEncSw != null) {
+                double hwSp = latestEncHw.optDouble("speedX");
+                double swSp = latestEncSw.optDouble("speedX");
+                double diffMb = (latestEncHw.optDouble("peakRssKiB", 0) - latestEncSw.optDouble("peakRssKiB", 0)) / 1024.0;
+                String delta = swSp > 0.0
+                        ? String.format(java.util.Locale.US, "%.2fx %s%s",
+                                hwSp >= swSp ? hwSp / swSp : swSp / hwSp,
+                                hwSp >= swSp ? "faster" : "slower",
+                                Math.abs(diffMb) >= 1.0 ? String.format(java.util.Locale.US, " · %+.0f MB", diffMb) : "")
+                        : "Compared";
+                otherComparisons.add(new ComparisonRow(
+                        "H264 Encode (FFmpeg HW vs libx264)",
+                        String.format(java.util.Locale.US, "%.2fx", hwSp),
+                        String.format(java.util.Locale.US, "%.2fx", swSp),
+                        delta, "HW", "SW", 0));
+            }
+
+            java.util.List<ComparisonRow> firstVsLatest = buildFirstVsLatestRows(baselines, events, samples, benchmarks, reports);
+            String deviceLabel = Build.MODEL + " · " + chipsetLabel() + " · Android " + Build.VERSION.RELEASE;
+            String countsLine = reports.length() + " movies · " + startEvents.size() + " starts · "
+                    + samples.length() + " min data · " + speedRows.size() + " speed tests";
+            java.util.List<String> safeActive = activeLines != null
+                    ? new java.util.ArrayList<>(activeLines) : java.util.Collections.emptyList();
+
+            return new BenchViewData(deviceLabel, countsLine, reports.length(), startEvents.size(),
+                    safeActive, healthRows, memoryPowerRows, libraryRows, movieCards,
+                    firstVsLatest, otherComparisons, startEntries, speedRows);
+        }
     }
 
     static String compareLatestBenchmarks(JSONArray benchmarks) {
@@ -545,19 +1342,29 @@ public final class DiagnosticHistory {
         appendBucketDelta(sb, "Screen OFF vs ON: ", samples, "screenInteractive", false, true);
         appendBucketDelta(sb, "Battery vs Chg  : ", samples, "plugged", false, true);
 
-        // 4) Hardware vs Software codec decode comparison
+        // 4) Hardware vs Software codec decode and encode comparison (both native probe and FFmpeg MediaCodec)
         if (benchmarks != null && benchmarks.length() > 0) {
             java.util.Map<String, Double> sw = new java.util.LinkedHashMap<>();
             java.util.Map<String, Double> hw = new java.util.LinkedHashMap<>();
+            java.util.Map<String, Double> ffHw = new java.util.LinkedHashMap<>();
+            JSONObject encHw = null, encSw = null;
             for (int i = 0; i < benchmarks.length(); i++) {
                 JSONObject b = benchmarks.optJSONObject(i);
                 if (b == null || !"completed".equals(b.optString("status"))) continue;
                 if (!b.has("speedX") || b.isNull("speedX")) continue;
                 String backend = b.optString("backend", "");
+                String type = b.optString("type", "");
                 String codec = b.optString("sourceCodec", "");
+                if ("synthetic_encode".equals(type)) {
+                    String encoder = b.optString("encoder", "");
+                    if ("h264_mediacodec".equals(encoder)) encHw = b;
+                    else if ("libx264".equals(encoder)) encSw = b;
+                    continue;
+                }
                 if (codec.isEmpty()) continue;
                 if ("software".equals(backend)) sw.put(codec, b.optDouble("speedX"));
                 else if ("android_mediacodec".equals(backend)) hw.put(codec, b.optDouble("speedX"));
+                else if ("ffmpeg_mediacodec".equals(backend)) ffHw.put(codec, b.optDouble("speedX"));
             }
             for (java.util.Map.Entry<String, Double> e : sw.entrySet()) {
                 Double hwSpeed = hw.get(e.getKey());
@@ -565,6 +1372,18 @@ public final class DiagnosticHistory {
                     String line = formatHwVsSwComparison(e.getKey(), hwSpeed, e.getValue());
                     if (!line.isEmpty()) sb.append(line).append('\n');
                 }
+                Double ffHwSpeed = ffHw.get(e.getKey());
+                if (ffHwSpeed != null && e.getValue() > 0.0) {
+                    String line = formatFfmpegHwVsSwComparison("Decode", e.getKey(), ffHwSpeed, e.getValue(), null, null);
+                    if (!line.isEmpty()) sb.append(line).append('\n');
+                }
+            }
+            if (encHw != null && encSw != null) {
+                Double hwRss = encHw.has("peakRssKiB") && !encHw.isNull("peakRssKiB") ? encHw.optDouble("peakRssKiB") : null;
+                Double swRss = encSw.has("peakRssKiB") && !encSw.isNull("peakRssKiB") ? encSw.optDouble("peakRssKiB") : null;
+                String line = formatFfmpegHwVsSwComparison("Encode", "h264",
+                        encHw.optDouble("speedX"), encSw.optDouble("speedX"), hwRss, swRss);
+                if (!line.isEmpty()) sb.append(line).append('\n');
             }
         }
 
@@ -573,6 +1392,32 @@ public final class DiagnosticHistory {
         if (!benchDeltas.isEmpty()) sb.append(benchDeltas);
 
         return sb.toString();
+    }
+
+    static String formatFfmpegHwVsSwComparison(String op, String codec, double hwSpeed, double swSpeed,
+                                               Double hwPeakRssKiB, Double swPeakRssKiB) {
+        if (swSpeed <= 0.0 || hwSpeed <= 0.0 || codec == null || codec.isEmpty()) return "";
+        double ratio = hwSpeed / swSpeed;
+        String label = codec.toUpperCase(java.util.Locale.US);
+        String swName = "Encode".equals(op) ? "libx264" : "FFmpeg SW";
+        String speedClause;
+        if (Math.abs(ratio - 1.0) < 0.01) {
+            speedClause = "equal ~1.00x";
+        } else if (ratio > 1.0) {
+            speedClause = String.format(java.util.Locale.US, "%.2fx faster", ratio);
+        } else {
+            speedClause = String.format(java.util.Locale.US, "%.2fx slower; ratio %.2fx", swSpeed / hwSpeed, ratio);
+        }
+        String rssClause = "";
+        if (hwPeakRssKiB != null && swPeakRssKiB != null && swPeakRssKiB > 0.0) {
+            double diffMb = (hwPeakRssKiB - swPeakRssKiB) / 1024.0;
+            if (Math.abs(diffMb) >= 1.0) {
+                rssClause = String.format(java.util.Locale.US, " · RSS %+.0f MB", diffMb);
+            }
+        }
+        return String.format(java.util.Locale.US,
+                "%s %s FFmpeg MediaCodec vs %s: %.2fx vs %.2fx (%s%s)",
+                op, label, swName, hwSpeed, swSpeed, speedClause, rssClause);
     }
 
     static String formatHwVsSwComparison(String codec, double hwSpeed, double swSpeed) {
@@ -687,6 +1532,7 @@ public final class DiagnosticHistory {
             for (String ring : new String[]{"events", "samples", "benchmarks", "reports"}) {
                 report.put(ring, read(file(context, ring)));
             }
+            report.put("baselines", readObject(file(context, "baselines")));
             return report.toString(2);
         }
     }
@@ -874,6 +1720,9 @@ public final class DiagnosticHistory {
             if (sel.contains(SEC_MOVIES) || sel.contains(SEC_COMPARISONS)) {
                 report.put("reports", read(file(context, "reports")));
             }
+            if (sel.contains(SEC_COMPARISONS)) {
+                report.put("baselines", readObject(file(context, "baselines")));
+            }
             return report.toString(2);
         }
     }
@@ -881,10 +1730,16 @@ public final class DiagnosticHistory {
     public static JSONObject loadDashboardSnapshot(Context context) throws Exception {
         JSONObject snap = new JSONObject();
         synchronized (LOCK) {
-            snap.put("events", read(file(context, "events")));
-            snap.put("samples", read(file(context, "samples")));
-            snap.put("benchmarks", read(file(context, "benchmarks")));
-            snap.put("reports", read(file(context, "reports")));
+            JSONArray events = read(file(context, "events"));
+            JSONArray samples = read(file(context, "samples"));
+            JSONArray benchmarks = read(file(context, "benchmarks"));
+            JSONArray reports = read(file(context, "reports"));
+            JSONObject baselines = syncBaselinesLocked(context, events, samples, reports, benchmarks);
+            snap.put("events", events);
+            snap.put("samples", samples);
+            snap.put("benchmarks", benchmarks);
+            snap.put("reports", reports);
+            snap.put("baselines", baselines);
         }
         put(snap, "chipset", chipsetLabel());
         put(snap, "model", Build.MODEL);
@@ -918,6 +1773,7 @@ public final class DiagnosticHistory {
             JSONArray samples = read(file(context, "samples"));
             JSONArray benchmarks = read(file(context, "benchmarks"));
             JSONArray reports = read(file(context, "reports"));
+            JSONObject baselines = syncBaselinesLocked(context, events, samples, reports, benchmarks);
             java.text.SimpleDateFormat tf = new java.text.SimpleDateFormat("MMM d HH:mm", java.util.Locale.US);
             StringBuilder out = new StringBuilder();
             out.append("CHIPSET: ").append(Build.MODEL).append(" · ").append(chipsetLabel())
@@ -932,11 +1788,11 @@ public final class DiagnosticHistory {
                     out.append("\nPLAYING NOW (AUTO TRACKING)\n");
                     for (String line : activeLines) out.append(line).append('\n');
                 }
-                out.append("\nMOVIE & PLAYBACK REPORTS (latest 10)\n");
+                out.append("\nMOVIE & PLAYBACK REPORTS (all ").append(reports.length()).append(" saved)\n");
             if (reports.length() == 0) {
                 out.append("None yet. Play any movie/episode and it records automatically.\n");
             } else {
-                for (int i = reports.length() - 1; i >= Math.max(0, reports.length() - 10); i--) {
+                for (int i = reports.length() - 1; i >= 0; i--) {
                     JSONObject r = reports.optJSONObject(i);
                     if (r == null) continue;
                     String when = tf.format(new java.util.Date(r.optLong("startedAtMs")));
@@ -1176,21 +2032,34 @@ public final class DiagnosticHistory {
             }
 
             if (sel.contains(SEC_COMPARISONS)) {
+                String firstVsLatest = buildFirstVsLatestText(baselines, events, samples, benchmarks, reports);
+                if (!firstVsLatest.isEmpty()) {
+                    out.append("\nFIRST vs LATEST BASELINE\n").append(firstVsLatest);
+                }
                 String comparisons = buildComparisons(events, samples, benchmarks, reports);
                 if (!comparisons.isEmpty()) {
                     out.append("\nCOMPARISON REPORT\n").append(comparisons);
                 }
 
-                out.append("\nSYNTHETIC BENCHMARK SPEEDS (latest 14; not real playback)\n");
-                if (benchmarks.length() == 0) {
+                int speedTotal = 0;
+                for (int i = 0; i < benchmarks.length(); i++) {
+                    JSONObject item = benchmarks.optJSONObject(i);
+                    if (item == null) continue;
+                    String t = item.optString("type", "");
+                    if (!"codec_inventory".equals(t) && !"decode_fixture".equals(t) && !"idle_snapshot".equals(t)) speedTotal++;
+                }
+                int showCap = Math.min(40, speedTotal);
+                out.append("\nSYNTHETIC BENCHMARK SPEEDS (latest ").append(showCap).append(" of ")
+                        .append(speedTotal).append("; not real playback)\n");
+                if (speedTotal == 0) {
                     out.append("Speed tests pending — stop Jellyfin and tap RUN ALL (or auto-run when cool).\n");
                 } else {
                     int shown = 0;
-                    for (int i = benchmarks.length() - 1; i >= 0 && shown < 14; i--) {
+                    for (int i = benchmarks.length() - 1; i >= 0 && shown < 40; i--) {
                         JSONObject item = benchmarks.optJSONObject(i);
                         if (item == null) continue;
                         String type = item.optString("type", "");
-                        if ("codec_inventory".equals(type) || "decode_fixture".equals(type)) continue;
+                        if ("codec_inventory".equals(type) || "decode_fixture".equals(type) || "idle_snapshot".equals(type)) continue;
                         shown++;
                         out.append(nonEmpty(item, "backend", "type")).append(" · ")
                                 .append(nonEmpty(item, "encoder", "decoder", "codec", "sourceCodec"))

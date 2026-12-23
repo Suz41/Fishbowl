@@ -68,6 +68,13 @@ public class JellyfinServerService extends Service implements JellyfinController
         long now = System.currentTimeMillis();
         if (status.getActive()) {
             int pct = status.getPercent();
+            if (pct >= 100 && !status.isSyncingLibs()
+                    && !com.fishbowl.app.jellyfin.JellyfinLibrarySync.isScanInProgress()) {
+                lastScanNotifPct = Integer.MIN_VALUE;
+                lastScanNotifUpdateMs = 0L;
+                updateNotificationState();
+                return;
+            }
             boolean pctJump = pct >= 0 && lastScanNotifPct >= 0 && Math.abs(pct - lastScanNotifPct) >= 2;
             if (lastScanNotifPct != Integer.MIN_VALUE && !pctJump && (now - lastScanNotifUpdateMs) < 450L) {
                 return;
@@ -975,6 +982,10 @@ public class JellyfinServerService extends Service implements JellyfinController
                 hot = thermal >= 2;
                 String reason = HostMaintenance.observeResources(thermal, ram.getTotalBytes(),
                         ram.getAvailBytes(), lowMemory, android.os.SystemClock.elapsedRealtime());
+                int activeTranscodes = (controller != null && controller.getTranscodeStatus() != null)
+                        ? controller.getTranscodeStatus().activeSessionCount : 0;
+                JellyfinEncodingConfig.evaluateAutoShift(getApplicationContext(), activeTranscodes,
+                        thermal, ram.getTotalBytes(), ram.getAvailBytes(), lowMemory, System.currentTimeMillis());
                 boolean suppressed = HostMaintenance.underPressure();
                 if (suppressed != optionalWorkSuppressed) {
                     optionalWorkSuppressed = suppressed;

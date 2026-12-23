@@ -137,4 +137,17 @@ public class JellyfinEncodingConfigTest {
             tempRoot.delete();
         }
     }
+
+    @Test
+    public void decideAutoShiftTargetAppliesHysteresis() {
+        long mib = 1024L * 1024L;
+        long total = 3500L * mib;
+        assertEquals("sw", JellyfinEncodingConfig.decideAutoShiftTarget(0, total, 300L * mib, false));
+        assertEquals("sw", JellyfinEncodingConfig.decideAutoShiftTarget(3, total, 900L * mib, false));
+        assertEquals("sw", JellyfinEncodingConfig.decideAutoShiftTarget(0, total, 900L * mib, true));
+        assertEquals("", JellyfinEncodingConfig.decideAutoShiftTarget(1, total, 450L * mib, false));
+        assertEquals("", JellyfinEncodingConfig.decideAutoShiftTarget(2, total, 900L * mib, false));
+        assertEquals("hw", JellyfinEncodingConfig.decideAutoShiftTarget(1, total, 600L * mib, false));
+        assertEquals("hw", JellyfinEncodingConfig.decideAutoShiftTarget(0, total, 512L * mib, false));
+    }
 }

@@ -1090,6 +1090,9 @@ public class JellyfinController {
                 try {
                     int removed = com.fishbowl.app.core.HostMaintenance.pruneSegments(AppPaths.getHomeDir(), System.currentTimeMillis());
                     if (removed > 0) Log.i(TAG, "Removed " + removed + " stale transcode files");
+                    long freed = com.fishbowl.app.core.HostMaintenance.pruneUnusedRuntimeArtifacts(
+                            effectiveCtx.getFilesDir(), effectiveCtx.getCacheDir(), System.currentTimeMillis());
+                    if (freed > 0L) Log.i(TAG, "Auto-cleared " + (freed / (1024L * 1024L)) + " MiB of unused runtime/temp files");
                 } catch (Exception ex) { Log.w(TAG, "Transcode cleanup skipped", ex); }
             }
             long freeStorageMb = getAvailableInternalStorageMb();
@@ -1246,7 +1249,7 @@ public class JellyfinController {
             // (e_sqlite3.so, libSkiaSharp.so, etc.) and $PREFIX/opt/jellyfin/lib
             // for ffmpeg shared libraries (libavdevice, libavcodec, etc.)
             NativeRuntimeEnvironment.apply(env, prefixDir, false);
-            NativeRuntimeCandidate.applySafeEnvironment(env, prefixDir);
+            JellyfinEncodingConfig.applyOptInEnv(effectiveCtx, env, prefixDir);
 
             // SSL CA Certificate bundle for .NET SslStream outbound HTTPS connections (TMDb, OMDb, etc.)
             File certFile = new File(prefixDir, "etc/tls/cert.pem");

@@ -148,6 +148,11 @@ public final class TranscodeLogTracker {
             if (parsed != null) {
                 DiagnosticHistory.put(parsed, "dedupKey", dedupKey);
                 DiagnosticHistory.event(context, parsed);
+                String failedHwCodec = detectFailedMediaCodec(parsed);
+                if (!failedHwCodec.isEmpty()) {
+                    com.fishbowl.app.JellyfinEncodingConfig.fallbackToSoftware(
+                            context, failedHwCodec, parsed.optString("failureCategory", "mediacodec_error"));
+                }
             }
             if (SEEN_FILES.size() > 256) SEEN_FILES.clear();
             SEEN_FILES.add(dedupKey);
@@ -226,14 +231,18 @@ public final class TranscodeLogTracker {
         }
         if (cmdLine == null) return null;
 
-        String vcodec = extractFlag(cmdLine, "-codec:v:0", "-codec:v", "-c:v", "-vcodec");
-        String acodec = extractFlag(cmdLine, "-codec:a:0", "-codec:a", "-c:a", "-acodec");
-        String hwaccel = extractFlag(cmdLine, "-hwaccel");
-        String outputFormat = extractFlag(cmdLine, "-f");
-        String audioChannels = extractFlag(cmdLine, "-ac");
-        String audioBitrate = formatBitrate(extractFlag(cmdLine, "-ab", "-b:a"));
-        String hlsTime = extractFlag(cmdLine, "-hls_time");
-        List<Integer> mappedIndices = extractMappedIndices(cmdLine);
+        int inputSplit = cmdLine.indexOf(" -i ");
+        String beforeInput = inputSplit > 0 ? cmdLine.substring(0, inputSplit) : "";
+        String afterInput = inputSplit > 0 ? cmdLine.substring(inputSplit) : cmdLine;
+        String inputVcodec = extractFlag(beforeInput, "-codec:v:0", "-codec:v", "-c:v:0", "-c:v", "-vcodec");
+        String vcodec = extractFlag(afterInput, "-codec:v:0", "-codec:v", "-c:v:0", "-c:v", "-vcodec");
+        String acodec = extractFlag(afterInput, "-codec:a:0", "-codec:a", "-c:a:0", "-c:a", "-acodec");
+        String hwaccel = extractFlag(beforeInput, "-hwaccel");
+        String outputFormat = extractFlag(afterInput, "-f");
+        String audioChannels = extractFlag(afterInput, "-ac");
+        String audioBitrate = formatBitrate(extractFlag(afterInput, "-ab", "-b:a"));
+        String hlsTime = extractFlag(afterInput, "-hls_time");
+        List<Integer> mappedIndices = extractMappedIndices(afterInput);
 
         String sourceVideoCodec = "";
         String sourceAudioCodec = "";
@@ -287,6 +296,7 @@ public final class TranscodeLogTracker {
         DiagnosticHistory.put(obj, "logBytes", fileBytes);
         DiagnosticHistory.put(obj, "sourceVideoCodec", emptyToNull(sourceVideoCodec));
         DiagnosticHistory.put(obj, "sourceAudioCodec", emptyToNull(sourceAudioCodec));
+        DiagnosticHistory.put(obj, "inputVcodec", emptyToNull(inputVcodec));
         DiagnosticHistory.put(obj, "vcodec", emptyToNull(vcodec));
         DiagnosticHistory.put(obj, "acodec", emptyToNull(acodec));
         DiagnosticHistory.put(obj, "hwaccel", hwaccel.isEmpty() ? "none" : hwaccel);
@@ -345,6 +355,15 @@ public final class TranscodeLogTracker {
         return count;
     }
 
+    static String detectFailedMediaCodec(JSONObject parsedJob) {
+        if (parsedJob == null || !"error".equals(parsedJob.optString("exitStatus"))) return "";
+        String inVc = parsedJob.optString("inputVcodec", "").toLowerCase(Locale.US);
+        String outVc = parsedJob.optString("vcodec", "").toLowerCase(Locale.US);
+        if (outVc.endsWith("_mediacodec")) return outVc;
+        if (inVc.endsWith("_mediacodec")) return inVc;
+        return "";
+    }
+
     private static boolean containsFatalFfmpegError(String tail) {
         String lower = tail.toLowerCase(Locale.ROOT);
         return lower.contains("conversion failed")
@@ -354,7 +373,11 @@ public final class TranscodeLogTracker {
                 || lower.contains("unknown decoder")
                 || lower.contains("unknown encoder")
                 || lower.contains("invalid data found")
-                || lower.contains("no output frames");
+                || lower.contains("no output frames")
+                || lower.contains("configure failed")
+                || lower.contains("error while opening")
+                || lower.contains("-542398533")
+                || (lower.contains("mediacodec") && lower.contains("invalid argument"));
     }
 
     private static String extractFlag(String cmdLine, String... flags) {

@@ -6,7 +6,12 @@ import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Identifies the isolated integration candidate without silently enabling hardware.
@@ -14,6 +19,11 @@ import java.util.Map;
  * Archive authenticity remains the responsibility of the existing runtime installer.
  */
 public final class NativeRuntimeCandidate {
+    // Only codecs qualified for real 720p/1080p hardware execution can pass opt-in gating.
+    // VP9 (failed 1080p WebM on SM6450) and AV1 (silent SW fallback on 360p) stay excluded.
+    public static final Set<String> QUALIFIABLE_MEDIACODEC_CODECS = Collections.unmodifiableSet(
+            new LinkedHashSet<>(Arrays.asList("h264_mediacodec", "hevc_mediacodec")));
+
     private NativeRuntimeCandidate() {}
 
     public static boolean hasMediaCodecBackend(File prefix) {
@@ -23,13 +33,33 @@ public final class NativeRuntimeCandidate {
                 new File(server, "MediaBrowser.Controller.dll"));
     }
 
+    public static String sanitizeOptInAllowlist(String rawCsv) {
+        if (rawCsv == null || rawCsv.trim().isEmpty()) return "";
+        Set<String> kept = new LinkedHashSet<>();
+        for (String part : rawCsv.split(",")) {
+            String clean = part.trim().toLowerCase(Locale.US);
+            if (QUALIFIABLE_MEDIACODEC_CODECS.contains(clean)) {
+                kept.add(clean);
+            }
+        }
+        return String.join(",", kept);
+    }
+
     public static void applySafeEnvironment(Map<String, String> env, File prefix) {
-        // Prevent stale or inherited shell settings from enabling an unqualified backend.
+        applyEnvironment(env, prefix, false, "", "");
+    }
+
+    public static boolean applyEnvironment(Map<String, String> env, File prefix,
+                                           boolean allowOptIn,
+                                           String verifiedDecodersCsv,
+                                           String verifiedEncodersCsv) {
+        // Always strip stale or inherited shell settings first (fail-closed).
         env.remove("FISHBOWL_MEDIACODEC_VERIFIED");
         env.remove("FISHBOWL_MEDIACODEC_DECODERS");
         env.remove("FISHBOWL_MEDIACODEC_ENCODERS");
         env.remove("FISHBOWL_SQLITE_EXPECTED_VERSION");
-        if (prefix != null && hasMediaCodecBackend(prefix)) {
+        boolean backendPresent = prefix != null && hasMediaCodecBackend(prefix);
+        if (backendPresent) {
             File lib = new File(prefix, "lib");
             if (matches(new File(lib, ".fishbowl-sqlite-3.55.0"),
                     new File(lib, "libe_sqlite3.so"))) {
@@ -37,6 +67,17 @@ public final class NativeRuntimeCandidate {
                 env.put("FISHBOWL_SQLITE_EXPECTED_VERSION", "3.55.0");
             }
         }
+        if (allowOptIn && backendPresent) {
+            String safeDec = sanitizeOptInAllowlist(verifiedDecodersCsv);
+            String safeEnc = sanitizeOptInAllowlist(verifiedEncodersCsv);
+            if (!safeDec.isEmpty() || !safeEnc.isEmpty()) {
+                env.put("FISHBOWL_MEDIACODEC_VERIFIED", "1");
+                if (!safeDec.isEmpty()) env.put("FISHBOWL_MEDIACODEC_DECODERS", safeDec);
+                if (!safeEnc.isEmpty()) env.put("FISHBOWL_MEDIACODEC_ENCODERS", safeEnc);
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean matches(File marker, File binary) {

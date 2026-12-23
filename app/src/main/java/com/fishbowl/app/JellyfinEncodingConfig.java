@@ -21,11 +21,294 @@ public final class JellyfinEncodingConfig {
     private static final String TAG = "JellyfinEncodingConfig";
     private static final String PREF_NAME = "fishbowl_transcoding";
     private static final String KEY_LEGACY_MOBILE_MIGRATED = "mobile_playback_defaults_v1";
+    private static final String KEY_EXP_MC_ENABLED = "exp_mc_enabled";
+    private static final String KEY_EXP_MC_DECODERS = "exp_mc_decoders";
+    private static final String KEY_EXP_MC_ENCODERS = "exp_mc_encoders";
+    private static final String KEY_EXP_MC_FFMPEG_SIG = "exp_mc_ffmpeg_sig";
+    private static final String KEY_EXP_MC_VERIFIED_AT = "exp_mc_verified_at_ms";
+    private static final String KEY_LAST_HW_FALLBACK = "last_hw_fallback_reason";
+    private static final String KEY_SHIFT_MODE = "transcode_shift_mode";
+    private static final String KEY_LAST_SHIFT_MS = "transcode_last_shift_ms";
+    private static final String KEY_LAST_SHIFT_NOTE = "transcode_last_shift_note";
+    private static final long AUTO_SHIFT_COOLDOWN_MS = 180_000L;
+    private static final long AUTO_DOWNSHIFT_FREE_BYTES = 384L * 1024L * 1024L;
+    private static final long AUTO_UPSHIFT_FREE_BYTES = 512L * 1024L * 1024L;
+
+    public static final String SHIFT_AUTO = "auto";
+    public static final String SHIFT_HW = "hw";
+    public static final String SHIFT_SW = "sw";
 
     public static final String MODE_AUTO = "auto";
     public static final String HW_ACCEL_NONE = "none";
     public static final String HW_ACCEL_MEDIACODEC = "mediacodec";
     public static final String HW_ACCEL_V4L2M2M = "v4l2m2m";
+
+    public static String getShiftMode(Context context) {
+        if (context == null) return SHIFT_SW;
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        String saved = prefs.getString(KEY_SHIFT_MODE, "");
+        if (SHIFT_AUTO.equals(saved) || SHIFT_HW.equals(saved) || SHIFT_SW.equals(saved)) {
+            return saved;
+        }
+        return prefs.getBoolean(KEY_EXP_MC_ENABLED, false) ? SHIFT_HW : SHIFT_SW;
+    }
+
+    public static String getLastShiftNote(Context context) {
+        if (context == null) return "";
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_SHIFT_NOTE, "");
+    }
+
+    public static boolean isVerifiedForCurrentFfmpeg(Context context) {
+        if (context == null) return false;
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        if (!com.fishbowl.app.core.NativeRuntimeCandidate.hasMediaCodecBackend(AppPaths.getPrefixDir())) {
+            return false;
+        }
+        String storedSig = prefs.getString(KEY_EXP_MC_FFMPEG_SIG, "");
+        String currentSig = com.fishbowl.app.core.HardwareAccelerationPolicy.ffmpegSignature(AppPaths.getFfmpegBinary());
+        if (storedSig.isEmpty() || !storedSig.equals(currentSig)) return false;
+        String dec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_DECODERS, ""));
+        String enc = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_ENCODERS, ""));
+        return !dec.isEmpty() || !enc.isEmpty();
+    }
+
+    public static synchronized boolean setManualSoftwareMode(Context context) {
+        if (context == null) return false;
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+                .putString(KEY_SHIFT_MODE, SHIFT_SW)
+                .putBoolean(KEY_EXP_MC_ENABLED, false)
+                .putString("hw_accel_mode", HW_ACCEL_NONE)
+                .putString(KEY_LAST_SHIFT_NOTE, "Manual software mode")
+                .apply();
+        EncodingOptions opts = loadEncodingConfig(context);
+        opts.hardwareAccelerationType = HW_ACCEL_NONE;
+        opts.enableHardwareEncoding = false;
+        boolean ok = saveEncodingXml(opts);
+        com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
+        return ok;
+    }
+
+    public static synchronized boolean setShiftModeWithVerified(
+            Context context, String shiftMode,
+            com.fishbowl.app.core.HardwareAccelerationPolicy.SelfCheckResult check) {
+        if (context == null) return false;
+        String target = SHIFT_AUTO.equals(shiftMode) ? SHIFT_AUTO : SHIFT_HW;
+        if (check != null && check.hasAnyVerified()) {
+            if (!enableVerifiedMediaCodec(context, check)) return false;
+        } else if (!isVerifiedForCurrentFfmpeg(context)) {
+            return false;
+        }
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+                .putString(KEY_SHIFT_MODE, target)
+                .putBoolean(KEY_EXP_MC_ENABLED, true)
+                .putString("hw_accel_mode", HW_ACCEL_MEDIACODEC)
+                .putString(KEY_LAST_SHIFT_NOTE, SHIFT_AUTO.equals(target) ? "Auto mode active (HW when healthy)" : "Manual hardware mode")
+                .apply();
+        EncodingOptions opts = loadEncodingConfig(context);
+        String enc = prefs.getString(KEY_EXP_MC_ENCODERS, "");
+        opts.hardwareAccelerationType = HW_ACCEL_MEDIACODEC;
+        opts.enableHardwareEncoding = !enc.isEmpty();
+        opts.allowHevcEncoding = enc.contains("hevc_mediacodec");
+        boolean ok = saveEncodingXml(opts);
+        com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
+        return ok;
+    }
+
+    /**
+     * Pure hysteresis decision for AUTO shifting between HW (mediacodec) and SW (none).
+     * Returns "sw", "hw", or "" (hold current mode to avoid flapping).
+     */
+    static String decideAutoShiftTarget(int thermalStatus, long totalRamBytes, long availRamBytes, boolean lowMemory) {
+        if (lowMemory || thermalStatus >= 3
+                || (totalRamBytes > 0L && availRamBytes >= 0L && availRamBytes < AUTO_DOWNSHIFT_FREE_BYTES)) {
+            return SHIFT_SW;
+        }
+        boolean cool = thermalStatus < 0 || thermalStatus <= 1;
+        boolean ramHealthy = availRamBytes < 0L || availRamBytes >= AUTO_UPSHIFT_FREE_BYTES;
+        if (cool && ramHealthy) {
+            return SHIFT_HW;
+        }
+        return "";
+    }
+
+    public static synchronized String evaluateAutoShift(Context context, int activeTranscodeCount,
+                                                        int thermalStatus, long totalRamBytes,
+                                                        long availRamBytes, boolean lowMemory, long nowMs) {
+        if (context == null || activeTranscodeCount > 0) return "";
+        if (!SHIFT_AUTO.equals(getShiftMode(context))) return "";
+        if (!isVerifiedForCurrentFfmpeg(context)) return "";
+
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        long lastShiftMs = prefs.getLong(KEY_LAST_SHIFT_MS, 0L);
+        if (lastShiftMs > 0L && nowMs - lastShiftMs < AUTO_SHIFT_COOLDOWN_MS) return "";
+
+        String desired = decideAutoShiftTarget(thermalStatus, totalRamBytes, availRamBytes, lowMemory);
+        if (desired.isEmpty()) return "";
+
+        EncodingOptions opts = loadEncodingConfig(context);
+        boolean currentlyHw = HW_ACCEL_MEDIACODEC.equalsIgnoreCase(opts.hardwareAccelerationType);
+        if (SHIFT_SW.equals(desired) && !currentlyHw) return "";
+        if (SHIFT_HW.equals(desired) && currentlyHw) return "";
+
+        String stamp = new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(nowMs));
+        String reason = SHIFT_SW.equals(desired)
+                ? (lowMemory || (availRamBytes >= 0L && availRamBytes < AUTO_DOWNSHIFT_FREE_BYTES) ? "low RAM" : "high heat")
+                : "healthy RAM & temp";
+        String note = stamp + " · Auto shifted to " + desired.toUpperCase(Locale.US) + " (" + reason + ")";
+        String enc = prefs.getString(KEY_EXP_MC_ENCODERS, "");
+        opts.hardwareAccelerationType = SHIFT_HW.equals(desired) ? HW_ACCEL_MEDIACODEC : HW_ACCEL_NONE;
+        opts.enableHardwareEncoding = SHIFT_HW.equals(desired) && !enc.isEmpty();
+        opts.allowHevcEncoding = SHIFT_HW.equals(desired) && enc.contains("hevc_mediacodec");
+        if (!saveEncodingXml(opts)) return "";
+
+        prefs.edit()
+                .putLong(KEY_LAST_SHIFT_MS, nowMs)
+                .putString(KEY_LAST_SHIFT_NOTE, note)
+                .putString("hw_accel_mode", opts.hardwareAccelerationType)
+                .apply();
+        com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
+        org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("transcode_mode_shifted");
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "target", desired);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "reason", reason);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(context, evt);
+        Log.i(TAG, note);
+        return desired;
+    }
+
+    public static boolean isOptInMediaCodecActive(Context context) {
+        if (context == null) return false;
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_EXP_MC_ENABLED, false)) return false;
+        File prefix = AppPaths.getPrefixDir();
+        if (!com.fishbowl.app.core.NativeRuntimeCandidate.hasMediaCodecBackend(prefix)) return false;
+        String storedSig = prefs.getString(KEY_EXP_MC_FFMPEG_SIG, "");
+        String currentSig = com.fishbowl.app.core.HardwareAccelerationPolicy.ffmpegSignature(AppPaths.getFfmpegBinary());
+        if (storedSig.isEmpty() || !storedSig.equals(currentSig)) return false;
+        String dec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_DECODERS, ""));
+        String enc = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_ENCODERS, ""));
+        return !dec.isEmpty() || !enc.isEmpty();
+    }
+
+    public static String getVerifiedMediaCodecSummary(Context context) {
+        if (context == null) return "";
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        String dec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_DECODERS, ""));
+        String enc = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_ENCODERS, ""));
+        if (dec.isEmpty() && enc.isEmpty()) return "none";
+        return "dec=" + (dec.isEmpty() ? "none" : dec) + " · enc=" + (enc.isEmpty() ? "none" : enc);
+    }
+
+    public static String getLastHwFallbackReason(Context context) {
+        if (context == null) return "";
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_HW_FALLBACK, "");
+    }
+
+    public static boolean applyOptInEnv(Context context, java.util.Map<String, String> env, File prefix) {
+        if (context == null) {
+            com.fishbowl.app.core.NativeRuntimeCandidate.applySafeEnvironment(env, prefix);
+            return false;
+        }
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        boolean active = isOptInMediaCodecActive(context);
+        String dec = active ? prefs.getString(KEY_EXP_MC_DECODERS, "") : "";
+        String enc = active ? prefs.getString(KEY_EXP_MC_ENCODERS, "") : "";
+        boolean enabled = com.fishbowl.app.core.NativeRuntimeCandidate.applyEnvironment(env, prefix, active, dec, enc);
+        if (!enabled && prefs.getBoolean(KEY_EXP_MC_ENABLED, false)) {
+            Log.w(TAG, "Opt-in MediaCodec invalidated (runtime/ffmpeg changed); falling back to software.");
+            fallbackToSoftware(context, "mediacodec", "runtime_or_ffmpeg_changed");
+        }
+        return enabled;
+    }
+
+    public static synchronized boolean enableVerifiedMediaCodec(
+            Context context, com.fishbowl.app.core.HardwareAccelerationPolicy.SelfCheckResult check) {
+        if (context == null || check == null || !check.hasAnyVerified()) return false;
+        String dec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                String.join(",", check.verifiedDecoders));
+        String enc = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                String.join(",", check.verifiedEncoders));
+        if (dec.isEmpty() && enc.isEmpty()) return false;
+        if (!com.fishbowl.app.core.NativeRuntimeCandidate.hasMediaCodecBackend(AppPaths.getPrefixDir())) {
+            return false;
+        }
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+                .putBoolean(KEY_EXP_MC_ENABLED, true)
+                .putString(KEY_EXP_MC_DECODERS, dec)
+                .putString(KEY_EXP_MC_ENCODERS, enc)
+                .putString(KEY_EXP_MC_FFMPEG_SIG, check.ffmpegSignature)
+                .putLong(KEY_EXP_MC_VERIFIED_AT, System.currentTimeMillis())
+                .remove(KEY_LAST_HW_FALLBACK)
+                .putString("hw_accel_mode", HW_ACCEL_MEDIACODEC)
+                .apply();
+        EncodingOptions opts = loadEncodingConfig(context);
+        opts.hardwareAccelerationType = HW_ACCEL_MEDIACODEC;
+        opts.enableHardwareEncoding = !enc.isEmpty();
+        opts.allowHevcEncoding = enc.contains("hevc_mediacodec");
+        saveEncodingXml(opts);
+        com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
+        Log.i(TAG, "Enabled opt-in MediaCodec (dec=" + dec + ", enc=" + enc + "). Restart server to apply env.");
+        return true;
+    }
+
+    public static synchronized void disableMediaCodec(Context context) {
+        if (context == null) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+                .putBoolean(KEY_EXP_MC_ENABLED, false)
+                .putString("hw_accel_mode", HW_ACCEL_NONE)
+                .apply();
+        EncodingOptions opts = loadEncodingConfig(context);
+        opts.hardwareAccelerationType = HW_ACCEL_NONE;
+        opts.enableHardwareEncoding = false;
+        saveEncodingXml(opts);
+        com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
+    }
+
+    /**
+     * Fail-closed automatic fallback when a real MediaCodec transcode/decode fails at runtime.
+     * Switches encoding.xml back to software and disables opt-in until re-verified.
+     */
+    public static synchronized void fallbackToSoftware(Context context, String failingCodec, String reason) {
+        if (context == null) return;
+        String safeCodec = (failingCodec == null || failingCodec.isEmpty()) ? "mediacodec" : failingCodec;
+        String safeReason = (reason == null || reason.isEmpty()) ? "runtime_error" : reason;
+        String stamp = new java.text.SimpleDateFormat("MMM d HH:mm", Locale.US).format(new java.util.Date());
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        boolean wasActive = prefs.getBoolean(KEY_EXP_MC_ENABLED, false);
+        EncodingOptions opts = loadEncodingConfig(context);
+        boolean xmlWasHw = HW_ACCEL_MEDIACODEC.equalsIgnoreCase(opts.hardwareAccelerationType);
+        prefs.edit()
+                .putBoolean(KEY_EXP_MC_ENABLED, false)
+                .putString(KEY_EXP_MC_DECODERS, "")
+                .putString(KEY_EXP_MC_ENCODERS, "")
+                .putString(KEY_LAST_HW_FALLBACK, stamp + " · " + safeCodec + " (" + safeReason + ")")
+                .putString("hw_accel_mode", HW_ACCEL_NONE)
+                .apply();
+        if (xmlWasHw) {
+            opts.hardwareAccelerationType = HW_ACCEL_NONE;
+            opts.enableHardwareEncoding = false;
+            saveEncodingXml(opts);
+        }
+        com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
+        if (wasActive || xmlWasHw) {
+            org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("hw_fallback_to_sw");
+            com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "codec", safeCodec);
+            com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "reason", safeReason);
+            com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(context, evt);
+            Log.w(TAG, "Auto-fell back from " + safeCodec + " to software: " + safeReason);
+        }
+    }
 
     public static final class EncodingOptions {
         public String hardwareAccelerationType = HW_ACCEL_NONE;

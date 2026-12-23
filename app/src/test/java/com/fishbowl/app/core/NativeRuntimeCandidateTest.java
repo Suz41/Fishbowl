@@ -79,4 +79,34 @@ public class NativeRuntimeCandidateTest {
         assertNull(env.get("FISHBOWL_MEDIACODEC_VERIFIED"));
         assertEquals("3.55.0", env.get("FISHBOWL_SQLITE_EXPECTED_VERSION"));
     }
+
+    @Test
+    public void applyEnvironmentOptInAllowsOnlyQualifiedH264AndHevc() throws Exception {
+        File prefix = temp.newFolder("prefix_optin");
+        File jfDir = new File(prefix, "lib/jellyfin");
+        assertTrue(jfDir.mkdirs());
+        byte[] dllBytes = "ctrl-optin".getBytes(StandardCharsets.UTF_8);
+        Files.write(new File(jfDir, "MediaBrowser.Controller.dll").toPath(), dllBytes);
+        Files.write(new File(jfDir, ".fishbowl-mediacodec-backend").toPath(),
+                (sha256Hex(dllBytes) + "\n").getBytes(StandardCharsets.US_ASCII));
+
+        assertEquals("h264_mediacodec,hevc_mediacodec",
+                NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                        "h264_mediacodec, vp9_mediacodec, hevc_mediacodec, av1_mediacodec, bogus"));
+
+        Map<String, String> env = new HashMap<>();
+        assertTrue(NativeRuntimeCandidate.applyEnvironment(
+                env, prefix, true,
+                "h264_mediacodec,vp9_mediacodec,hevc_mediacodec,av1_mediacodec",
+                "h264_mediacodec,vp9_mediacodec"));
+        assertEquals("1", env.get("FISHBOWL_MEDIACODEC_VERIFIED"));
+        assertEquals("h264_mediacodec,hevc_mediacodec", env.get("FISHBOWL_MEDIACODEC_DECODERS"));
+        assertEquals("h264_mediacodec", env.get("FISHBOWL_MEDIACODEC_ENCODERS"));
+
+        // Opt-in with only disallowed codecs (vp9/av1) stays disabled (fail-closed)
+        Map<String, String> blocked = new HashMap<>();
+        assertFalse(NativeRuntimeCandidate.applyEnvironment(
+                blocked, prefix, true, "vp9_mediacodec,av1_mediacodec", ""));
+        assertNull(blocked.get("FISHBOWL_MEDIACODEC_VERIFIED"));
+    }
 }

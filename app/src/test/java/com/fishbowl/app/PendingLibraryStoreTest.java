@@ -121,6 +121,21 @@ public class PendingLibraryStoreTest {
     }
 
     @Test
+    public void isScanActiveState_onlyTrueWhileInProgress() {
+        assertTrue(PendingLibraryStore.isScanActiveState(com.fishbowl.app.jellyfin.JellyfinLibrarySync.ScanState.PREFLIGHT));
+        assertTrue(PendingLibraryStore.isScanActiveState(com.fishbowl.app.jellyfin.JellyfinLibrarySync.ScanState.RUNNING));
+        assertTrue(PendingLibraryStore.isScanActiveState(com.fishbowl.app.jellyfin.JellyfinLibrarySync.ScanState.RECONCILING));
+        assertFalse(PendingLibraryStore.isScanActiveState(com.fishbowl.app.jellyfin.JellyfinLibrarySync.ScanState.IDLE));
+        assertFalse(PendingLibraryStore.isScanActiveState(com.fishbowl.app.jellyfin.JellyfinLibrarySync.ScanState.COMPLETED));
+        assertFalse(PendingLibraryStore.isScanActiveState(com.fishbowl.app.jellyfin.JellyfinLibrarySync.ScanState.FAILED));
+        assertFalse(PendingLibraryStore.isScanActiveState(com.fishbowl.app.jellyfin.JellyfinLibrarySync.ScanState.CANCELLED));
+        assertFalse(PendingLibraryStore.isScanActiveState(com.fishbowl.app.jellyfin.JellyfinLibrarySync.ScanState.AUTH_REQUIRED));
+        assertFalse(PendingLibraryStore.isScanActiveState(com.fishbowl.app.jellyfin.JellyfinLibrarySync.ScanState.SERVER_OFFLINE));
+        assertFalse(PendingLibraryStore.isScanActiveState(com.fishbowl.app.jellyfin.JellyfinLibrarySync.ScanState.BLOCKED_OFFLINE_STORAGE));
+        assertFalse(PendingLibraryStore.isScanActiveState(null));
+    }
+
+    @Test
     public void readLocalDiskLibraries_parsesMultiPathOptionsAndMblink() throws Exception {
         File rootDefault = tempFolder.newFolder("default");
         File moviesDir = new File(rootDefault, "Movies");

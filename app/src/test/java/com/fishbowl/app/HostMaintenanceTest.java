@@ -116,6 +116,45 @@ public class HostMaintenanceTest {
         assertTrue(keep.exists());
     }
 
+    @Test public void pruneUnusedRuntimeArtifactsRemovesOnlyStaticAndStaleTempFiles() throws Exception {
+        long now = System.currentTimeMillis();
+        File filesDir = temp.newFolder("files");
+        File cacheDir = temp.newFolder("cache");
+        File usrLib = new File(filesDir, "usr/lib/dotnet/shared");
+        assertTrue(usrLib.mkdirs());
+        File staticArchive = new File(usrLib, "libcoreclr_static.a");
+        File sharedSo = new File(usrLib, "libcoreclr.so");
+        File manualBak = new File(filesDir, "usr.orig_p65");
+        assertTrue(manualBak.mkdirs());
+        File bakFile = new File(manualBak, "keep.so");
+        File oldStage = new File(filesDir, "usr.staging_old");
+        assertTrue(oldStage.mkdirs());
+        File oldStageFile = new File(oldStage, "half.bin");
+        File exportDir = new File(cacheDir, "diagnostic-exports");
+        assertTrue(exportDir.mkdirs());
+        File oldZip = new File(exportDir, "old.zip");
+        File newZip = new File(exportDir, "new.zip");
+
+        Files.write(staticArchive.toPath(), new byte[100]);
+        Files.write(sharedSo.toPath(), new byte[50]);
+        Files.write(bakFile.toPath(), new byte[50]);
+        Files.write(oldStageFile.toPath(), new byte[40]);
+        Files.write(oldZip.toPath(), new byte[30]);
+        Files.write(newZip.toPath(), new byte[30]);
+        assertTrue(oldStage.setLastModified(now - 7_200_000L));
+        assertTrue(oldZip.setLastModified(now - 90_000_000L));
+        assertTrue(newZip.setLastModified(now - 1_000L));
+
+        long freed = HostMaintenance.pruneUnusedRuntimeArtifacts(filesDir, cacheDir, now);
+        assertEquals(170L, freed);
+        assertFalse(staticArchive.exists());
+        assertFalse(oldStage.exists());
+        assertFalse(oldZip.exists());
+        assertTrue(sharedSo.exists());
+        assertTrue(bakFile.exists());
+        assertTrue(newZip.exists());
+    }
+
     @Test public void transcodeCountExpiresWhenSessionPollingFails() {
         JellyfinController controller = JellyfinController.getInstance();
         controller.recordTranscodes(2);

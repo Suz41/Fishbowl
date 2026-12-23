@@ -230,6 +230,112 @@ public final class HardwareAccelerationPolicy {
     private static volatile Capabilities cachedCaps;
     private static volatile long cachedAtMs;
 
+    public static final class SelfCheckResult {
+        public final Set<String> verifiedDecoders;
+        public final Set<String> verifiedEncoders;
+        public final String ffmpegSignature;
+        public final String summary;
+
+        public SelfCheckResult(Set<String> verifiedDecoders, Set<String> verifiedEncoders,
+                               String ffmpegSignature, String summary) {
+            this.verifiedDecoders = Collections.unmodifiableSet(new HashSet<>(verifiedDecoders));
+            this.verifiedEncoders = Collections.unmodifiableSet(new HashSet<>(verifiedEncoders));
+            this.ffmpegSignature = ffmpegSignature == null ? "" : ffmpegSignature;
+            this.summary = summary == null ? "" : summary;
+        }
+
+        public boolean hasAnyVerified() {
+            return !verifiedDecoders.isEmpty() || !verifiedEncoders.isEmpty();
+        }
+    }
+
+    public static String ffmpegSignature(File ffmpeg) {
+        if (ffmpeg == null || !ffmpeg.isFile()) return "";
+        return ffmpeg.lastModified() + ":" + ffmpeg.length();
+    }
+
+    public static void invalidateCapabilitiesCache() {
+        cachedCaps = null;
+        cachedAtMs = 0L;
+    }
+
+    /**
+     * Runs a bounded 720p30 NDK MediaCodec encode+decode check for H.264 and HEVC only.
+     * Rejects software Codec2 fallbacks (e.g. c2.android.*) so only real hardware passes.
+     */
+    public static SelfCheckResult runMediaCodecSelfCheck(Context context) {
+        File prefix = AppPaths.getPrefixDir();
+        File ffmpeg = AppPaths.getFfmpegBinary();
+        if (!NativeRuntimeCandidate.hasMediaCodecBackend(prefix)) {
+            return new SelfCheckResult(Collections.emptySet(), Collections.emptySet(), "",
+                    "Installed Jellyfin runtime lacks MediaCodec backend.");
+        }
+        if (ffmpeg == null || !ffmpeg.isFile() || !ffmpeg.canExecute()) {
+            return new SelfCheckResult(Collections.emptySet(), Collections.emptySet(), "",
+                    "FFmpeg binary not executable.");
+        }
+        File tempDir = new File(context.getCacheDir(), "mc-selfcheck");
+        if (!tempDir.isDirectory() && !tempDir.mkdirs()) {
+            return new SelfCheckResult(Collections.emptySet(), Collections.emptySet(), "",
+                    "Could not create temp directory for self-check.");
+        }
+
+        Set<String> okDec = new java.util.LinkedHashSet<>();
+        Set<String> okEnc = new java.util.LinkedHashSet<>();
+        StringBuilder notes = new StringBuilder();
+        try {
+            for (String shortName : new String[]{"h264", "hevc"}) {
+                String codec = shortName + "_mediacodec";
+                File clip = new File(tempDir, "probe_" + shortName + ".mp4");
+                if (clip.exists()) clip.delete();
+                String encOut = runFfmpegArgs(ffmpeg, prefix, 12_000L,
+                        "-hide_banner", "-y",
+                        "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=1",
+                        "-frames:v", "30",
+                        "-pix_fmt", "nv12",
+                        "-c:v", codec, "-ndk_codec", "1", "-b:v", "2500k",
+                        clip.getAbsolutePath());
+                boolean encFallbackSw = mentionsSoftwareMediaCodecFallback(encOut);
+                boolean encOk = clip.isFile() && clip.length() > 1024L && !encFallbackSw
+                        && !encOut.toLowerCase(Locale.US).contains("conversion failed");
+                if (encOk) okEnc.add(codec);
+
+                if (clip.isFile() && clip.length() > 1024L) {
+                    String decOut = runFfmpegArgs(ffmpeg, prefix, 10_000L,
+                            "-hide_banner",
+                            "-c:v", codec, "-ndk_codec", "1",
+                            "-i", clip.getAbsolutePath(),
+                            "-f", "null", "-");
+                    boolean decFallbackSw = mentionsSoftwareMediaCodecFallback(decOut);
+                    boolean decOk = !decFallbackSw
+                            && !decOut.toLowerCase(Locale.US).contains("conversion failed")
+                            && !decOut.toLowerCase(Locale.US).contains("error while decoding")
+                            && !decOut.toLowerCase(Locale.US).contains("unknown decoder")
+                            && decOut.contains("frame=");
+                    if (decOk) okDec.add(codec);
+                }
+                if (clip.exists()) clip.delete();
+                if (notes.length() > 0) notes.append(" · ");
+                notes.append(shortName.toUpperCase(Locale.US))
+                        .append(" dec:").append(okDec.contains(codec) ? "OK" : "FAIL")
+                        .append("/enc:").append(okEnc.contains(codec) ? "OK" : "FAIL");
+            }
+        } finally {
+            File[] leftover = tempDir.listFiles();
+            if (leftover != null) {
+                for (File f : leftover) f.delete();
+            }
+            tempDir.delete();
+        }
+        return new SelfCheckResult(okDec, okEnc, ffmpegSignature(ffmpeg), notes.toString());
+    }
+
+    static boolean mentionsSoftwareMediaCodecFallback(String ffmpegOutput) {
+        if (ffmpegOutput == null || ffmpegOutput.isEmpty()) return false;
+        String lower = ffmpegOutput.toLowerCase(Locale.US);
+        return lower.contains("c2.android.") || lower.contains("omx.google.");
+    }
+
     public static Capabilities probeRuntimeCapabilities(Context context) {
         long now = System.currentTimeMillis();
         Capabilities existing = cachedCaps;
@@ -259,13 +365,69 @@ public final class HardwareAccelerationPolicy {
             ffEnc = parseFfmpegMediaCodecCodecs(runFfmpegFlag(ffmpeg, "-encoders"));
         }
 
-        // Only a matching patched assembly can report backend support. This does NOT enable it.
+        boolean backend = NativeRuntimeCandidate.hasMediaCodecBackend(AppPaths.getPrefixDir());
+        boolean optedInVerified = false;
+        try {
+            if (backend && context != null) {
+                optedInVerified = com.fishbowl.app.JellyfinEncodingConfig.isOptInMediaCodecActive(context);
+            }
+        } catch (Throwable ignored) {}
         Capabilities result = new Capabilities(
                 androidDec, androidEnc, ffDec, ffEnc,
-                NativeRuntimeCandidate.hasMediaCodecBackend(AppPaths.getPrefixDir()), false, false);
+                backend, optedInVerified, false);
         cachedCaps = result;
         cachedAtMs = now;
         return result;
+    }
+
+    private static String runFfmpegArgs(File ffmpeg, File prefix, long timeoutMs, String... args) {
+        Process p = null;
+        try {
+            String[] cmd = new String[args.length + 1];
+            cmd[0] = ffmpeg.getAbsolutePath();
+            System.arraycopy(args, 0, cmd, 1, args.length);
+            ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
+            NativeRuntimeEnvironment.apply(pb.environment(), prefix, true);
+            p = pb.start();
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                int kept = 0;
+                while ((line = r.readLine()) != null && kept < 400) {
+                    sb.append(line).append('\n');
+                    kept++;
+                }
+            }
+            boolean finished;
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                finished = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+            } else {
+                long deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs;
+                finished = false;
+                while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                    try {
+                        p.exitValue();
+                        finished = true;
+                        break;
+                    } catch (IllegalThreadStateException running) {
+                        Thread.sleep(50L);
+                    }
+                }
+            }
+            if (!finished) {
+                p.destroyForcibly();
+                return sb.append("\ntimeout").toString();
+            }
+            int code = p.exitValue();
+            if (code != 0) sb.append("\nexit=").append(code);
+            return sb.toString();
+        } catch (Throwable t) {
+            return "error=" + t.getMessage();
+        } finally {
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private static String mimeToShort(String mime) {

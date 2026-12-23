@@ -131,6 +131,8 @@ python3 "$HERE/verify-android-elf.py" --readelf "$TC/bin/llvm-readelf" --executa
 # Remove unversioned Termux .so symlinks that shadow Android /system/lib64 libraries
 # (e.g. libEGL.so -> eglDestroySyncKHR in libgui.so; liblzma.so -> Xzs_Construct in libunwindstack.so).
 python3 "$HERE/prune-system-shadow-links.py" --readelf "$TC/bin/llvm-readelf" --usr "$OUT/usr" --evidence "$OUT/evidence/removed-system-shadow-symlinks.txt"
+# Remove unused compile-time static archives (e.g. 675 MB libcoreclr_static.a) that bloat runtime footprint.
+find "$OUT/usr" -type f -name '*.a' -print -delete > "$OUT/evidence/removed-static-archives.txt"
 # Prove FFmpeg loaded the intended SSL ABI at link time (not Android runtime performance).
 "$TC/bin/llvm-readelf" -d "$OUT_PREFIX/lib/libavformat.so" | tee "$OUT/evidence/ffmpeg-ssl-linkage.txt"
 grep -q 'libssl.so.3' "$OUT/evidence/ffmpeg-ssl-linkage.txt"

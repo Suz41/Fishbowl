@@ -634,7 +634,10 @@ object JellyfinLibrarySync {
 
         dispatchPostScanSync(context, walk.currentFiles.keys.toList())
 
-        val doneMsg = "Full scan complete: ${walk.currentFiles.size} media files across ${walk.folderCount} folders."
+        val fileCount = walk.currentFiles.size
+        val fileWord = if (fileCount == 1) "file" else "files"
+        val folderWord = if (walk.folderCount == 1) "folder" else "folders"
+        val doneMsg = "Full scan complete: $fileCount media $fileWord across ${walk.folderCount} $folderWord."
         emit(
             listener,
             ScanProgress(

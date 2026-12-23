@@ -1518,9 +1518,6 @@ object MkvRepairEngine {
         }, { it.category }, { it.displayName.lowercase(Locale.ROOT) }))
 
         val wasCancelled = isCancelled()
-        if (!wasCancelled) {
-            callback?.onProgress(100, "Health check complete ($total file(s)).")
-        }
         return LibraryHealthReport(
             scannedAtMs = System.currentTimeMillis(),
             totalFiles = items.size,
