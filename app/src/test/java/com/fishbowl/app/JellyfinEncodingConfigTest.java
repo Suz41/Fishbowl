@@ -80,4 +80,61 @@ public class JellyfinEncodingConfigTest {
         assertTrue(restored.contains("<EncoderPreset>superfast</EncoderPreset>"));
         assertTrue(restored.contains("<MaxMuxingQueueSize>2048</MaxMuxingQueueSize>"));
     }
+
+    @Test
+    public void repairFallbackFontConvertsFilePathToDirectoryAndPreservesTags() {
+        String broken = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                + "<EncodingOptions>\n"
+                + "  <FallbackFontPath>/system/fonts/Roboto-Regular.ttf</FallbackFontPath>\n"
+                + "  <EnableFallbackFont>true</EnableFallbackFont>\n"
+                + "  <TonemappingAlgorithm>bt2390</TonemappingAlgorithm>\n"
+                + "  <AllowOnDemandMetadataBasedKeyframeExtractionForExtensions>\n"
+                + "    <string>mkv</string>\n"
+                + "  </AllowOnDemandMetadataBasedKeyframeExtractionForExtensions>\n"
+                + "</EncodingOptions>\n";
+
+        String repaired = JellyfinEncodingConfig.repairFallbackFontXml(broken, "/system/fonts");
+        assertTrue(repaired.contains("<FallbackFontPath>/system/fonts</FallbackFontPath>"));
+        assertFalse(repaired.contains("Roboto-Regular.ttf"));
+        assertTrue(repaired.contains("<EnableFallbackFont>true</EnableFallbackFont>"));
+        assertTrue(repaired.contains("<TonemappingAlgorithm>bt2390</TonemappingAlgorithm>"));
+        assertTrue(repaired.contains("<string>mkv</string>"));
+    }
+
+    @Test
+    public void repairFallbackFontFillsEmptyTagAndPreservesCustomDirectory() {
+        String emptyTag = "<EncodingOptions>\n  <FallbackFontPath />\n  <EnableFallbackFont>false</EnableFallbackFont>\n</EncodingOptions>\n";
+        String filled = JellyfinEncodingConfig.repairFallbackFontXml(emptyTag, "/product/fonts");
+        assertTrue(filled.contains("<FallbackFontPath>/product/fonts</FallbackFontPath>"));
+        assertTrue(filled.contains("<EnableFallbackFont>true</EnableFallbackFont>"));
+
+        String customDir = "<EncodingOptions>\n  <FallbackFontPath>/sdcard/CustomFonts</FallbackFontPath>\n  <EnableFallbackFont>true</EnableFallbackFont>\n</EncodingOptions>\n";
+        assertEquals(customDir, JellyfinEncodingConfig.repairFallbackFontXml(customDir, "/system/fonts"));
+
+        String explicitOff = "<EncodingOptions>\n  <FallbackFontPath>/system/fonts/Roboto-Regular.ttf</FallbackFontPath>\n  <EnableFallbackFont>false</EnableFallbackFont>\n</EncodingOptions>\n";
+        String fixedOff = JellyfinEncodingConfig.repairFallbackFontXml(explicitOff, "/system/fonts");
+        assertTrue(fixedOff.contains("<FallbackFontPath>/system/fonts</FallbackFontPath>"));
+        assertTrue(fixedOff.contains("<EnableFallbackFont>false</EnableFallbackFont>"));
+    }
+
+    @Test
+    public void detectSystemFallbackFontDirRequiresReadableFontFile() throws Exception {
+        java.io.File tempRoot = java.nio.file.Files.createTempDirectory("fb_fonts").toFile();
+        java.io.File emptyDir = new java.io.File(tempRoot, "empty");
+        java.io.File validDir = new java.io.File(tempRoot, "valid");
+        assertTrue(emptyDir.mkdirs());
+        assertTrue(validDir.mkdirs());
+        java.io.File ttf = new java.io.File(validDir, "TestFont.ttf");
+        assertTrue(ttf.createNewFile());
+        try {
+            assertEquals("", JellyfinEncodingConfig.detectSystemFallbackFontDir(new String[]{emptyDir.getAbsolutePath()}));
+            assertEquals(validDir.getAbsolutePath(),
+                    JellyfinEncodingConfig.detectSystemFallbackFontDir(new String[]{emptyDir.getAbsolutePath(), validDir.getAbsolutePath()}));
+        } finally {
+            ttf.delete();
+            emptyDir.delete();
+            validDir.delete();
+            tempRoot.delete();
+        }
+    }
 }

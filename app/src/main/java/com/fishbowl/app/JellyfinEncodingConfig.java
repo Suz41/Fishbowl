@@ -75,6 +75,13 @@ public final class JellyfinEncodingConfig {
         return cacheDir.getAbsolutePath();
     }
 
+    private static final String[] SYSTEM_FONT_DIRS = {
+            "/system/fonts",
+            "/product/fonts",
+            "/system_ext/fonts",
+            "/vendor/fonts"
+    };
+
     public static synchronized void ensureDefaultEncodingXml(Context context) {
         File xmlFile = getEncodingXmlFile();
         if (!xmlFile.exists() || xmlFile.length() == 0) {
@@ -84,14 +91,97 @@ public final class JellyfinEncodingConfig {
             saveEncodingXml(opts);
             Log.i(TAG, "Initialized default encoding.xml with software NEON SIMD transcoding.");
         } else {
-            EncodingOptions existing = loadEncodingConfig(context);
-            if (existing.fallbackFontPath == null || existing.fallbackFontPath.isEmpty()) {
-                existing.fallbackFontPath = detectSystemFallbackFont();
-                existing.enableFallbackFont = !existing.fallbackFontPath.isEmpty();
-                saveEncodingXml(existing);
-                Log.i(TAG, "Updated existing encoding.xml with fallback font: " + existing.fallbackFontPath);
-            }
+            repairFallbackFontIfNeeded();
         }
+    }
+
+    /**
+     * Surgically repairs FallbackFontPath in an existing encoding.xml when it is missing or
+     * points to a font file (e.g. /system/fonts/Roboto-Regular.ttf) instead of a directory.
+     * Preserves all other Jellyfin 12.4.0 XML tags intact.
+     */
+    public static synchronized boolean repairFallbackFontIfNeeded() {
+        File xmlFile = getEncodingXmlFile();
+        if (!xmlFile.exists() || xmlFile.length() == 0) return false;
+        try {
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(xmlFile), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line).append("\n");
+                }
+            }
+            String original = sb.toString();
+            String updated = repairFallbackFontXml(original, detectSystemFallbackFont());
+            if (updated.equals(original)) return false;
+
+            File tempFile = new File(xmlFile.getParentFile(), "encoding.xml.tmp");
+            try (FileOutputStream out = new FileOutputStream(tempFile)) {
+                out.write(updated.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+            if (xmlFile.exists()) xmlFile.delete();
+            boolean ok = tempFile.renameTo(xmlFile);
+            if (ok) {
+                Log.i(TAG, "Repaired FallbackFontPath directory in encoding.xml.");
+            } else if (tempFile.exists()) {
+                tempFile.delete();
+            }
+            return ok;
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not repair FallbackFontPath in encoding.xml: " + t.getMessage());
+            return false;
+        }
+    }
+
+    static String repairFallbackFontXml(String xml, String detectedDir) {
+        if (xml == null || xml.isEmpty()) return xml;
+        String current = extractTagValue(xml, "FallbackFontPath", "");
+        String normalized = normalizeFallbackFontDirectory(current, detectedDir);
+        if (normalized.isEmpty() || normalized.equals(current)) return xml;
+
+        String out = xml;
+        String open = "<FallbackFontPath>";
+        String close = "</FallbackFontPath>";
+        String escaped = escapeXml(normalized);
+        if (out.contains(open) && out.contains(close)) {
+            out = replaceTagValue(out, "FallbackFontPath", escaped);
+        } else if (out.contains("<FallbackFontPath />")) {
+            out = out.replace("<FallbackFontPath />", open + escaped + close);
+        } else if (out.contains("<FallbackFontPath/>")) {
+            out = out.replace("<FallbackFontPath/>", open + escaped + close);
+        } else if (out.contains("</EncodingOptions>")) {
+            out = out.replace("</EncodingOptions>",
+                    "  " + open + escaped + close + "\n</EncodingOptions>");
+        }
+        // Only turn EnableFallbackFont on when filling a previously empty path; respect explicit false.
+        if (current.isEmpty() && "false".equalsIgnoreCase(extractTagValue(out, "EnableFallbackFont", ""))) {
+            out = replaceTagValue(out, "EnableFallbackFont", "true");
+        }
+        return out;
+    }
+
+    static String normalizeFallbackFontDirectory(String configuredPath, String detectedDir) {
+        String trimmed = configuredPath == null ? "" : configuredPath.trim();
+        if (trimmed.isEmpty()) {
+            return detectedDir == null ? "" : detectedDir.trim();
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        boolean looksLikeFontFile = lower.endsWith(".ttf")
+                || lower.endsWith(".otf")
+                || lower.endsWith(".ttc")
+                || lower.endsWith(".woff")
+                || lower.endsWith(".woff2");
+        File f = new File(trimmed);
+        if (looksLikeFontFile || f.isFile()) {
+            File parent = f.getParentFile();
+            if (parent != null) {
+                String parentPath = parent.getPath();
+                if (!parentPath.isEmpty()) return parentPath.replace('\\', '/');
+            }
+            return detectedDir == null ? "" : detectedDir.trim();
+        }
+        return trimmed;
     }
 
     public static synchronized EncodingOptions loadEncodingConfig(Context context) {
@@ -198,22 +288,32 @@ public final class JellyfinEncodingConfig {
     }
 
     public static synchronized void updateTranscodingMode(Context context, String mode, int threadCount) {
+        String effectiveMode = mode;
+        if (HW_ACCEL_MEDIACODEC.equalsIgnoreCase(mode) && context != null) {
+            com.fishbowl.app.core.HardwareAccelerationPolicy.Capabilities caps =
+                    com.fishbowl.app.core.HardwareAccelerationPolicy.probeRuntimeCapabilities(context);
+            if (!com.fishbowl.app.core.HardwareAccelerationPolicy.canEnableJellyfinMediaCodec(caps)) {
+                Log.w(TAG, "Refusing to enable mediacodec in encoding.xml: "
+                        + com.fishbowl.app.core.HardwareAccelerationPolicy.gateSummary(caps));
+                effectiveMode = HW_ACCEL_NONE;
+            }
+        }
         EncodingOptions opts = loadEncodingConfig(context);
-        if (MODE_AUTO.equalsIgnoreCase(mode)) {
+        if (MODE_AUTO.equalsIgnoreCase(effectiveMode)) {
             opts.hardwareAccelerationType = HW_ACCEL_NONE;
             opts.threadCount = threadCount > 0 ? threadCount : -1;
             opts.enableHardwareEncoding = false;
         } else {
-            opts.hardwareAccelerationType = mode;
+            opts.hardwareAccelerationType = effectiveMode;
             opts.threadCount = threadCount;
-            opts.enableHardwareEncoding = !HW_ACCEL_NONE.equalsIgnoreCase(mode);
+            opts.enableHardwareEncoding = !HW_ACCEL_NONE.equalsIgnoreCase(effectiveMode);
         }
         saveEncodingXml(opts);
 
         if (context != null) {
             SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
             prefs.edit()
-                    .putString("hw_accel_mode", mode)
+                    .putString("hw_accel_mode", effectiveMode)
                     .putInt("thread_count", threadCount)
                     .apply();
         }
@@ -241,18 +341,29 @@ public final class JellyfinEncodingConfig {
         return xml.substring(start + open.length(), end).trim();
     }
 
+    /**
+     * Returns a readable Android font directory (not a single .ttf file path), matching what
+     * Jellyfin 12.4.0 expects for FallbackFontPath.
+     */
     public static String detectSystemFallbackFont() {
-        String[] candidates = {
-                "/system/fonts/Roboto-Regular.ttf",
-                "/system/fonts/RobotoFlex-Regular.ttf",
-                "/system/fonts/RobotoStatic-Regular.ttf",
-                "/system/fonts/NotoSans-Regular.ttf",
-                "/system/fonts/DroidSansFallback.ttf"
-        };
-        for (String p : candidates) {
-            File f = new File(p);
-            if (f.exists() && f.canRead()) {
-                return f.getAbsolutePath();
+        return detectSystemFallbackFontDir(SYSTEM_FONT_DIRS);
+    }
+
+    static String detectSystemFallbackFontDir(String[] candidateDirs) {
+        if (candidateDirs == null) return "";
+        for (String dirPath : candidateDirs) {
+            if (dirPath == null || dirPath.isEmpty()) continue;
+            File dir = new File(dirPath);
+            if (!dir.isDirectory() || !dir.canRead()) continue;
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (f != null && f.isFile() && f.canRead()) {
+                    String name = f.getName().toLowerCase(Locale.ROOT);
+                    if (name.endsWith(".ttf") || name.endsWith(".otf") || name.endsWith(".ttc")) {
+                        return dir.getAbsolutePath();
+                    }
+                }
             }
         }
         return "";

@@ -178,7 +178,60 @@ public class DiagnosticFeaturesTest {
         assertTrue(out.contains("Library scan: 10s vs 14s (-4s)"));
         assertTrue(out.contains("Direct Play/Stream (1): avg stalls 0.0"));
         assertTrue(out.contains("Transcoding (1): avg stalls 2.0"));
-        assertTrue(out.contains("Decode HEVC HW vs SW: 3.75x vs 1.25x (3.00x faster)"));
+        assertTrue(out.contains("Decode HEVC native probe vs FFmpeg SW: 3.75x vs 1.25x (3.00x faster)"));
+        assertEquals("Decode HEVC native probe vs FFmpeg SW: 0.22x vs 1.00x (4.55x slower; ratio 0.22x)",
+                DiagnosticHistory.formatHwVsSwComparison("hevc", 0.22, 1.00));
+        assertFalse(DiagnosticHistory.formatHwVsSwComparison("hevc", 0.22, 1.00).contains("faster"));
+        assertTrue(DiagnosticHistory.formatHwVsSwComparison("vp9", 2.00, 2.01).contains("equal ~1.00x"));
+    }
+
+    @Test public void parsesShortLivedDirectStreamAudioTranscodeAndLogIssues() {
+        String headerJson = "{\"MediaStreams\":["
+                + "{\"Codec\":\"hevc\",\"Type\":1,\"Index\":0,\"Path\":\"/secret/movie.mkv\"},"
+                + "{\"Codec\":\"eac3\",\"Type\":0,\"Index\":1,\"Title\":\"Secret Hindi\"},"
+                + "{\"Codec\":\"aac\",\"Type\":0,\"Index\":2}]}";
+        String cmd = "/data/user/0/com.fishbowl.app/files/usr/opt/jellyfin/bin/ffmpeg "
+                + "-analyzeduration 200M -i file:\"/secret/movie.mkv\" -map 0:0 -map 0:1 -map -0:s "
+                + "-codec:v:0 copy -tag:v:0 hvc1 -codec:a:0 ac3 -ac 6 -ab 640000 "
+                + "-f hls -hls_time 6 -y \"/cache/out.m3u8\"";
+        String head = headerJson + "\n\n" + cmd + "\n";
+        String tail = "frame= 974 fps=243 speed=3.74x\n\n[q] command received. Exiting.\n"
+                + "frame= 1095 fps=238 q=-1.0 Lsize=N/A time=00:00:20.02 bitrate=N/A speed=4.35x\n";
+
+        JSONObject parsed = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.DirectStream-2026-12-23_15-12-38_deadbeef_10bed5d3.log", 123456L, 54227L, head, tail);
+        assertNotNull(parsed);
+        assertEquals("audio_only_transcode", parsed.optString("jobClass"));
+        assertEquals("graceful_stop_unconfirmed", parsed.optString("exitStatus"));
+        assertFalse(parsed.optBoolean("playbackConfirmed"));
+        assertEquals("hevc", parsed.optString("sourceVideoCodec"));
+        assertEquals("eac3", parsed.optString("sourceAudioCodec"));
+        assertEquals("copy", parsed.optString("vcodec"));
+        assertEquals("ac3", parsed.optString("acodec"));
+        assertEquals("6", parsed.optString("audioChannels"));
+        assertEquals("640k", parsed.optString("audioBitrate"));
+        assertEquals("6", parsed.optString("hlsTimeSec"));
+        assertEquals(4.35, parsed.optDouble("speedX"), 0.001);
+        assertFalse(parsed.toString().contains("movie.mkv"));
+        assertFalse(parsed.toString().contains("Secret Hindi"));
+
+        String line = DiagnosticHistory.formatFfmpegJobLine(parsed);
+        assertTrue(line.contains("audio_only_transcode"));
+        assertTrue(line.contains("eac3->ac3 6ch 640k"));
+        assertTrue(line.contains("graceful_stop_unconfirmed"));
+
+        assertEquals("video_transcode", TranscodeLogTracker.classifyJob("libx264", "aac", false));
+        assertEquals("container_remux", TranscodeLogTracker.classifyJob("copy", "copy", false));
+        assertEquals("failed_or_abandoned", TranscodeLogTracker.classifyJob("copy", "ac3", true));
+
+        String serverLog = "[ERR] Trakt.Api.TraktApi: Exception handled in PostToTrakt\n"
+                + "System.Net.Http.HttpRequestException: Response status code does not indicate success: 422 (Unprocessable Entity).\n"
+                + "[ERR] Other.Service: 422 (Unprocessable Entity)\n"
+                + "[WRN] ManagedFileSystem: Directory does not exist: \"/system/fonts/Roboto-Regular.ttf\"\n"
+                + "[ERR] Trakt.ServerMediator: Exception occurred while sending a playback status update\n"
+                + "Response status code does not indicate success: 422 (Unprocessable Entity).\n";
+        assertEquals(2, TranscodeLogTracker.countTrakt422Errors(serverLog));
+        assertEquals(1, TranscodeLogTracker.countFontDirWarnings(serverLog));
     }
 
     @Test public void detectsSeekJumpsAndSummarizesMultipleStartsAndStops() throws Exception {

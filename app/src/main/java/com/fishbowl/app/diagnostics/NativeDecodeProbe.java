@@ -13,7 +13,7 @@ import java.io.File;
 import java.nio.ByteBuffer;
 
 /** Tests an explicitly named Android hardware decoder, independently of Jellyfin or FFmpeg. */
-final class NativeDecodeProbe {
+public final class NativeDecodeProbe {
     interface SafetyCheck { String stopReason(); }
 
     static final class Result {
@@ -133,7 +133,7 @@ final class NativeDecodeProbe {
     }
 
     @TargetApi(29)
-    static org.json.JSONArray probeCodecInventory(String[] mimes) {
+    public static org.json.JSONArray probeCodecInventory(String[] mimes) {
         org.json.JSONArray result = new org.json.JSONArray();
         if (Build.VERSION.SDK_INT < 29 || mimes == null) return result;
         try {

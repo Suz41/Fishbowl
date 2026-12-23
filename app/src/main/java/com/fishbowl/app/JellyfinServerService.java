@@ -287,6 +287,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                         m != null ? m.total : 0, m != null ? m.transcode : 0,
                         m != null ? m.directPlay : 0, m != null ? m.directStream : 0,
                         m != null ? m.observedAt : 0L);
+                com.fishbowl.app.diagnostics.TranscodeLogTracker.scanIfDue(getApplicationContext());
             } catch (RuntimeException e) {
                 Log.w(TAG, "Optional diagnostic sample failed", e);
             }

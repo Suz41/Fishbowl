@@ -752,20 +752,24 @@ class LogsScreen(
                 line.startsWith("PLAYING NOW") || line.startsWith("SCREEN ON vs OFF") ||
                 line.startsWith("CHARGING ON vs OFF") || line.startsWith("RELIABILITY & NETWORK") ||
                 line.startsWith("AUTO CRASH & STARTUP") || line.startsWith("TRANSCODING & ENCODING") ||
-                line.startsWith("ANDROID HARDWARE CODECS") || line.startsWith("COMPARISON REPORT") ||
+                line.startsWith("SHORT-LIVED FFMPEG") || line.startsWith("PLUGIN & RUNTIME LOG") ||
+                line.startsWith("ANDROID CODEC2") || line.startsWith("ANDROID HARDWARE CODECS") ||
+                line.startsWith("COMPARISON REPORT") || line.startsWith("SYNTHETIC BENCHMARK") ||
                 line.startsWith("SW & HW BENCHMARK")
             val color = when {
                 isHeader -> Color.WHITE
                 line.contains("[Throttled]") || line.contains("[Interrupted]") ||
-                    line.contains("permission_denied") || line.contains("failed") ||
-                    line.contains("BUSY") || line.contains("Constrained:") ||
+                    line.contains("permission_denied") || line.contains("failed_or_abandoned") ||
+                    line.contains("failed") || line.contains("BUSY") || line.contains("Constrained:") ||
                     (line.startsWith("Exits:") && (line.contains("Crash ") && !line.contains("Crash 0") ||
                         line.contains("ANR ") && !line.contains("ANR 0") ||
                         line.contains("LMK ") && !line.contains("LMK 0"))) -> 0xFFFCA5A5.toInt() // soft red
                 line.contains("[Warm]") || line.contains("[Stalled]") ||
                     line.contains("Transcoding") || line.contains("Convert:") ||
+                    line.contains("audio_only_transcode") || line.contains("video_transcode") ||
+                    line.contains("slower;") || line.contains("Trakt plugin HTTP 422") && !line.contains(": 0") ||
                     line.contains("Moderate pressure") || line.contains("forceKill") ||
-                    (line.contains("Stalls ") && !line.contains("Stalls 0")) -> 0xFFFDE68A.toInt() // soft amber
+                    (line.contains("stalls") && !line.contains("stalls 0") && !line.contains("stalls (~5s poll) 0")) -> 0xFFFDE68A.toInt() // soft amber
                 line.contains("[Smooth]") || line.contains("Direct Play") ||
                     line.contains("100.0%") || line.contains("port released") -> 0xFF86EFAC.toInt() // soft green
                 line.startsWith("SAVED:") || line.startsWith("None ") ||

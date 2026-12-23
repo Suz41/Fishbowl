@@ -1160,8 +1160,9 @@ public class JellyfinController {
                 if (!tmpDir.exists()) tmpDir.mkdirs();
                 try {
                     JellyfinEncodingConfig.restoreLegacyEncodingIfMigrated(effectiveCtx);
+                    JellyfinEncodingConfig.repairFallbackFontIfNeeded();
                 } catch (Throwable t) {
-                    Log.w(TAG, "Encoding rollback check skipped: " + t.getMessage());
+                    Log.w(TAG, "Encoding rollback/font check skipped: " + t.getMessage());
                 }
                 return elapsedMsSince(dirStart);
             });

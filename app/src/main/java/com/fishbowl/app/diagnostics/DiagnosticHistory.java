@@ -562,10 +562,8 @@ public final class DiagnosticHistory {
             for (java.util.Map.Entry<String, Double> e : sw.entrySet()) {
                 Double hwSpeed = hw.get(e.getKey());
                 if (hwSpeed != null && e.getValue() > 0.0) {
-                    sb.append(String.format(java.util.Locale.US,
-                            "Decode %s HW vs SW: %.2fx vs %.2fx (%.2fx faster)\n",
-                            e.getKey().toUpperCase(java.util.Locale.US),
-                            hwSpeed, e.getValue(), hwSpeed / e.getValue()));
+                    String line = formatHwVsSwComparison(e.getKey(), hwSpeed, e.getValue());
+                    if (!line.isEmpty()) sb.append(line).append('\n');
                 }
             }
         }
@@ -574,6 +572,56 @@ public final class DiagnosticHistory {
         String benchDeltas = compareLatestBenchmarks(benchmarks);
         if (!benchDeltas.isEmpty()) sb.append(benchDeltas);
 
+        return sb.toString();
+    }
+
+    static String formatHwVsSwComparison(String codec, double hwSpeed, double swSpeed) {
+        if (swSpeed <= 0.0 || hwSpeed <= 0.0 || codec == null || codec.isEmpty()) return "";
+        double ratio = hwSpeed / swSpeed;
+        String label = codec.toUpperCase(java.util.Locale.US);
+        if (Math.abs(ratio - 1.0) < 0.01) {
+            return String.format(java.util.Locale.US,
+                    "Decode %s native probe vs FFmpeg SW: %.2fx vs %.2fx (equal ~1.00x)",
+                    label, hwSpeed, swSpeed);
+        }
+        if (ratio > 1.0) {
+            return String.format(java.util.Locale.US,
+                    "Decode %s native probe vs FFmpeg SW: %.2fx vs %.2fx (%.2fx faster)",
+                    label, hwSpeed, swSpeed, ratio);
+        }
+        return String.format(java.util.Locale.US,
+                "Decode %s native probe vs FFmpeg SW: %.2fx vs %.2fx (%.2fx slower; ratio %.2fx)",
+                label, hwSpeed, swSpeed, swSpeed / hwSpeed, ratio);
+    }
+
+    static String formatFfmpegJobLine(JSONObject e) {
+        if (e == null) return "";
+        String stamp = nonEmpty(e, "logStamp");
+        if (stamp.isEmpty()) stamp = "Job";
+        String jobClass = nonEmpty(e, "jobClass");
+        String vcodec = nonEmpty(e, "vcodec");
+        String acodec = nonEmpty(e, "acodec");
+        String srcAudio = nonEmpty(e, "sourceAudioCodec");
+        String ch = nonEmpty(e, "audioChannels");
+        String br = nonEmpty(e, "audioBitrate");
+        String hls = nonEmpty(e, "hlsTimeSec");
+        String exit = nonEmpty(e, "exitStatus");
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(stamp).append(" · ").append(jobClass.isEmpty() ? "unknown" : jobClass);
+        sb.append(" · v=").append(vcodec.isEmpty() ? "?" : vcodec);
+        if (!acodec.isEmpty()) {
+            sb.append(" · a=");
+            if (!srcAudio.isEmpty()) sb.append(srcAudio).append("->");
+            sb.append(acodec);
+            if (!ch.isEmpty()) sb.append(' ').append(ch).append("ch");
+            if (!br.isEmpty()) sb.append(' ').append(br);
+        }
+        if (!hls.isEmpty()) sb.append(" · hls ").append(hls).append('s');
+        if (e.has("speedX") && !e.isNull("speedX")) {
+            sb.append(String.format(java.util.Locale.US, " · %.2fx", e.optDouble("speedX")));
+        }
+        if (!exit.isEmpty()) sb.append(" · ").append(exit);
         return sb.toString();
     }
 
@@ -864,6 +912,7 @@ public final class DiagnosticHistory {
     public static String buildSelectedReport(Context context, java.util.List<String> activeLines,
                                              java.util.Set<String> sections) throws Exception {
         java.util.Set<String> sel = (sections == null || sections.isEmpty()) ? ALL_SECTIONS : sections;
+        try { TranscodeLogTracker.scanIfDue(context); } catch (RuntimeException ignored) {}
         synchronized (LOCK) {
             JSONArray events = read(file(context, "events"));
             JSONArray samples = read(file(context, "samples"));
@@ -913,7 +962,7 @@ public final class DiagnosticHistory {
                     String net = nonEmpty(r, "networkType");
                     if (!net.isEmpty() && !"unknown".equals(net)) out.append(" · ").append(net);
                     out.append('\n');
-                    out.append("  Stalls ").append(r.optInt("stallEvents"));
+                    out.append("  Est. stalls (~5s poll) ").append(r.optInt("stallEvents"));
                     if (r.optLong("totalStallMs") > 0L) {
                         out.append(" (").append(r.optLong("totalStallMs") / 1000L).append("s)");
                     }
@@ -1032,10 +1081,17 @@ public final class DiagnosticHistory {
                     com.fishbowl.app.JellyfinController ctrl = com.fishbowl.app.JellyfinController.getInstance();
                     com.fishbowl.app.JellyfinController.TranscodeStatus ts = ctrl != null ? ctrl.getTranscodeStatus() : null;
                     String threadsLabel = enc.threadCount <= 0 ? "auto" : String.valueOf(enc.threadCount);
-                    out.append("Mode: ").append(enc.hardwareAccelerationType)
+                    boolean hwActive = !com.fishbowl.app.JellyfinEncodingConfig.HW_ACCEL_NONE.equalsIgnoreCase(enc.hardwareAccelerationType);
+                    out.append("Jellyfin HW Accel: ")
+                            .append(hwActive ? "ACTIVE (" + enc.hardwareAccelerationType + ")" : "NONE (SW only)")
                             .append(" · threads ").append(threadsLabel)
                             .append(" · throttle ").append(enc.enableThrottling ? "ON" : "OFF")
                             .append(" · subExtract ").append(enc.enableSubtitleExtraction ? "ON" : "OFF")
+                            .append('\n');
+                    com.fishbowl.app.core.HardwareAccelerationPolicy.Capabilities hwCaps =
+                            com.fishbowl.app.core.HardwareAccelerationPolicy.probeRuntimeCapabilities(context);
+                    out.append("HW Accel Gate: ")
+                            .append(com.fishbowl.app.core.HardwareAccelerationPolicy.gateSummary(hwCaps))
                             .append('\n');
                     if (ts != null) {
                         out.append(String.format(java.util.Locale.US,
@@ -1043,15 +1099,44 @@ public final class DiagnosticHistory {
                                 ts.activeSessionCount, ts.cacheBytes / (1024.0 * 1024.0)));
                     }
                     JSONObject liveDev = PerformanceSampler.deviceState(context);
-                    out.append("Live: ").append(com.fishbowl.app.core.HostResourcePolicy.transcodeAdvisory(
+                    out.append("Thermal/RAM guard: ").append(com.fishbowl.app.core.HostResourcePolicy.transcodeAdvisory(
                             liveDev.optInt("cpuCount", 1),
                             liveDev.optInt("thermalStatus", -1),
                             liveDev.optLong("ramTotalBytes", 0L),
                             liveDev.optLong("ramAvailableBytes", -1L),
                             liveDev.optBoolean("lowMemory", false))).append('\n');
-                    out.append("FFmpeg: SW NEON (libx264, libx265, libdav1d, libvpx-vp9, libsvtav1; no --enable-mediacodec)\n");
+                    out.append("FFmpeg Codecs: SW NEON (libx264, libx265, libdav1d, libvpx-vp9, libsvtav1; mediacodec ")
+                            .append(hwCaps.ffmpegHwDecoders.isEmpty() ? "NOT built" : "built: " + hwCaps.ffmpegHwDecoders.size())
+                            .append(")\n");
                 } catch (RuntimeException ignored) {
                     out.append("Unavailable\n");
+                }
+
+                // Short-lived FFmpeg job log observations (exit 0 does not prove client playback).
+                java.util.List<String> ffmpegJobs = new java.util.ArrayList<>();
+                for (int i = events.length() - 1; i >= 0 && ffmpegJobs.size() < 6; i--) {
+                    JSONObject ev = events.optJSONObject(i);
+                    if (ev != null && "ffmpeg_job_observed".equals(ev.optString("type"))) {
+                        String line = formatFfmpegJobLine(ev);
+                        if (!line.isEmpty()) ffmpegJobs.add(line);
+                    }
+                }
+                out.append("\nSHORT-LIVED FFMPEG JOBS (log-observed; exit != playback proof)\n");
+                if (ffmpegJobs.isEmpty()) {
+                    out.append("None observed in latest FFmpeg logs.\n");
+                } else {
+                    for (String jobLine : ffmpegJobs) out.append(jobLine).append('\n');
+                }
+
+                TranscodeLogTracker.LogIssueCounts logCounts = TranscodeLogTracker.getCachedLogIssueCounts(context);
+                if (logCounts.scannedAtMs > 0L) {
+                    out.append("\nPLUGIN & RUNTIME LOG OBSERVATIONS\n");
+                    out.append("Trakt plugin HTTP 422 (tail 256K): ").append(logCounts.trakt422Count);
+                    if (logCounts.trakt422Count > 0) {
+                        out.append(" (third-party Trakt.dll rejection; check provider IDs or Scrobble/ExportMediaInfo)");
+                    }
+                    out.append('\n');
+                    out.append("Fallback font dir warnings (tail 256K): ").append(logCounts.fontDirWarnCount).append('\n');
                 }
 
                 JSONObject latestInv = null;
@@ -1067,7 +1152,7 @@ public final class DiagnosticHistory {
                     codecs = NativeDecodeProbe.probeCodecInventory(
                             new String[]{"video/avc", "video/hevc", "video/x-vnd.on2.vp9", "video/av01"});
                 }
-                out.append("\nANDROID HARDWARE CODECS (").append(codecs.length()).append(")\n");
+                out.append("\nANDROID CODEC2 AVAILABILITY (").append(codecs.length()).append("; NOT JELLYFIN HW ACCEL)\n");
                 if (codecs.length() == 0) {
                     out.append("None reported (requires Android 10+ / API 29+)\n");
                 } else {
@@ -1096,7 +1181,7 @@ public final class DiagnosticHistory {
                     out.append("\nCOMPARISON REPORT\n").append(comparisons);
                 }
 
-                out.append("\nSW & HW BENCHMARK SPEEDS (latest 14)\n");
+                out.append("\nSYNTHETIC BENCHMARK SPEEDS (latest 14; not real playback)\n");
                 if (benchmarks.length() == 0) {
                     out.append("Speed tests pending — stop Jellyfin and tap RUN ALL (or auto-run when cool).\n");
                 } else {
