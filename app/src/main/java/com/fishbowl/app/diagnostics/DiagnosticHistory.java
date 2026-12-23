@@ -217,16 +217,23 @@ public final class DiagnosticHistory {
             result.append("Saved: ").append(events.length()).append(" events · ")
                     .append(samples.length()).append(" samples · ")
                     .append(benchmarks.length()).append(" test results\n\n");
-            result.append("BENCHMARKS (latest 6)\n");
-            for (int i = benchmarks.length() - 1; i >= Math.max(0, benchmarks.length() - 6); i--) {
+            result.append("BENCHMARKS (latest 12)\n");
+            for (int i = benchmarks.length() - 1; i >= Math.max(0, benchmarks.length() - 12); i--) {
                 JSONObject item = benchmarks.optJSONObject(i);
                 if (item == null) continue;
                 result.append(new java.util.Date(item.optLong("timeMs"))).append('\n')
-                        .append(item.optString("encoder", item.optString("type"))).append(": ")
-                        .append(item.optString("status")).append(" · ")
+                        .append(item.optString("backend", item.optString("type"))).append(" · ")
+                        .append(item.optString("encoder", item.optString("decoder", item.optString("sourceCodec", ""))))
+                        .append(": ").append(item.optString("status")).append(" · ")
                         .append(metric(item, "speedX", "x")).append(" · ")
                         .append(metric(item, "fps", " fps")).append(" · peak RSS ")
                         .append(metric(item, "peakRssKiB", " KiB")).append('\n');
+                if (item.has("sourceCodec")) {
+                    result.append(item.optString("sourceCodec")).append(" ")
+                            .append(item.optInt("sourceBitDepth")).append("-bit · frames ")
+                            .append(metric(item, "frames", "")).append("/")
+                            .append(item.optInt("expectedFrames")).append('\n');
+                }
                 if (item.has("failureCategory")) result.append(item.optString("failureCategory")).append('\n');
             }
             result.append("\nLATEST SAMPLE\n");

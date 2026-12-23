@@ -43,6 +43,24 @@ public class DiagnosticFeaturesTest {
         assertEquals("encoder_not_built", BenchmarkRunner.failureCategory("Unknown encoder 'h264_mediacodec'"));
     }
 
+    @Test public void decoderTestSelectsExplicitInputDecoderAndMain10Fixture() {
+        File fixture = new File("/tmp/fixture.mp4");
+        java.util.List<String> args = BenchmarkRunner.decoderArguments("hevc_mediacodec", fixture);
+        assertTrue(args.indexOf("-c:v") < args.indexOf("-i"));
+        assertEquals("hevc_mediacodec", args.get(args.indexOf("-c:v") + 1));
+        assertEquals(fixture.getAbsolutePath(), args.get(args.indexOf("-i") + 1));
+        assertTrue(args.contains("-xerror"));
+        assertTrue(BenchmarkRunner.fixtureArguments("hevc", fixture).contains("yuv420p10le"));
+        assertTrue(BenchmarkRunner.fixtureArguments("hevc", fixture).contains("main10"));
+        assertTrue(BenchmarkRunner.fixtureArguments("h264", fixture).contains("yuv420p"));
+        assertEquals("decoder_not_built", BenchmarkRunner.failureCategory("Unknown decoder 'hevc_mediacodec'"));
+        assertEquals("decoder_initialization_failed", BenchmarkRunner.failureCategory("can't configure decoder"));
+        assertTrue(NativeDecodeProbe.complete(48, 48, true));
+        assertFalse(NativeDecodeProbe.complete(47, 48, true));
+        assertFalse(NativeDecodeProbe.complete(48, 48, false));
+        assertFalse(NativeDecodeProbe.complete(49, 48, true));
+    }
+
     @Test public void ringsPreserveNewestRecords() throws Exception {
         JSONArray old = new JSONArray();
         old.put(new JSONObject().put("n", 1));

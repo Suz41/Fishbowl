@@ -7,6 +7,7 @@ import com.fishbowl.app.core.AppPaths;
 import com.fishbowl.app.core.NativeRuntimeEnvironment;
 import org.json.JSONObject;
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -17,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Explicit, bounded synthetic encode benchmarks. No media files are opened or written. */
+/** Explicit synthetic codec benchmarks. Only generated, app-private temporary fixtures are used. */
 public final class BenchmarkRunner {
     public interface Listener { void finished(String message); }
 
@@ -153,6 +154,9 @@ public final class BenchmarkRunner {
         String lower = output.toLowerCase(java.util.Locale.ROOT);
         if (lower.contains("permission denied")) return "permission_denied";
         if (lower.contains("unknown encoder")) return "encoder_not_built";
+        if (lower.contains("unknown decoder")) return "decoder_not_built";
+        if (lower.contains("can't configure decoder") || lower.contains("could not open decoder")
+                || lower.contains("error while opening decoder")) return "decoder_initialization_failed";
         if (lower.contains("cannot link executable") || lower.contains("not found: needed")) return "linker_failure";
         if (lower.contains("can't configure encoder") || lower.contains("could not open encoder")) return "encoder_initialization_failed";
         return "ffmpeg_error";
@@ -242,4 +246,183 @@ public final class BenchmarkRunner {
         });
         return true;
     }
+    private static final int DECODE_FPS = 24;
+    private static final int DECODE_FRAMES = 48;
+    private static final int DECODE_WIDTH = 1280;
+    private static final int DECODE_HEIGHT = 720;
+
+    static List<String> fixtureArguments(String codec, File file) {
+        boolean hevc = "hevc".equals(codec);
+        List<String> args = new ArrayList<>(Arrays.asList("-hide_banner", "-nostdin", "-y", "-xerror",
+                "-filter_threads", "1", "-f", "lavfi", "-i",
+                "testsrc2=size=" + DECODE_WIDTH + "x" + DECODE_HEIGHT + ":rate=" + DECODE_FPS,
+                "-frames:v", Integer.toString(DECODE_FRAMES), "-an", "-c:v", hevc ? "libx265" : "libx264",
+                "-preset", "ultrafast", "-threads", "2", "-pix_fmt", hevc ? "yuv420p10le" : "yuv420p"));
+        if (hevc) args.addAll(Arrays.asList("-profile:v", "main10", "-x265-params", "pools=2:frame-threads=2"));
+        args.addAll(Arrays.asList("-f", "mp4", file.getAbsolutePath()));
+        return args;
+    }
+
+    static List<String> decoderArguments(String decoder, File file) {
+        // -c:v BEFORE -i selects the input decoder. Null output is not re-encoded to H.264.
+        return Arrays.asList("-hide_banner", "-nostdin", "-xerror", "-benchmark",
+                "-progress", "pipe:1", "-nostats", "-threads", "2", "-c:v", decoder,
+                "-i", file.getAbsolutePath(), "-map", "0:v:0", "-an", "-sn", "-f", "null", "-");
+    }
+
+    private static JSONObject decodeEntry(String runId, String codec, String type, Context app) {
+        JSONObject item = DiagnosticHistory.entry(type);
+        DiagnosticHistory.put(item, "runId", runId);
+        DiagnosticHistory.put(item, "sourceCodec", codec);
+        DiagnosticHistory.put(item, "sourceBitDepth", "hevc".equals(codec) ? 10 : 8);
+        DiagnosticHistory.put(item, "input", "testsrc2_mp4");
+        DiagnosticHistory.put(item, "width", DECODE_WIDTH);
+        DiagnosticHistory.put(item, "height", DECODE_HEIGHT);
+        DiagnosticHistory.put(item, "inputFps", DECODE_FPS);
+        DiagnosticHistory.put(item, "expectedFrames", DECODE_FRAMES);
+        DiagnosticHistory.put(item, "durationSeconds", DECODE_FRAMES / DECODE_FPS);
+        DiagnosticHistory.put(item, "deviceBefore", PerformanceSampler.deviceState(app));
+        return item;
+    }
+
+    private static void recordDecode(Context app, JSONObject item, String status) {
+        DiagnosticHistory.put(item, "status", status);
+        DiagnosticHistory.put(item, "deviceAfter", PerformanceSampler.deviceState(app));
+        DiagnosticHistory.benchmark(app, item);
+    }
+
+    private static boolean shouldContinue(String status) {
+        return "completed".equals(status) || "failed".equals(status)
+                || "incomplete_output".equals(status)
+                || "no_compatible_hardware_decoder".equals(status)
+                || "hardware_classification_unavailable".equals(status);
+    }
+
+    public static boolean startDecode(Context context, Listener listener) {
+        if (!RUNNING.compareAndSet(false, true)) return false;
+        CANCELLED.set(false);
+        Context app = context.getApplicationContext();
+        WORKER.execute(() -> {
+            String message = "Decoder tests finished. View history for results.";
+            try {
+                String block = unsafeReason(app);
+                if (block != null) {
+                    message = "Decoder tests not started: " + block.replace('_', ' ');
+                    return;
+                }
+                Result version = execute(app, Arrays.asList("-version"), 5000);
+                Matcher matcher = Pattern.compile("(?m)^ffmpeg version ([^\\s]+)").matcher(version.output);
+                String ffmpegVersion = matcher.find() ? matcher.group(1) : "unknown";
+                String runId = java.util.UUID.randomUUID().toString();
+                if (!"completed".equals(version.status)) {
+                    JSONObject item = DiagnosticHistory.entry("decoder_ffmpeg_probe");
+                    DiagnosticHistory.put(item, "runId", runId);
+                    DiagnosticHistory.put(item, "exitCode", version.exitCode);
+                    DiagnosticHistory.put(item, "failureCategory", failureCategory(version.output));
+                    recordDecode(app, item, version.status);
+                    message = "Decoder tests not started: FFmpeg " + version.status;
+                    return;
+                }
+                // Remove abandoned fixtures from a previous interrupted app process only.
+                File[] stale = app.getCacheDir().listFiles((dir, name) ->
+                        name.startsWith("fishbowl-decode-fixture-") && name.endsWith(".mp4"));
+                if (stale != null) for (File old : stale) old.delete();
+
+                for (String codec : new String[]{"h264", "hevc"}) {
+                    block = unsafeReason(app);
+                    if (block != null) {
+                        message = "Decoder tests stopped: " + block.replace('_', ' ');
+                        return;
+                    }
+                    File fixture = File.createTempFile("fishbowl-decode-fixture-", ".mp4", app.getCacheDir());
+                    try {
+                        JSONObject generated = decodeEntry(runId, codec, "decode_fixture", app);
+                        DiagnosticHistory.put(generated, "ffmpegVersion", ffmpegVersion);
+                        Result source = execute(app, fixtureArguments(codec, fixture), 30_000);
+                        DiagnosticHistory.put(generated, "elapsedMs", source.elapsedMs);
+                        DiagnosticHistory.put(generated, "exitCode", source.exitCode);
+                        if ("completed".equals(source.status) && fixture.length() == 0)
+                            source.status = "incomplete_output";
+                        if ("failed".equals(source.status))
+                            DiagnosticHistory.put(generated, "failureCategory", failureCategory(source.output));
+                        recordDecode(app, generated, source.status);
+                        if (!"completed".equals(source.status)) {
+                            if (shouldContinue(source.status)) continue;
+                            message = "Decoder tests stopped: " + source.status.replace('_', ' ');
+                            return;
+                        }
+
+                        for (String decoder : new String[]{codec, codec + "_mediacodec", codec + "_v4l2m2m"}) {
+                            JSONObject item = decodeEntry(runId, codec, "ffmpeg_decode", app);
+                            DiagnosticHistory.put(item, "decoder", decoder);
+                            DiagnosticHistory.put(item, "backend", decoder.equals(codec) ? "software"
+                                    : decoder.endsWith("_mediacodec") ? "ffmpeg_mediacodec" : "ffmpeg_v4l2m2m");
+                            DiagnosticHistory.put(item, "ffmpegVersion", ffmpegVersion);
+                            Result decoded = execute(app, decoderArguments(decoder, fixture), 30_000);
+                            Double frames = lastNumber(decoded.output, "frame");
+                            if ("completed".equals(decoded.status) && (frames == null || frames != DECODE_FRAMES))
+                                decoded.status = "incomplete_output";
+                            DiagnosticHistory.put(item, "exitCode", decoded.exitCode);
+                            DiagnosticHistory.put(item, "elapsedMs", decoded.elapsedMs);
+                            DiagnosticHistory.put(item, "frames", frames);
+                            Double wall = lastNumber(decoded.output, "rtime");
+                            DiagnosticHistory.put(item, "ffmpegWallSeconds", wall);
+                            DiagnosticHistory.put(item, "fps", frames != null && wall != null && wall > 0 ? frames / wall : null);
+                            DiagnosticHistory.put(item, "speedX", lastNumber(decoded.output, "speed"));
+                            DiagnosticHistory.put(item, "peakRssKiB", lastNumber(decoded.output, "maxrss"));
+                            if ("failed".equals(decoded.status) || "launch_failed".equals(decoded.status))
+                                DiagnosticHistory.put(item, "failureCategory", failureCategory(decoded.output));
+                            recordDecode(app, item, decoded.status);
+                            if (!shouldContinue(decoded.status)) {
+                                message = "Decoder tests stopped: " + decoded.status.replace('_', ' ');
+                                return;
+                            }
+                        }
+
+                        JSONObject item = decodeEntry(runId, codec, "android_decode", app);
+                        DiagnosticHistory.put(item, "backend", "android_mediacodec");
+                        DiagnosticHistory.put(item, "outputMode", "bytebuffer");
+                        JSONObject starting = DiagnosticHistory.entry("native_decoder_test_started");
+                        DiagnosticHistory.put(starting, "runId", runId);
+                        DiagnosticHistory.put(starting, "sourceCodec", codec);
+                        DiagnosticHistory.event(app, starting);
+                        NativeDecodeProbe.Result nativeResult = NativeDecodeProbe.decode(fixture,
+                                "hevc".equals(codec) ? "video/hevc" : "video/avc",
+                                DECODE_FRAMES, 30_000, () -> unsafeReason(app));
+                        DiagnosticHistory.put(item, "decoder", nativeResult.decoder);
+                        DiagnosticHistory.put(item, "hardwareClassified", nativeResult.decoder != null);
+                        DiagnosticHistory.put(item, "frames", nativeResult.frames);
+                        DiagnosticHistory.put(item, "endOfStream", nativeResult.endOfStream);
+                        DiagnosticHistory.put(item, "elapsedMs", nativeResult.elapsedMs);
+                        if (nativeResult.elapsedMs > 0 && nativeResult.frames > 0) {
+                            double fps = nativeResult.frames * 1000.0 / nativeResult.elapsedMs;
+                            DiagnosticHistory.put(item, "fps", fps);
+                            DiagnosticHistory.put(item, "speedX", fps / DECODE_FPS);
+                        }
+                        if (nativeResult.failureCategory != null)
+                            DiagnosticHistory.put(item, "failureCategory", nativeResult.failureCategory);
+                        recordDecode(app, item, nativeResult.status);
+                        JSONObject finished = DiagnosticHistory.entry("native_decoder_test_finished");
+                        DiagnosticHistory.put(finished, "runId", runId);
+                        DiagnosticHistory.put(finished, "sourceCodec", codec);
+                        DiagnosticHistory.put(finished, "status", nativeResult.status);
+                        DiagnosticHistory.event(app, finished);
+                        if (!shouldContinue(nativeResult.status)) {
+                            message = "Decoder tests stopped: " + nativeResult.status.replace('_', ' ');
+                            return;
+                        }
+                    } finally {
+                        fixture.delete();
+                    }
+                }
+            } catch (Exception e) {
+                message = "Decoder tests failed: " + e.getClass().getSimpleName();
+            } finally {
+                RUNNING.set(false);
+                if (listener != null) listener.finished(message);
+            }
+        });
+        return true;
+    }
+
 }

@@ -686,10 +686,23 @@ class SettingsScreen(
             setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 8))
         }
         content.addView(status)
-        val runButton = UiStyle.createActionButton(activity, "RUN BENCHMARK", Color.WHITE, Color.BLACK)
+        val runButton = UiStyle.createActionButton(activity, "TEST ENCODERS", Color.WHITE, Color.BLACK)
+        val decodeButton = createSecondaryButton("TEST DECODERS", UiStyle.COLOR_PRIMARY_TEXT)
         val cancelButton = createSecondaryButton("CANCEL TEST", UiStyle.COLOR_PRIMARY_TEXT)
         runButton.isEnabled = !com.fishbowl.app.diagnostics.BenchmarkRunner.isRunning()
+        decodeButton.isEnabled = runButton.isEnabled
         cancelButton.isEnabled = !runButton.isEnabled
+        val finished = com.fishbowl.app.diagnostics.BenchmarkRunner.Listener { message ->
+            activity.runOnUiThread {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    status.text = message
+                    val running = com.fishbowl.app.diagnostics.BenchmarkRunner.isRunning()
+                    runButton.isEnabled = !running
+                    decodeButton.isEnabled = !running
+                    cancelButton.isEnabled = running
+                }
+            }
+        }
         runButton.setOnClickListener {
             UiStyle.showOledDialog(
                 activity, "Run encoding benchmark",
@@ -701,17 +714,29 @@ class SettingsScreen(
                 },
                 "RUN TEST", Color.WHITE, Runnable {
                     runButton.isEnabled = false
+                    decodeButton.isEnabled = false
                     cancelButton.isEnabled = true
-                    status.text = "Benchmark running…"
-                    val accepted = com.fishbowl.app.diagnostics.BenchmarkRunner.start(activity) { message ->
-                        activity.runOnUiThread {
-                            if (!activity.isFinishing && !activity.isDestroyed) {
-                                status.text = message
-                                runButton.isEnabled = true
-                                cancelButton.isEnabled = false
-                            }
-                        }
-                    }
+                    status.text = "Encoder benchmark running…"
+                    val accepted = com.fishbowl.app.diagnostics.BenchmarkRunner.start(activity, finished)
+                    if (!accepted) status.text = "Another benchmark is running."
+                }, "CANCEL", null
+            )
+        }
+        decodeButton.setOnClickListener {
+            UiStyle.showOledDialog(
+                activity, "Run decoder tests",
+                "Stop Jellyfin first. Tests use temporary 720p H.264 and HEVC Main 10 clips.",
+                TextView(activity).apply {
+                    text = "Compares software FFmpeg, explicit MediaCodec and V4L2 FFmpeg decoders, and Android hardware MediaCodec (Android 10+). A passing Android test does not enable Jellyfin hardware acceleration."
+                    textSize = 13f
+                    setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                },
+                "RUN TEST", Color.WHITE, Runnable {
+                    runButton.isEnabled = false
+                    decodeButton.isEnabled = false
+                    cancelButton.isEnabled = true
+                    status.text = "Decoder benchmark running…"
+                    val accepted = com.fishbowl.app.diagnostics.BenchmarkRunner.startDecode(activity, finished)
                     if (!accepted) status.text = "Another benchmark is running."
                 }, "CANCEL", null
             )
@@ -722,6 +747,7 @@ class SettingsScreen(
             cancelButton.isEnabled = false
         }
         content.addView(runButton)
+        content.addView(decodeButton)
         content.addView(cancelButton)
         content.addView(createSecondaryButton("VIEW HISTORY", UiStyle.COLOR_PRIMARY_TEXT).apply {
             setOnClickListener {
@@ -779,6 +805,7 @@ class SettingsScreen(
             content, false, Runnable {
                 val running = com.fishbowl.app.diagnostics.BenchmarkRunner.isRunning()
                 runButton.isEnabled = !running
+                decodeButton.isEnabled = !running
                 cancelButton.isEnabled = running
                 if (running) status.text = "Benchmark running"
             })
