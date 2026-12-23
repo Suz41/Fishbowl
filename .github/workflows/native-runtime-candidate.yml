@@ -40,44 +40,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config perl curl git unzip
           ndk=""
           for base in "${ANDROID_NDK_HOME:-}" "${ANDROID_HOME:-}/ndk/29.0.14206865" "${ANDROID_SDK_ROOT:-}/ndk/29.0.14206865"; do
-            if [[ -n "$base" && -f "$base/source.properties" ]] && grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*29\.0\.14206865[[:space:]]*
-      - name: Compile isolated candidate
-        env:
-          COMPONENT: ${{ matrix.component }}
-          CANDIDATE_DIR: ${{ runner.temp }}/fishbowl-native-candidate
-        run: bash scripts/build-native-candidate.sh "$COMPONENT"
-      - name: Package with executable modes preserved
-        run: |
-          cd "$RUNNER_TEMP/fishbowl-native-candidate"
-          tar -czf experimental-candidate.tar.gz -C artifact .
-          sha256sum experimental-candidate.tar.gz > experimental-candidate.tar.gz.sha256
-      - name: Save build output and corresponding sources
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: experimental-${{ matrix.component }}-android-arm64-api24
-          path: |
-            ${{ runner.temp }}/fishbowl-native-candidate/experimental-candidate.tar.gz
-            ${{ runner.temp }}/fishbowl-native-candidate/experimental-candidate.tar.gz.sha256
-          if-no-files-found: error
-          retention-days: 14
-      - name: Save configure failure evidence
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: configure-failure-${{ matrix.component }}
-          path: |
-            ${{ runner.temp }}/fishbowl-native-candidate/work/ffmpeg-build/ffbuild/config.log
-            ${{ runner.temp }}/fishbowl-native-candidate/work/x264/config.log
-            ${{ runner.temp }}/fishbowl-native-candidate/work/openssl/configdata.pm
-          if-no-files-found: ignore
-          retention-days: 7
- "$base/source.properties"; then
+            if [[ -n "$base" && -f "$base/source.properties" ]] && grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*29\.0\.14206865[[:space:]]*$' "$base/source.properties"; then
               ndk="$base"
               break
             fi
           done
           if [[ -z "$ndk" ]]; then
-            # Direct official r29 archive; verify Google's published SHA-1 and exact revision.
+            # Official r29 archive: verify Google's published SHA-1.
             archive="$RUNNER_TEMP/android-ndk-r29-linux.zip"
             curl --fail --location --proto '=https' --tlsv1.2 --retry 3 --output "$archive" https://dl.google.com/android/repository/android-ndk-r29-linux.zip
             echo "87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b  $archive" | sha1sum -c -
