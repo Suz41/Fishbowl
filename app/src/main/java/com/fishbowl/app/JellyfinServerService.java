@@ -100,8 +100,9 @@ public class JellyfinServerService extends Service implements JellyfinController
             if (snap.size() != 1) return;
             com.fishbowl.app.devices.PlaybackSession pb = snap.get(0);
             if (pb.isPaused()) return;
-            if (!isScreenInteractive()) {
-                // Session polling restarts ticks when the display is interactive again.
+            if (!isScreenInteractive() || HostMaintenance.underPressure()) {
+                // Five-second session polling keeps progress current during resource pressure.
+                // Polling restarts lightweight ticks after recovery.
                 return;
             }
             long nowMs = android.os.SystemClock.elapsedRealtime();
@@ -206,6 +207,7 @@ public class JellyfinServerService extends Service implements JellyfinController
         }
     }
     private volatile SessionMetrics lastSessionMetrics;
+    private boolean optionalWorkSuppressed; // accessed only on the network executor
 
     private volatile boolean destroyed;
     private boolean monitoringVolumes;
@@ -226,21 +228,20 @@ public class JellyfinServerService extends Service implements JellyfinController
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            if (level != TRIM_MEMORY_UI_HIDDEN) HostMaintenance.memoryPressure();
             com.fishbowl.app.ui.HomeImageCache.clearMemory();
             cachedNotifPortraitBmp = null;
             cachedNotifSquareBmp = null;
             cachedNotifPosterId = null;
             cachedNotifPosterTag = null;
-            if (level != TRIM_MEMORY_UI_HIDDEN) HostMaintenance.memoryPressure();
         }
     }
 
-    private void checkMaintenance(boolean active, boolean hot) {
+    private void checkMaintenance(boolean active, boolean hot, boolean lowMemory) {
         long free = JellyfinController.getAvailableInternalStorageMb();
         if (free < 200 && !storageLow) Log.w(TAG, "Low server storage, postponing automatic scans: " + free + " MiB");
         storageLow = free < 200;
-        boolean idle = HostMaintenance.canRun(active, hot,
-                !active && com.fishbowl.app.diagnostics.DiagnosticsOptimizer.getRamHealth(this).isLowMemory(),
+        boolean idle = HostMaintenance.canRun(active, hot, lowMemory,
                 free, android.os.SystemClock.elapsedRealtime());
         if (idle && !destroyed && playbackMonitorActive && controller.isRunning()) {
             PendingLibraryStore.runDeferredScan(getApplicationContext());
@@ -867,6 +868,7 @@ public class JellyfinServerService extends Service implements JellyfinController
     private void stopPlaybackMonitoring() {
         playbackMonitorActive = false;
         if (controller != null) controller.recordTranscodes(0);
+        lastSessionMetrics = null;
         activePlaybackSessions = java.util.Collections.emptyList();
         notifAnchorKey = "";
         cachedNotifPosterId = null;
@@ -903,13 +905,46 @@ public class JellyfinServerService extends Service implements JellyfinController
     }
 
     private void pollAndUpdatePlaybackNotification() {
-        boolean hasActive = false;
+        SessionMetrics previous = lastSessionMetrics;
+        boolean hasActive = previous != null && previous.total > 0
+                && android.os.SystemClock.elapsedRealtime() - previous.observedAt < 45_000L;
         boolean hot = false;
         try {
             cancelLegacyPlaybackNotification();
             if (controller == null || !controller.isRunning()) {
                 activePlaybackSessions = java.util.Collections.emptyList();
                 return;
+            }
+            // Observe pressure even if the Sessions request subsequently fails.
+            boolean lowMemory = false;
+            try {
+                int thermal = new com.fishbowl.app.diagnostics.ResourceMonitor(this).getThermalStatus();
+                com.fishbowl.app.diagnostics.DiagnosticsOptimizer.RamHealthInfo ram =
+                        com.fishbowl.app.diagnostics.DiagnosticsOptimizer.getRamHealth(this);
+                lowMemory = ram.isLowMemory();
+                hot = thermal >= 2;
+                String reason = HostMaintenance.observeResources(thermal, ram.getTotalBytes(),
+                        ram.getAvailBytes(), lowMemory, android.os.SystemClock.elapsedRealtime());
+                boolean suppressed = HostMaintenance.underPressure();
+                if (suppressed != optionalWorkSuppressed) {
+                    optionalWorkSuppressed = suppressed;
+                    if (suppressed) {
+                        com.fishbowl.app.ui.HomeImageCache.clearMemory();
+                        cachedNotifPosterId = null;
+                        cachedNotifPosterTag = null;
+                        cachedNotifPortraitBmp = null;
+                        cachedNotifSquareBmp = null;
+                    }
+                    org.json.JSONObject policy = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("host_optional_work");
+                    com.fishbowl.app.diagnostics.DiagnosticHistory.put(policy, "suppressed", suppressed);
+                    com.fishbowl.app.diagnostics.DiagnosticHistory.put(policy, "reason",
+                            reason != null ? reason : suppressed ? "cooldown" : "recovered");
+                    com.fishbowl.app.diagnostics.DiagnosticHistory.put(policy, "thermalStatus", thermal);
+                    com.fishbowl.app.diagnostics.DiagnosticHistory.put(policy, "ramAvailableBytes", ram.getAvailBytes());
+                    com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), policy);
+                }
+            } catch (RuntimeException e) {
+                Log.d(TAG, "Optional resource observation unavailable");
             }
             com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<java.util.List<com.fishbowl.app.jellyfin.JellyfinApiClient.SessionInfo>> res =
                     com.fishbowl.app.jellyfin.JellyfinApiClient.getSessions(getApplicationContext());
@@ -951,8 +986,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                     getApplicationContext(), crashSnapshots
             );
             try {
-                hot = !hasActive && new com.fishbowl.app.diagnostics.ResourceMonitor(this).isThermalThrottling();
-                checkMaintenance(hasActive, hot);
+                checkMaintenance(hasActive, hot, lowMemory);
             } catch (RuntimeException e) {
                 Log.w(TAG, "Skipping optional maintenance", e);
             }
@@ -965,6 +999,10 @@ public class JellyfinServerService extends Service implements JellyfinController
             boolean changedFromEmpty = activePlaybackSessions.isEmpty() != active.isEmpty();
             activePlaybackSessions = active;
             if (active.isEmpty()) {
+                cachedNotifPosterId = null;
+                cachedNotifPosterTag = null;
+                cachedNotifPortraitBmp = null;
+                cachedNotifSquareBmp = null;
                 lockHandler.removeCallbacks(notificationTickRunnable);
                 notifAnchorKey = "";
                 if (changedFromEmpty) {
@@ -992,7 +1030,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                         overrideTicks = pb.getPositionTicks();
                     }
                     lockHandler.removeCallbacks(notificationTickRunnable);
-                    if (!pb.isPaused() && isScreenInteractive()) {
+                    if (!pb.isPaused() && isScreenInteractive() && !HostMaintenance.underPressure()) {
                         lockHandler.postDelayed(notificationTickRunnable, 1000L);
                     }
                 } else {

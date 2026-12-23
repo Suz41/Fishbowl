@@ -336,7 +336,7 @@ object FishbowlTerminalEngine {
         val raw = when (sub) {
             "err", "error", "errors" -> controller.preservedErrorLogs
             "disk", "file" -> controller.diskLogs
-            else -> controller.logs
+            else -> controller.getRecentLogs(count)
         }.orEmpty()
         if (raw.isBlank()) return CommandResult("No log entries available.")
         val lines = raw.lines().filter { it.isNotBlank() }

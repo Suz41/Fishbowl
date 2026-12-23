@@ -604,9 +604,9 @@ class LogsScreen(
         var lineCount = 0
         val ctrl = controller
         if (ctrl != null) {
-            val raw = if (showingDiskLog) ctrl.diskLogs else ctrl.logs
+            val raw = if (showingDiskLog) ctrl.diskLogs else ctrl.getRecentLogs(180)
             if (!raw.isNullOrEmpty()) {
-                val lines = raw.split("\n")
+                val lines = raw.trimEnd('\n').split("\n")
                 val start = maxOf(0, lines.size - 180)
                 for (i in start until lines.size) {
                     if (appendLine(ssb, lines[i])) lineCount++

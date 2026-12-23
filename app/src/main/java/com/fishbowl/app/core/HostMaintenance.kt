@@ -13,8 +13,16 @@ object HostMaintenance {
 
     @JvmStatic fun underPressure(): Boolean = SystemClock.elapsedRealtime() < pressureUntil
 
-    @JvmStatic fun memoryPressure() {
-        pressureUntil = SystemClock.elapsedRealtime() + IDLE_GRACE_MS
+    @JvmStatic @Synchronized fun memoryPressure() {
+        pressureUntil = maxOf(pressureUntil, SystemClock.elapsedRealtime() + IDLE_GRACE_MS)
+    }
+
+    /** Extend, rather than oscillate, optional-work suppression until 60s after the last pressure observation. */
+    @JvmStatic @Synchronized fun observeResources(thermalStatus: Int, totalRam: Long, availableRam: Long,
+                                                  lowMemory: Boolean, now: Long): String? {
+        val reason = HostResourcePolicy.pressureReason(thermalStatus, totalRam, availableRam, lowMemory)
+        if (reason != null) pressureUntil = maxOf(pressureUntil, now + IDLE_GRACE_MS)
+        return reason
     }
 
     @JvmStatic fun canRun(active: Boolean, hot: Boolean, lowMemory: Boolean, freeMb: Long, now: Long): Boolean {

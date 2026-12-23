@@ -7,6 +7,11 @@ import android.os.SystemClock
 import android.util.Log
 import com.fishbowl.app.core.AppPaths
 import com.fishbowl.app.core.HostMaintenance
+import com.fishbowl.app.core.HostResourcePolicy
+import com.fishbowl.app.JellyfinController
+import com.fishbowl.app.diagnostics.DiagnosticsOptimizer
+import com.fishbowl.app.diagnostics.ResourceMonitor
+import com.fishbowl.app.diagnostics.DiagnosticHistory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -50,6 +55,9 @@ object PendingLibraryStore {
 
     @Volatile
     private var lastAutoScanElapsedMs = 0L
+
+    @Volatile
+    private var lastConfirmedFullScanElapsedMs = -1L
 
     @Volatile
     private var currentLiveStatus = LiveScanStatus()
@@ -171,6 +179,7 @@ object PendingLibraryStore {
     fun clearAllForTesting(context: Context) {
         deferred.set(null)
         lastAutoScanElapsedMs = 0L
+        lastConfirmedFullScanElapsedMs = -1L
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().clear().commit()
@@ -478,24 +487,52 @@ object PendingLibraryStore {
 
     // Coalesce startup, app-open and remount work until a successful idle session poll.
     private val deferred = java.util.concurrent.atomic.AtomicReference<String?>()
+    private val deferredWorkerQueued = AtomicBoolean(false)
 
     @JvmStatic
     fun requestAutoScan(reason: String) {
-        deferred.set(reason)
+        if (reason == "server_start" || reason == "drive_returned" || reason == "drive_recheck") {
+            lastConfirmedFullScanElapsedMs = -1L
+        }
+        while (true) {
+            val old = deferred.get()
+            val merged = HostResourcePolicy.mergeScanReason(old, reason)
+            if (deferred.compareAndSet(old, merged)) return
+        }
     }
 
     @JvmStatic
     fun runDeferredScan(context: Context) {
         if (syncInFlight.get() || JellyfinLibrarySync.isScanInProgress()) return
-        val reason = deferred.getAndSet(null) ?: return
+        if (!deferredWorkerQueued.compareAndSet(false, true)) return
+        val reason = deferred.getAndSet(null)
+        if (reason == null) {
+            deferredWorkerQueued.set(false)
+            return
+        }
         val appCtx = context.applicationContext
         autoExecutor.execute {
             try {
+                // The executor may have queued behind other work. Recheck pressure and the
+                // last observed playback grace period immediately before optional work starts.
+                val ram = DiagnosticsOptimizer.getRamHealth(appCtx)
+                val thermal = ResourceMonitor(appCtx).getThermalStatus()
+                val now = SystemClock.elapsedRealtime()
+                HostMaintenance.observeResources(thermal, ram.totalBytes, ram.availBytes, ram.isLowMemory, now)
+                if (!JellyfinController.getInstance().isRunning ||
+                    JellyfinLibrarySync.isScanInProgress() ||
+                    !HostMaintenance.canRun(false, thermal >= 2, ram.isLowMemory,
+                        JellyfinController.getAvailableInternalStorageMb(), now)) {
+                    requestAutoScan(reason)
+                    return@execute
+                }
                 val result = syncPendingAndAutoScan(appCtx, true, reason)
-                if (!result.serverOnline) deferred.compareAndSet(null, reason)
+                if (!result.serverOnline) requestAutoScan(reason)
             } catch (e: Exception) {
                 Log.w(TAG, "Auto library sync/scan failed ($reason)", e)
-                deferred.compareAndSet(null, reason)
+                requestAutoScan(reason)
+            } finally {
+                deferredWorkerQueued.set(false)
             }
         }
     }
@@ -617,14 +654,34 @@ object PendingLibraryStore {
 
             val changed = (adds + removes) > 0
             val nowMs = SystemClock.elapsedRealtime()
-            val shouldScan = reason == "drive_returned" || changed || (triggerScanWhenEmpty && (lastAutoScanElapsedMs == 0L || nowMs - lastAutoScanElapsedMs >= AUTO_SCAN_COOLDOWN_MS))
+            val shouldScan = reason == "drive_returned" || changed ||
+                (triggerScanWhenEmpty && (reason == "server_start" || reason == "drive_recheck" ||
+                    lastAutoScanElapsedMs == 0L || nowMs - lastAutoScanElapsedMs >= AUTO_SCAN_COOLDOWN_MS))
             var scanStarted = false
             if (shouldScan && !JellyfinLibrarySync.isScanInProgress()) {
                 lastAutoScanElapsedMs = nowMs
                 scanStarted = true
                 publishLiveStatus(LiveScanStatus(active = true, percent = -1, message = "Scanning Jellyfin libraries...", isSyncingLibs = false))
-                Log.i(TAG, "Auto-scanning Jellyfin libraries (reason=$reason, syncedAdds=$adds, syncedRemoves=$removes)")
-                JellyfinLibrarySync.runFullScan(appCtx, scanProgressBridge(), false)
+                val quick = HostResourcePolicy.useQuickAppOpenScan(reason, pending.isNotEmpty() || changed,
+                    lastConfirmedFullScanElapsedMs, nowMs)
+                Log.i(TAG, "Auto-scanning Jellyfin libraries (mode=${if (quick) "quick" else "full"}, reason=$reason, syncedAdds=$adds, syncedRemoves=$removes)")
+                if (!quick) lastConfirmedFullScanElapsedMs = -1L
+                val report = if (quick) JellyfinLibrarySync.runQuickScan(appCtx, scanProgressBridge())
+                    else JellyfinLibrarySync.runFullScan(appCtx, scanProgressBridge(), false)
+                if (!quick && report.success && report.errors.isEmpty()) {
+                    lastConfirmedFullScanElapsedMs = SystemClock.elapsedRealtime()
+                }
+                // A failed quick scan must not establish a new reuse window.
+                if (quick && (!report.success || report.errors.isNotEmpty())) lastConfirmedFullScanElapsedMs = -1L
+                val entry = DiagnosticHistory.entry("automatic_scan")
+                DiagnosticHistory.put(entry, "reason", if (reason in setOf("app_open", "server_start", "drive_returned", "drive_recheck", "manual")) reason else "other")
+                DiagnosticHistory.put(entry, "mode", if (quick) "quick" else "full")
+                DiagnosticHistory.put(entry, "success", report.success)
+                DiagnosticHistory.put(entry, "durationMs", report.durationMs)
+                DiagnosticHistory.put(entry, "newItems", report.newItems)
+                DiagnosticHistory.put(entry, "updatedItems", report.updatedItems)
+                DiagnosticHistory.put(entry, "removedPaths", report.removedPaths)
+                DiagnosticHistory.eventAsync(appCtx, entry)
             }
             publishLiveStatus(LiveScanStatus())
 
@@ -678,12 +735,14 @@ object PendingLibraryStore {
         .replace("&apos;", "'")
 
     private fun triggerScanInBackground(appCtx: Context) {
+        lastConfirmedFullScanElapsedMs = -1L
         autoExecutor.execute {
             try {
                 if (!JellyfinLibrarySync.isScanInProgress()) {
                     lastAutoScanElapsedMs = SystemClock.elapsedRealtime()
                     publishLiveStatus(LiveScanStatus(active = true, percent = -1, message = "Scanning Jellyfin libraries...", isSyncingLibs = false))
-                    JellyfinLibrarySync.runFullScan(appCtx, scanProgressBridge(), false)
+                    val report = JellyfinLibrarySync.runFullScan(appCtx, scanProgressBridge(), false)
+                    if (report.success && report.errors.isEmpty()) lastConfirmedFullScanElapsedMs = SystemClock.elapsedRealtime()
                 }
             } catch (_: Throwable) {
             } finally {

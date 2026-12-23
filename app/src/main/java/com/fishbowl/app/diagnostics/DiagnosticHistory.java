@@ -260,6 +260,10 @@ public final class DiagnosticHistory {
                 if (item.has("exitCode")) result.append(" · exit ").append(item.optString("exitCode"));
                 if (item.has("totalMs")) result.append(" · ").append(metric(item, "totalMs", " ms"));
                 if (item.has("msFromLaunch")) result.append(" · ").append(metric(item, "msFromLaunch", " ms from launch"));
+                if (item.has("mode")) result.append(" · ").append(item.optString("mode"));
+                if (item.has("success")) result.append(item.optBoolean("success") ? " · success" : " · failed");
+                if (item.has("suppressed")) result.append(item.optBoolean("suppressed") ? " · reduced" : " · normal");
+                if (item.has("durationMs")) result.append(" · ").append(metric(item, "durationMs", " ms"));
                 if (item.has("durationSeconds")) result.append(" · ").append(metric(item, "durationSeconds", " s"));
                 result.append('\n');
             }

@@ -8,6 +8,8 @@ import android.os.Looper
 import android.util.LruCache
 import android.widget.ImageView
 import com.fishbowl.app.jellyfin.JellyfinApiClient
+import com.fishbowl.app.core.HostMaintenance
+import com.fishbowl.app.core.HostResourcePolicy
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -32,7 +34,7 @@ object HomeImageCache {
         val maxKb = minOf(MAX_MEM_KB, (Runtime.getRuntime().maxMemory() / 1024L / 16L).toInt().coerceAtLeast(1024))
         object : LruCache<String, Bitmap>(maxKb) {
             override fun sizeOf(key: String, value: Bitmap): Int {
-                return (value.byteCount / 1024).coerceAtLeast(1)
+                return ((value.allocationByteCount.toLong() + 1023L) / 1024L).toInt().coerceAtLeast(1)
             }
         }
     }
@@ -78,6 +80,10 @@ object HomeImageCache {
     @JvmStatic
     fun clearMemory() {
         memoryCache.evictAll()
+    }
+
+    private fun cacheIfAllowed(key: String, bitmap: Bitmap) {
+        if (!HostMaintenance.underPressure() && !bitmap.isRecycled) memoryCache.put(key, bitmap)
     }
 
     @JvmStatic
@@ -159,13 +165,11 @@ object HomeImageCache {
         val key = buildCacheKey(itemId, tag, targetSizePx, targetSizePx, "notif")
         memoryCache.get(key)?.let { if (!it.isRecycled) return it }
         val endpoint = JellyfinApiClient.buildPrimaryImageEndpoint(itemId, tag, targetSizePx * 2)
-        val raw = loadOrFetchBitmap(context, itemId, endpoint, key, targetSizePx, targetSizePx, allowNetwork = true)
-            ?: return null
-        return cropTopBiasedSquare(raw, targetSizePx).also { square ->
-            if (square !== raw && !square.isRecycled) {
-                memoryCache.put(key, square)
-            }
-        }
+        // Store only the final square under the notification key. Never recycle a shared source.
+        val rawKey = buildCacheKey(itemId, tag, targetSizePx, targetSizePx, "notif_raw")
+        val raw = loadOrFetchBitmap(context, itemId, endpoint, rawKey, targetSizePx, targetSizePx,
+            allowNetwork = true, cacheDecoded = false) ?: return null
+        return cropTopBiasedSquare(raw, targetSizePx).also { square -> cacheIfAllowed(key, square) }
     }
 
     /**
@@ -199,7 +203,7 @@ object HomeImageCache {
             val cropped = Bitmap.createBitmap(src, x, y, side, side)
             if (side == sizePx) cropped
             else Bitmap.createScaledBitmap(cropped, sizePx, sizePx, true).also {
-                if (it !== cropped) cropped.recycle()
+                if (it !== cropped && cropped !== src) cropped.recycle()
             }
         } catch (_: Throwable) {
             src
@@ -213,7 +217,8 @@ object HomeImageCache {
         key: String,
         reqWidthPx: Int,
         reqHeightPx: Int,
-        allowNetwork: Boolean
+        allowNetwork: Boolean,
+        cacheDecoded: Boolean = true
     ): Bitmap? {
         memoryCache.get(key)?.let { if (!it.isRecycled) return it }
 
@@ -223,7 +228,7 @@ object HomeImageCache {
                 val decoded = decodeSampledFile(cacheFile, reqWidthPx, reqHeightPx)
                 if (decoded != null) {
                     cacheFile.setLastModified(System.currentTimeMillis())
-                    memoryCache.put(key, decoded)
+                    if (cacheDecoded) cacheIfAllowed(key, decoded)
                     return decoded
                 } else {
                     cacheFile.delete()
@@ -240,7 +245,7 @@ object HomeImageCache {
         }
 
         val decoded = decodeSampledBytes(bytes, reqWidthPx, reqHeightPx) ?: return null
-        memoryCache.put(key, decoded)
+        if (cacheDecoded) cacheIfAllowed(key, decoded)
 
         synchronized(diskLock) {
             try {
@@ -297,19 +302,8 @@ object HomeImageCache {
         }
     }
 
-    internal fun calculateInSampleSize(srcWidth: Int, srcHeight: Int, reqWidth: Int, reqHeight: Int): Int {
-        var inSampleSize = 1
-        val targetW = reqWidth.coerceAtLeast(64)
-        val targetH = reqHeight.coerceAtLeast(64)
-        if (srcHeight > targetH || srcWidth > targetW) {
-            val halfHeight = srcHeight / 2
-            val halfWidth = srcWidth / 2
-            while ((halfHeight / inSampleSize) >= targetH && (halfWidth / inSampleSize) >= targetW) {
-                inSampleSize *= 2
-            }
-        }
-        return inSampleSize
-    }
+    internal fun calculateInSampleSize(srcWidth: Int, srcHeight: Int, reqWidth: Int, reqHeight: Int): Int =
+        HostResourcePolicy.artworkSampleSize(srcWidth, srcHeight, reqWidth, reqHeight)
 
     private fun pruneDiskCacheLocked(dir: File?) {
         if (dir == null || !dir.isDirectory) return
