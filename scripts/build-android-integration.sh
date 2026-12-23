@@ -99,9 +99,16 @@ with zipfile.ZipFile(archive) as z:
         (root/name).write_bytes(z.read('sqlite-amalgamation-3550000/'+name))
 PY
 cp "$WORK/sqlite.zip" "$OUT/source/"
+# SQLitePCLRaw includes four non-encrypting API compatibility stubs.
+# Match upstream's SQLITE_ERROR behavior; never accept or emulate encryption.
+STUB_REF=cd2922b8867e4360f0976601414bd24a3ad613d8
+curl -fsSL --proto '=https' --retry 3 "https://raw.githubusercontent.com/ericsink/cb/$STUB_REF/stubs/stubs.c" -o "$WORK/sqlite-stubs.c"
+[[ $(git hash-object "$WORK/sqlite-stubs.c") == eb1df174cb58a14ce3ed7dc54643a4e04bf78444 ]]
+cp "$WORK/sqlite-stubs.c" "$OUT/source/"
+printf '%s %s\n' "https://github.com/ericsink/cb" "$STUB_REF" >> "$OUT/evidence/source-revisions.txt"
 flags=(-O2 -DNDEBUG -DSQLITE_OS_UNIX -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS4 -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_JSON1 -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_SNAPSHOT -DSQLITE_DEFAULT_FOREIGN_KEYS=1)
 printf '%s\n' "${flags[@]}" > "$OUT/evidence/sqlite-compile-flags.txt"
-"$CC" "${flags[@]}" -fPIC -shared -Wl,-soname,libe_sqlite3.so -Wl,-z,max-page-size=16384 "$WORK/sqlite3.c" -lm -ldl -o "$WORK/libe_sqlite3.so"
+"$CC" "${flags[@]}" -fPIC -shared -Wl,-soname,libe_sqlite3.so -Wl,-z,max-page-size=16384 "$WORK/sqlite3.c" "$WORK/sqlite-stubs.c" -lm -ldl -o "$WORK/libe_sqlite3.so"
 python3 "$HERE/verify-android-elf.py" --readelf "$TC/bin/llvm-readelf" "$WORK/libe_sqlite3.so"
 for lib in "$DEPS/lib/libe_sqlite3.so" "$WORK/libe_sqlite3.so"; do
   "$TC/bin/llvm-nm" -D --defined-only "$lib" | awk '$NF ~ /^sqlite3_/ {print $NF}' | sort -u > "$WORK/$(basename "$(dirname "$lib")")-sqlite-exports.txt"
