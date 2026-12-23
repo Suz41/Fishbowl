@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproducible cross-compile recipe for standalone jellyfin-ffmpeg 7.1.4 on Android ARM64
-# with NDK AMediaCodec enabled (no root, no V4L2, no JVM required).
+# with NDK AMediaCodec enabled (no root or V4L2; runtime validation required).
 #
 # Run on Linux x86_64 or GitHub Actions ubuntu-latest (with Android NDK r29 installed).
 # This script is a build blueprint; it does NOT run on Windows without WSL/Docker/Linux.
@@ -51,7 +51,8 @@ mkdir -p "$BUILD_DIR" "$OUT_PREFIX"
 cd "$BUILD_DIR"
 
 # Preserves every measured flag from Fishbowl's bundled 7.1.4-Jellyfin FFmpeg -buildconf
-# and adds --enable-mediacodec (NDK AMediaCodec backend, no --enable-jni required for CLI).
+# and adds --enable-mediacodec and --enable-jni. Both upstream 7.1.4 and 8.1.3
+# configure require JNI to compile MediaCodec; NDK mode can still be selected at runtime.
 "$FFMPEG_SRC/configure" \
   --prefix="$OUT_PREFIX" \
   --target-os=android \
@@ -65,7 +66,7 @@ cd "$BUILD_DIR"
   --strip="$STRIP" \
   --sysroot="$SYSROOT" \
   --extra-cflags="-O2 -fPIC -I${DEPS_PREFIX}/include" \
-  --extra-ldflags="-L${DEPS_PREFIX}/lib -Wl,-rpath,\$ORIGIN/../lib" \
+  --extra-ldflags="-L${DEPS_PREFIX}/lib -Wl,-z,max-page-size=16384" \
   --extra-libs="-lmediandk -llog" \
   --disable-static \
   --enable-shared \
@@ -106,6 +107,7 @@ cd "$BUILD_DIR"
   --enable-libx265 \
   --enable-libzimg \
   --enable-neon \
+  --enable-jni \
   --enable-mediacodec \
   --disable-indev=android_camera \
   --disable-vulkan
@@ -114,21 +116,24 @@ make -j"$(nproc)"
 make install
 
 echo "=== Verifying NDK MediaCodec linkage and SONAME compatibility ==="
-LIBAVCODEC=$(find "$OUT_PREFIX/lib" -maxdepth 1 -name 'libavcodec.so*' -type f | head -n 1)
+LIBAVCODEC=$(find "$OUT_PREFIX/lib" -maxdepth 1 -name 'libavcodec.so*' -type f -print -quit)
 if [[ -z "$LIBAVCODEC" ]]; then
   echo "libavcodec.so not produced under $OUT_PREFIX/lib" >&2
   exit 1
 fi
 "$READELF" -d "$LIBAVCODEC" | grep -E "NEEDED|SONAME"
 
-# Confirm libmediandk.so is linked (required for standalone NDK AMediaCodec decode/encode).
-if ! "$READELF" -d "$LIBAVCODEC" | grep -q "libmediandk.so"; then
-  echo "WARNING: libmediandk.so is not in DT_NEEDED of $LIBAVCODEC" >&2
-  exit 1
-fi
+# NDK MediaCodec can resolve libmediandk via dlopen, so its DT_NEEDED entry is
+# not an appropriate hard gate. Check the actual generated component config.
+for component in H264_MEDIACODEC_DECODER HEVC_MEDIACODEC_DECODER H264_MEDIACODEC_ENCODER HEVC_MEDIACODEC_ENCODER; do
+  grep -qx "#define CONFIG_${component} 1" config_components.h || {
+    echo "Missing required FFmpeg component: $component" >&2
+    exit 1
+  }
+done
 
 echo "=== Generating SHA256SUMS ==="
-(cd "$OUT_PREFIX" && find bin lib -type f | sort | xargs sha256sum > "$OUT_PREFIX/SHA256SUMS")
+(cd "$OUT_PREFIX" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum > "$OUT_PREFIX/SHA256SUMS")
 
 cat <<'EOF'
 Build finished. Next mandatory on-device checks BEFORE enabling in encoding.xml:
