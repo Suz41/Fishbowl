@@ -50,4 +50,18 @@ Fishbowl bootstrap archives. Do not install them over the current runtime until
 native loading/relocation, database compatibility, codec behavior and rollback are checked.
 Fully reproducible distribution also requires preserving dependency corresponding
 sources, runtime relocation patches and exact package inputs. No APK build, signing,
-physical-device tests, merge, release tag or public release is part of this branch.
+release tag or public release is part of this branch.
+
+## Verified SM6450 (Android 16) isolated overlay evidence (run 51342532627)
+Tested from Fishbowl UID (`u0_a1686`) in an isolated app-owned directory (no root, no JVM, live `files/usr` untouched):
+- **Dynamic linker collision found & fixed:** Termux `usr/lib` ships unversioned symlinks (`libEGL.so`, `libGLESv1_CM.so`, `libGLESv2.so`, `libcrypto.so`, `libexpat.so`, `libjpeg.so`, `liblzma.so`, `libpng.so`, `libssl.so`, `libxml2.so`, `libz.so`) that shadow Android `/system/lib64` when `LD_LIBRARY_PATH` puts `usr/lib` first, causing `libgui.so` (`eglDestroySyncKHR`) and `libunwindstack.so` (`Xzs_Construct`) link failures via `libmediandk.so`. `scripts/prune-system-shadow-links.py` scans all ELF `DT_NEEDED` entries first and removes unused colliding unversioned symlinks (keeping `libOpenCL.so` and all versioned `.so.*` SONAMEs). `StagedInstall.repairExpatSymlinks()` no longer recreates unversioned `libexpat.so`.
+- **`h264_mediacodec -ndk_codec 1` (1080p30):** encode `1.11x` (34 fps, 60 frames, `ffprobe` verified `1920x1080 yuv420p`), decode `2.67x` (60 frames, HW color-format 21).
+- **`hevc_mediacodec -ndk_codec 1` (1080p30):** encode `1.44x` (44 fps, 60 frames), decode `2.42x` (60 frames, HW color-format 21).
+- **1080p HEVC -> 720p H.264 HW-to-HW HLS transcode:** `1.09x` (33 fps, 60 frames, `out.m3u8` + `109 KiB` `out0.ts`).
+- **720p HEVC Main10 (`yuv420p10le`) decode:** `1.44x` (30 frames, decoded to 8-bit `nv12`).
+- **`vp9_mediacodec -ndk_codec 1` (1080p WebM):** FAILED (`-542398533` / `-22`, 0 frames). Keep VP9 off the verified SM6450 allowlist until WebM extradata/profile handling is diagnosed.
+- **`av1_mediacodec -ndk_codec 1` (360p):** decoded 30 frames at `2.37x` using `color-format 19`, `max 640x360` — Android's **software** `c2.android.av1.decoder`, NOT hardware. Keep AV1 on `libdav1d`.
+- **Software codecs/filters/OpenSSL 3.5.10 verified:** `libx264`, `libx265`, `libsvtav1`, `libdav1d`, `libvpx-vp9`, `aac`, `ac3`, `libopus`, `ass`, `subtitles`, `zscale`, `tonemapx`, `scale_opencl`, `tonemap_opencl`, `https`, `tls`, `srt`.
+- **`.NET 10.0.16` note:** `dotnet --info` booted cleanly (`linux-bionic-arm64`, `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` 10.0.16 via `DOTNET_ROOT`). Cross-arch `install_location_*` permission warnings target the compiled Termux prefix and do not block `arm64` runtime resolution.
+- **Recommended initial SM6450 allowlist (only after full live server validation):** `h264_mediacodec,hevc_mediacodec` (do NOT include `vp9_mediacodec` or `av1_mediacodec`).
+- **Build Bot / Linter Bot re-enabled** on pushes to `feature/native-runtime-integration` so Java/Kotlin changes compile and test on CI.

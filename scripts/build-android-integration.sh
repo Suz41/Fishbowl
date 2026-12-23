@@ -128,9 +128,12 @@ export OPENSSL_PREFIX="$SSL" DEPS_PREFIX="$DEPS" FFMPEG_SRC="$WORK/ffmpeg" BUILD
 bash "$HERE/build-ffmpeg-mediacodec.sh"
 cp "$BUILD_DIR/config_components.h" "$BUILD_DIR/config.h" "$BUILD_DIR/ffbuild/config.mak" "$OUT/evidence/"
 python3 "$HERE/verify-android-elf.py" --readelf "$TC/bin/llvm-readelf" --executable "$OUT_PREFIX/bin/ffmpeg" "$OUT_PREFIX/bin/ffprobe" "$DEPS/lib/dotnet/dotnet"
+# Remove unversioned Termux .so symlinks that shadow Android /system/lib64 libraries
+# (e.g. libEGL.so -> eglDestroySyncKHR in libgui.so; liblzma.so -> Xzs_Construct in libunwindstack.so).
+python3 "$HERE/prune-system-shadow-links.py" --readelf "$TC/bin/llvm-readelf" --usr "$OUT/usr" --evidence "$OUT/evidence/removed-system-shadow-symlinks.txt"
 # Prove FFmpeg loaded the intended SSL ABI at link time (not Android runtime performance).
 "$TC/bin/llvm-readelf" -d "$OUT_PREFIX/lib/libavformat.so" | tee "$OUT/evidence/ffmpeg-ssl-linkage.txt"
 grep -q 'libssl.so.3' "$OUT/evidence/ffmpeg-ssl-linkage.txt"
 printf '%s\n' 'FFmpeg 8.1.3-2; .NET/ASP.NET 10.0.16 Termux Bionic; OpenSSL 3.5.10; SQLite 3.55.0 libe_sqlite3' 'DEVICE AND APK VALIDATION NOT PERFORMED; NOT FOR INSTALLATION' > "$OUT/evidence/status.txt"
-cp "$HERE/build-android-integration.sh" "$HERE/build-ffmpeg-mediacodec.sh" "$HERE/verify-android-elf.py" "$OUT/source/"
+cp "$HERE/build-android-integration.sh" "$HERE/build-ffmpeg-mediacodec.sh" "$HERE/verify-android-elf.py" "$HERE/prune-system-shadow-links.py" "$OUT/source/"
 (cd "$OUT"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS > /dev/null)

@@ -374,10 +374,8 @@ object StagedInstall {
                 }
             }
         }
-        val expatSo = File(libDir, "libexpat.so")
-        if (!expatSo.exists() && expatLink.exists()) {
-            runCatching { posixOps.symlink("libexpat.so.1", expatSo.absolutePath) }
-        }
+        // Do NOT recreate unversioned libexpat.so: it shadows Android /system/lib64/libexpat.so
+        // when LD_LIBRARY_PATH lists $PREFIX/lib first and libmediandk.so pulls in system libs.
     }
 
     private fun existingAncestor(dir: File): File? {

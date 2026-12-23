@@ -102,6 +102,7 @@ jobs:
           bash -n scripts/build-android-integration.sh
           bash -n scripts/build-ffmpeg-mediacodec.sh
           python3 scripts/test_verify_android_elf.py
+          python3 scripts/test_prune_system_shadow_links.py
       - name: Build full Android runtime candidate
         env:
           INTEGRATION_DIR: ${{ runner.temp }}/android-integration
