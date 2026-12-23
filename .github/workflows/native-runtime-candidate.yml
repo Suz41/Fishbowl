@@ -1,0 +1,72 @@
+name: Native runtime candidate (experimental)
+
+on:
+  push:
+    branches: [feature/native-runtime]
+    paths:
+      - '.github/workflows/native-runtime-candidate.yml'
+      - 'scripts/build-native-candidate.sh'
+      - 'scripts/verify-android-elf.py'
+      - 'scripts/test_verify_android_elf.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-runtime-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [ffmpeg7, ffmpeg8, sqlite]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate build scripts
+        run: |
+          bash -n scripts/build-ffmpeg-mediacodec.sh
+          bash -n scripts/build-native-candidate.sh
+          python3 scripts/test_verify_android_elf.py
+      - name: Install pinned Android toolchain
+        run: |
+          sdkmanager --install 'ndk;29.0.14206865'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config perl curl git
+      - name: Compile isolated candidate
+        env:
+          COMPONENT: ${{ matrix.component }}
+          CANDIDATE_DIR: ${{ runner.temp }}/fishbowl-native-candidate
+        run: bash scripts/build-native-candidate.sh "$COMPONENT"
+      - name: Package with executable modes preserved
+        run: |
+          cd "$RUNNER_TEMP/fishbowl-native-candidate"
+          tar -czf experimental-candidate.tar.gz -C artifact .
+          sha256sum experimental-candidate.tar.gz > experimental-candidate.tar.gz.sha256
+      - name: Save build output and corresponding sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-${{ matrix.component }}-android-arm64-api24
+          path: |
+            ${{ runner.temp }}/fishbowl-native-candidate/experimental-candidate.tar.gz
+            ${{ runner.temp }}/fishbowl-native-candidate/experimental-candidate.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Save configure failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: configure-failure-${{ matrix.component }}
+          path: |
+            ${{ runner.temp }}/fishbowl-native-candidate/work/ffmpeg-build/ffbuild/config.log
+            ${{ runner.temp }}/fishbowl-native-candidate/work/x264/config.log
+            ${{ runner.temp }}/fishbowl-native-candidate/work/openssl/configdata.pm
+          if-no-files-found: ignore
+          retention-days: 7
