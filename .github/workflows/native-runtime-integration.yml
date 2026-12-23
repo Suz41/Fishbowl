@@ -1,0 +1,128 @@
+name: Android native runtime integration (experimental)
+on:
+  push:
+    branches: [feature/native-runtime-integration]
+    paths:
+      - '.github/workflows/native-runtime-integration.yml'
+      - 'patches/**'
+      - 'scripts/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-runtime-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  managed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.116'
+      - name: Verify upstream and apply integration patch
+        run: |
+          jf="$RUNNER_TEMP/jellyfin"
+          git init "$jf"
+          git -C "$jf" remote add origin https://github.com/jellyfin/jellyfin.git
+          git -C "$jf" fetch --depth 1 --no-tags origin 83d0d0e7f76e23e2e085c8ff67d28b772d35967d
+          git -C "$jf" checkout --detach FETCH_HEAD
+          test "$(git -C "$jf" rev-parse HEAD)" = 83d0d0e7f76e23e2e085c8ff67d28b772d35967d
+          git -C "$jf" apply --check "$GITHUB_WORKSPACE/patches/jellyfin-12.4-native-integration.patch"
+          git -C "$jf" apply "$GITHUB_WORKSPACE/patches/jellyfin-12.4-native-integration.patch"
+          git -C "$jf" diff --check
+      - name: Compile and test Jellyfin source (not APK)
+        run: |
+          cd "$RUNNER_TEMP/jellyfin"
+          dotnet test tests/Jellyfin.Controller.Tests/Jellyfin.Controller.Tests.csproj --configuration Release --filter FullyQualifiedName~EncodingHelperTests --logger "trx;LogFileName=encoding.trx" --results-directory "$RUNNER_TEMP/jellyfin-test"
+      - name: Publish framework-dependent ARM64 managed server
+        run: |
+          cd "$RUNNER_TEMP/jellyfin"
+          stage="$RUNNER_TEMP/managed-integration"
+          mkdir -p "$stage/usr/lib/jellyfin" "$stage/source" "$stage/evidence"
+          # The native runtime is Android/Bionic, supplied separately. Do not ship Linux host binaries.
+          dotnet publish Jellyfin.Server/Jellyfin.Server.csproj --configuration Release --runtime linux-bionic-arm64 --no-self-contained -p:UseAppHost=false -p:DebugType=None --output "$stage/usr/lib/jellyfin"
+          find "$stage/usr/lib/jellyfin" -type f \( -name '*.so' -o -name '*.so.*' \) -print -delete
+          test -s "$stage/usr/lib/jellyfin/jellyfin.dll"
+          (cd "$stage/usr/lib/jellyfin"; sha256sum MediaBrowser.Controller.dll | cut -d' ' -f1 > .fishbowl-mediacodec-backend)
+          cp "$GITHUB_WORKSPACE/patches/jellyfin-12.4-native-integration.patch" "$stage/source/"
+          git archive --format=tar HEAD | gzip -n > "$stage/source/jellyfin-12.4.tar.gz"
+          printf '%s\n' 'Hardware capability is NOT verified on device. Overlay only; requires existing web assets and Android native runtime.' > "$stage/evidence/status.txt"
+          (cd "$stage"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS > /dev/null)
+          tar -czf "$RUNNER_TEMP/jellyfin-managed-candidate.tar.gz" -C "$stage" .
+          (cd "$RUNNER_TEMP"; sha256sum jellyfin-managed-candidate.tar.gz > jellyfin-managed-candidate.tar.gz.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jellyfin-managed-integration
+          path: |
+            ${{ runner.temp }}/jellyfin-managed-candidate.tar.gz
+            ${{ runner.temp }}/jellyfin-managed-candidate.tar.gz.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: jellyfin-managed-test-evidence
+          path: ${{ runner.temp }}/jellyfin-test/
+          if-no-files-found: ignore
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install build tools and pinned NDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config perl curl git unzip
+          ndk=""
+          for base in "${ANDROID_NDK_HOME:-}" "${ANDROID_HOME:-}/ndk/29.0.14206865" "${ANDROID_SDK_ROOT:-}/ndk/29.0.14206865"; do
+            if [[ -n "$base" && -f "$base/source.properties" ]] && grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*29\.0\.14206865[[:space:]]*$' "$base/source.properties"; then
+              ndk="$base"
+              break
+            fi
+          done
+          if [[ -z "$ndk" ]]; then
+            archive="$RUNNER_TEMP/android-ndk-r29-linux.zip"
+            curl -fsSL --proto '=https' --retry 3 -o "$archive" https://dl.google.com/android/repository/android-ndk-r29-linux.zip
+            echo "87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b  $archive" | sha1sum -c -
+            unzip -q "$archive" -d "$RUNNER_TEMP"
+            ndk="$RUNNER_TEMP/android-ndk-r29"
+            rm "$archive"
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - name: Validate build helpers
+        run: |
+          bash -n scripts/build-android-integration.sh
+          bash -n scripts/build-ffmpeg-mediacodec.sh
+          python3 scripts/test_verify_android_elf.py
+      - name: Build full Android runtime candidate
+        env:
+          INTEGRATION_DIR: ${{ runner.temp }}/android-integration
+        run: bash scripts/build-android-integration.sh
+      - name: Package isolated candidate
+        run: |
+          cd "$RUNNER_TEMP/android-integration"
+          tar -czf native-integration-candidate.tar.gz -C artifact .
+          sha256sum native-integration-candidate.tar.gz > native-integration-candidate.tar.gz.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-native-integration-arm64
+          path: |
+            ${{ runner.temp }}/android-integration/native-integration-candidate.tar.gz
+            ${{ runner.temp }}/android-integration/native-integration-candidate.tar.gz.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: native-integration-failure-evidence
+          path: |
+            ${{ runner.temp }}/android-integration/artifact/evidence/
+            ${{ runner.temp }}/android-integration/work/ffmpeg-build/ffbuild/config.log
+          if-no-files-found: ignore

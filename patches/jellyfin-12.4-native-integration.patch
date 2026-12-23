@@ -1,0 +1,383 @@
+--- a/Emby.Server.Implementations/Library/SplashscreenPostScanTask.cs
++++ b/Emby.Server.Implementations/Library/SplashscreenPostScanTask.cs
+@@ -43,11 +43,13 @@
+     /// <inheritdoc />
+     public Task Run(IProgress<double> progress, CancellationToken cancellationToken)
+     {
++        cancellationToken.ThrowIfCancellationRequested();
+         var posters = GetItemsWithImageType(ImageType.Primary)
+             .Select(x => x.GetImages(ImageType.Primary).FirstOrDefault()?.Path)
+             .Where(path => !string.IsNullOrEmpty(path))
+             .Select(path => path!)
+             .ToList();
++        cancellationToken.ThrowIfCancellationRequested();
+         var backdrops = GetItemsWithImageType(ImageType.Thumb)
+             .Select(x => x.GetImages(ImageType.Thumb).FirstOrDefault()?.Path)
+             .Where(path => !string.IsNullOrEmpty(path))
+@@ -65,6 +67,7 @@
+                 .ToList();
+         }
+ 
++        cancellationToken.ThrowIfCancellationRequested();
+         _imageEncoder.CreateSplashscreen(posters, backdrops);
+         return Task.CompletedTask;
+     }
+@@ -83,7 +86,7 @@
+             MaxParentalRating = new(13, null),
+             OrderBy =
+             [
+-                (ItemSortBy.Random, SortOrder.Ascending)
++                (ItemSortBy.SortName, SortOrder.Ascending)
+             ],
+             IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series]
+         });
+--- a/MediaBrowser.Controller/MediaEncoding/EncodingHelper.cs
++++ b/MediaBrowser.Controller/MediaEncoding/EncodingHelper.cs
+@@ -219,6 +219,19 @@
+             {
+                 var hwType = encodingOptions.HardwareAccelerationType;
+ 
++                if (hwType == HardwareAccelerationType.mediacodec)
++                {
++                    var codec = hwEncoder + "_mediacodec";
++                    return encodingOptions.EnableHardwareEncoding
++                        && (hwEncoder is "h264" or "hevc")
++                        && CanUseFishbowlMediaCodec(state)
++                        && state.OutputVideoBitrate is > 0
++                        && IsFishbowlCodecVerified(codec, "FISHBOWL_MEDIACODEC_ENCODERS")
++                        && _mediaEncoder.SupportsEncoder(codec)
++                        ? codec
++                        : defaultEncoder;
++                }
++
+                 var codecMap = new Dictionary<HardwareAccelerationType, string>()
+                 {
+                     { HardwareAccelerationType.amf,                  hwEncoder + "_amf" },
+@@ -241,6 +254,23 @@
+ 
+             return defaultEncoder;
+         }
++
++        // Availability from -encoders/-decoders is not proof that Android permits access.
++        // Only explicitly verified codecs can be selected; no environment gate is set by default.
++        private static bool IsFishbowlCodecVerified(string codec, string variable)
++            => string.Equals(Environment.GetEnvironmentVariable("FISHBOWL_MEDIACODEC_VERIFIED"), "1", StringComparison.Ordinal)
++               && (Environment.GetEnvironmentVariable(variable) ?? string.Empty)
++                   .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
++                   .Contains(codec, StringComparer.Ordinal);
++
++        private static bool CanUseFishbowlMediaCodec(EncodingJobInfo state)
++            => state.VideoType == VideoType.VideoFile
++               && state.VideoStream is { IsInterlaced: false, Width: > 0 and <= 1920, Height: > 0 and <= 1080 }
++               && state.VideoStream.VideoRange == VideoRange.SDR
++               && GetVideoColorBitDepth(state) == 8
++               && (state.VideoStream.PixelFormat is "yuv420p" or "yuvj420p" or "nv12")
++               && (state.VideoStream.ReferenceFrameRate ?? 60) <= 60
++               && state.MediaSource.Video3DFormat is null;
+ 
+         private string GetMjpegEncoder(EncodingJobInfo state, EncodingOptions encodingOptions)
+         {
+@@ -1640,6 +1670,11 @@
+             }
+ 
+             int bitrate = state.OutputVideoBitrate.Value;
++
++            if (videoCodec.EndsWith("_mediacodec", StringComparison.Ordinal))
++            {
++                return FormattableString.Invariant($" -b:v {bitrate}");
++            }
+ 
+             // Bit rate under 1000k is not allowed in h264_qsv.
+             if (string.Equals(videoCodec, "h264_qsv", StringComparison.OrdinalIgnoreCase))
+@@ -2195,6 +2230,10 @@
+ 
+             param += GetEncoderParam(encodingPreset, defaultPreset, encodingOptions, videoEncoder, isLibX265);
+             param += GetVideoBitrateParam(state, videoEncoder);
++            if (videoEncoder.EndsWith("_mediacodec", StringComparison.Ordinal))
++            {
++                param += " -ndk_codec 1";
++            }
+ 
+             var framerate = GetFramerateParam(state);
+             if (framerate.HasValue)
+@@ -2381,7 +2420,8 @@
+                 {
+                     param += " -level " + level;
+                 }
+-                else if (!string.Equals(videoEncoder, "libx265", StringComparison.OrdinalIgnoreCase))
++                else if (!string.Equals(videoEncoder, "libx265", StringComparison.OrdinalIgnoreCase)
++                         && !videoEncoder.EndsWith("_mediacodec", StringComparison.Ordinal))
+                 {
+                     param += " -level " + level;
+                 }
+@@ -3955,7 +3995,7 @@
+ 
+             var outFormat = isSwDecoder ? "yuv420p" : "nv12";
+             var swScaleFilter = GetSwScaleFilter(state, options, vidEncoder, swpInW, swpInH, threeDFormat, reqW, reqH, reqMaxW, reqMaxH);
+-            if (isVaapiEncoder)
++            if (isVaapiEncoder || vidEncoder.EndsWith("_mediacodec", StringComparison.Ordinal))
+             {
+                 outFormat = "nv12";
+             }
+@@ -6524,6 +6564,25 @@
+ 
+             var hardwareAccelerationType = options.HardwareAccelerationType;
+ 
++            if (hardwareAccelerationType == HardwareAccelerationType.mediacodec)
++            {
++                if (!CanUseFishbowlMediaCodec(state))
++                {
++                    return null;
++                }
++
++                var codec = videoStream.Codec?.ToLowerInvariant();
++                codec = codec == "h265" ? "hevc" : codec;
++                if (codec is not ("h264" or "hevc" or "vp9" or "av1")
++                    || !IsFishbowlCodecVerified(codec + "_mediacodec", "FISHBOWL_MEDIACODEC_DECODERS"))
++                {
++                    return null;
++                }
++
++                var decoder = GetHwDecoderName(options, codec, "mediacodec", codec, 8);
++                return string.IsNullOrEmpty(decoder) ? null : decoder + " -ndk_codec 1";
++            }
++
+             if (!string.IsNullOrEmpty(videoStream.Codec) && hardwareAccelerationType != HardwareAccelerationType.none)
+             {
+                 var bitDepth = GetVideoColorBitDepth(state);
+--- a/MediaBrowser.MediaEncoding/Encoder/EncoderValidator.cs
++++ b/MediaBrowser.MediaEncoding/Encoder/EncoderValidator.cs
+@@ -58,7 +58,11 @@
+             "mpeg4_rkmpp",
+             "vp8_rkmpp",
+             "vp9_rkmpp",
+-            "av1_rkmpp"
++            "av1_rkmpp",
++            "h264_mediacodec",
++            "hevc_mediacodec",
++            "vp9_mediacodec",
++            "av1_mediacodec"
+         ];
+ 
+         private static readonly string[] _requiredEncoders =
+@@ -98,7 +102,9 @@
+             "mjpeg_videotoolbox",
+             "h264_rkmpp",
+             "hevc_rkmpp",
+-            "mjpeg_rkmpp"
++            "mjpeg_rkmpp",
++            "h264_mediacodec",
++            "hevc_mediacodec"
+         ];
+ 
+         private static readonly string[] _requiredFilters =
+--- a/MediaBrowser.Model/Entities/HardwareAccelerationType.cs
++++ b/MediaBrowser.Model/Entities/HardwareAccelerationType.cs
+@@ -45,5 +45,10 @@
+     /// <summary>
+     /// Rockchip Media Process Platform (RKMPP).
+     /// </summary>
+-    rkmpp = 7
++    rkmpp = 7,
++
++    /// <summary>
++    /// Android NDK MediaCodec (Fishbowl candidate).
++    /// </summary>
++    mediacodec = 8
+ }
+--- a/src/Jellyfin.Database/Jellyfin.Database.Providers.Sqlite/SqliteDatabaseProvider.cs
++++ b/src/Jellyfin.Database/Jellyfin.Database.Providers.Sqlite/SqliteDatabaseProvider.cs
+@@ -57,6 +57,21 @@
+             }
+ 
+             return converter(value.Value);
++        }
++
++        // The experimental runtime must prove that Microsoft.Data.Sqlite loaded its
++        // expected native provider, not the platform SQLite or an old bundled library.
++        var expectedSqlite = Environment.GetEnvironmentVariable("FISHBOWL_SQLITE_EXPECTED_VERSION");
++        if (!string.IsNullOrEmpty(expectedSqlite))
++        {
++            using var probe = new SqliteConnection("Data Source=:memory:;Pooling=False");
++            probe.Open();
++            if (!string.Equals(probe.ServerVersion, expectedSqlite, StringComparison.Ordinal))
++            {
++                throw new InvalidOperationException($"Expected SQLite {expectedSqlite}, loaded {probe.ServerVersion}");
++            }
++
++            _logger.LogInformation("Fishbowl SQLite native provider version verified: {Version}", probe.ServerVersion);
+         }
+ 
+         var customOptions = databaseConfiguration.CustomProviderOptions?.Options;
+--- a/src/Jellyfin.Drawing.Skia/SkiaEncoder.cs
++++ b/src/Jellyfin.Drawing.Skia/SkiaEncoder.cs
+@@ -5,6 +5,8 @@
+ using System.IO;
+ using System.Linq;
+ using System.Runtime.InteropServices;
++using System.Security.Cryptography;
++using System.Text;
+ using BlurHashSharp.SkiaSharp;
+ using Jellyfin.Extensions;
+ using MediaBrowser.Common.Configuration;
+@@ -30,6 +32,7 @@
+     private const float SharpenNeighborWeight = -0.1f;
+ 
+     private static readonly HashSet<string> _transparentImageTypes = new(StringComparer.OrdinalIgnoreCase) { ".png", ".gif", ".webp" };
++    private static readonly object _splashscreenLock = new();
+     private readonly ILogger<SkiaEncoder> _logger;
+     private readonly IApplicationPaths _appPaths;
+     private static readonly SKTypeface?[] _typefaces = InitializeTypefaces();
+@@ -791,9 +794,104 @@
+         // Only generate the splash screen if we have at least one poster and at least one backdrop/thumbnail.
+         if (posters.Count > 0 && backdrops.Count > 0)
+         {
+-            var splashBuilder = new SplashscreenBuilder(this, _logger);
+-            var outputPath = Path.Combine(_appPaths.DataPath, "splashscreen.png");
+-            splashBuilder.GenerateSplash(posters, backdrops, outputPath);
++            lock (_splashscreenLock)
++            {
++                var outputPath = Path.Combine(_appPaths.DataPath, "splashscreen.png");
++                var stampPath = outputPath + ".fishbowl-cache";
++                var fingerprint = GetSplashFingerprint(posters, backdrops);
++                try
++                {
++                    if (fingerprint is not null && File.Exists(stampPath)
++                        && File.Exists(outputPath) && new FileInfo(outputPath).Length > 0
++                        && File.ReadAllText(stampPath) == fingerprint)
++                    {
++                        _logger.LogDebug("Using cached splashscreen (unchanged artwork)");
++                        return;
++                    }
++                }
++                catch (IOException)
++                {
++                    // Cache is advisory; regenerate on an unreadable stamp.
++                }
++                catch (UnauthorizedAccessException)
++                {
++                    // Cache is advisory; regenerate on an unreadable stamp.
++                }
++
++                var tempPath = outputPath + "." + Guid.NewGuid().ToString("N") + ".png";
++                var tempStamp = tempPath + ".stamp";
++                try
++                {
++                    new SplashscreenBuilder(this, _logger).GenerateSplash(posters, backdrops, tempPath);
++                    if (new FileInfo(tempPath).Length == 0)
++                    {
++                        throw new IOException("Splashscreen generation returned an empty image");
++                    }
++
++                    // The previous image remains intact if generation fails.
++                    File.Delete(stampPath);
++                    File.Move(tempPath, outputPath, true);
++                    if (fingerprint is not null && GetSplashFingerprint(posters, backdrops) == fingerprint)
++                    {
++                        try
++                        {
++                            File.WriteAllText(tempStamp, fingerprint);
++                            File.Move(tempStamp, stampPath, true);
++                        }
++                        catch (IOException ex)
++                        {
++                            _logger.LogDebug(ex, "Unable to save splashscreen cache stamp");
++                        }
++                        catch (UnauthorizedAccessException ex)
++                        {
++                            _logger.LogDebug(ex, "Unable to save splashscreen cache stamp");
++                        }
++                    }
++                }
++                finally
++                {
++                    File.Delete(tempPath);
++                    File.Delete(tempStamp);
++                }
++            }
++        }
++    }
++
++    private static string? GetSplashFingerprint(IReadOnlyList<string> posters, IReadOnlyList<string> backdrops)
++    {
++        try
++        {
++            // Preserve ordering and the division between poster and landscape lists.
++            using var stream = new MemoryStream();
++            using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
++            writer.Write("fishbowl-splash-v1");
++            foreach (var images in new[] { posters, backdrops })
++            {
++                writer.Write(images.Count);
++                foreach (var path in images)
++                {
++                    var info = new FileInfo(path);
++                    if (!info.Exists)
++                    {
++                        return null;
++                    }
++
++                    writer.Write(path);
++                    writer.Write(info.Length);
++                    writer.Write(info.LastWriteTimeUtc.Ticks);
++                }
++            }
++
++            writer.Flush();
++            return Convert.ToHexString(SHA256.HashData(stream.ToArray()));
++        }
++        catch (IOException)
++        {
++            return null;
++        }
++        catch (UnauthorizedAccessException)
++        {
++            return null;
+         }
+     }
+ 
+--- a/src/Jellyfin.Drawing.Skia/SplashscreenBuilder.cs
++++ b/src/Jellyfin.Drawing.Skia/SplashscreenBuilder.cs
+@@ -1,5 +1,6 @@
+ using System;
+ using System.Collections.Generic;
++using System.IO;
+ using Microsoft.Extensions.Logging;
+ using SkiaSharp;
+ 
+@@ -45,7 +46,10 @@
+ 
+         using var outputStream = new SKFileWStream(outputPath);
+         using var pixmap = new SKPixmap(new SKImageInfo(FinalWidth, FinalHeight), transformed.GetPixels());
+-        pixmap.Encode(outputStream, StripCollageBuilder.GetEncodedFormat(outputPath), 90);
++        if (!pixmap.Encode(outputStream, StripCollageBuilder.GetEncodedFormat(outputPath), 90))
++        {
++            throw new IOException("Unable to encode splashscreen");
++        }
+     }
+ 
+     /// <summary>
+--- a/tests/Jellyfin.Controller.Tests/MediaEncoding/EncodingHelperTests.cs
++++ b/tests/Jellyfin.Controller.Tests/MediaEncoding/EncodingHelperTests.cs
+@@ -382,6 +382,21 @@
+         };
+     }
+ 
++    [Fact]
++    public void MediaCodec_WithoutEncoderSupport_UsesSoftware()
++    {
++        var state = BuildState(null, null);
++        var options = new EncodingOptions
++        {
++            HardwareAccelerationType = HardwareAccelerationType.mediacodec,
++            EnableHardwareEncoding = true,
++        };
++
++        Assert.Equal("libx264", CreateHelper().GetH264Encoder(state, options));
++        Assert.Equal("libx265", CreateHelper().GetH265Encoder(state, options));
++        Assert.Equal("libsvtav1", CreateHelper().GetAv1Encoder(state, options));
++    }
++
+     private static EncodingHelper CreateHelper()
+     {
+         var appPaths = Mock.Of<IApplicationPaths>();

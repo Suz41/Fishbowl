@@ -225,7 +225,7 @@ public final class HardwareAccelerationPolicy {
 
     /**
      * Lightweight cached runtime probe for diagnostics/policy display.
-     * Jellyfin backend support remains false until a patched Jellyfin 12.4.0 build ships.
+     * Backend presence is checked against the candidate assembly digest; device verification stays false.
      */
     private static volatile Capabilities cachedCaps;
     private static volatile long cachedAtMs;
@@ -259,10 +259,10 @@ public final class HardwareAccelerationPolicy {
             ffEnc = parseFfmpegMediaCodecCodecs(runFfmpegFlag(ffmpeg, "-encoders"));
         }
 
-        // Bundled Jellyfin 12.4.0 does not ship a mediacodec HardwareAccelerationType backend.
+        // Only a matching patched assembly can report backend support. This does NOT enable it.
         Capabilities result = new Capabilities(
                 androidDec, androidEnc, ffDec, ffEnc,
-                false, false, false);
+                NativeRuntimeCandidate.hasMediaCodecBackend(AppPaths.getPrefixDir()), false, false);
         cachedCaps = result;
         cachedAtMs = now;
         return result;

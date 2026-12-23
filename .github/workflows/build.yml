@@ -2,7 +2,7 @@ name: Build Bot
 
 on:
   push:
-    branches: [ main, develop, 'release/**', 'feature/**', 'fix/**' ]
+    branches: [ main, develop, 'release/**', 'feature/**', 'fix/**', '!feature/native-runtime-integration' ]
   pull_request:
     branches: [ main, develop, 'release/**', 'feature/**', 'fix/**' ]
   workflow_dispatch:

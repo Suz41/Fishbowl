@@ -7,6 +7,7 @@ import android.util.Log;
 
 import com.fishbowl.app.core.AppPaths;
 import com.fishbowl.app.core.NativeRuntimeEnvironment;
+import com.fishbowl.app.core.NativeRuntimeCandidate;
 import com.fishbowl.app.diagnostics.DiagnosticHistory;
 import org.json.JSONObject;
 import com.fishbowl.app.install.InstallJournal;
@@ -1245,6 +1246,7 @@ public class JellyfinController {
             // (e_sqlite3.so, libSkiaSharp.so, etc.) and $PREFIX/opt/jellyfin/lib
             // for ffmpeg shared libraries (libavdevice, libavcodec, etc.)
             NativeRuntimeEnvironment.apply(env, prefixDir, false);
+            NativeRuntimeCandidate.applySafeEnvironment(env, prefixDir);
 
             // SSL CA Certificate bundle for .NET SslStream outbound HTTPS connections (TMDb, OMDb, etc.)
             File certFile = new File(prefixDir, "etc/tls/cert.pem");

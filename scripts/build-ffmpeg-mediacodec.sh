@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible cross-compile recipe for standalone jellyfin-ffmpeg 7.1.4 on Android ARM64
+# Reproducible cross-compile recipe for standalone jellyfin-ffmpeg 8.1.3-2 on Android ARM64
 # with NDK AMediaCodec enabled (no root or V4L2; runtime validation required).
 #
 # Run on Linux x86_64 or GitHub Actions ubuntu-latest (with Android NDK r29 installed).
@@ -7,7 +7,7 @@
 #
 # Usage:
 #   export ANDROID_NDK_HOME=/path/to/android-ndk-r29   # tested target: 29.0.14206865
-#   export FFMPEG_SRC=/path/to/jellyfin-ffmpeg-7.1.4
+#   export FFMPEG_SRC=/path/to/jellyfin-ffmpeg-8.1.3-2
 #   export DEPS_PREFIX=/path/to/termux-arm64-prefix    # headers/libs matching bundled runtime
 #   export OUT_PREFIX=/path/to/out/opt/jellyfin
 #   bash scripts/build-ffmpeg-mediacodec.sh
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to Android NDK r29 (29.0.14206865)}"
-: "${FFMPEG_SRC:?Set FFMPEG_SRC to extracted jellyfin-ffmpeg 7.1.4 source tree}"
+: "${FFMPEG_SRC:?Set FFMPEG_SRC to extracted jellyfin-ffmpeg 8.1.3-2 source tree}"
 : "${DEPS_PREFIX:?Set DEPS_PREFIX to ARM64 dependency prefix (x264/x265/dav1d/svtav1/vpx/ass/ssl/zimg/opencl)}"
 : "${OUT_PREFIX:?Set OUT_PREFIX to output installation directory}"
 
@@ -43,15 +43,15 @@ if [[ ! -f "$FFMPEG_SRC/configure" ]]; then
   exit 1
 fi
 
-export PKG_CONFIG_LIBDIR="${DEPS_PREFIX}/lib/pkgconfig:${DEPS_PREFIX}/share/pkgconfig"
+export PKG_CONFIG_LIBDIR="${OPENSSL_PREFIX:+${OPENSSL_PREFIX}/lib/pkgconfig:}${DEPS_PREFIX}/lib/pkgconfig:${DEPS_PREFIX}/share/pkgconfig"
 export PKG_CONFIG_PATH=""
 
 BUILD_DIR="${BUILD_DIR:-/tmp/fishbowl-ffmpeg-arm64-build}"
 mkdir -p "$BUILD_DIR" "$OUT_PREFIX"
 cd "$BUILD_DIR"
 
-# Preserves every measured flag from Fishbowl's bundled 7.1.4-Jellyfin FFmpeg -buildconf
-# and adds --enable-mediacodec and --enable-jni. Both upstream 7.1.4 and 8.1.3
+# Preserves Android-compatible external codec/filter flags from the prior 7.1.4 build
+# and adds --enable-mediacodec and --enable-jni. Both upstream 8.1.3-2
 # configure require JNI to compile MediaCodec; NDK mode can still be selected at runtime.
 "$FFMPEG_SRC/configure" \
   --prefix="$OUT_PREFIX" \
@@ -65,14 +65,18 @@ cd "$BUILD_DIR"
   --ranlib="$RANLIB" \
   --strip="$STRIP" \
   --sysroot="$SYSROOT" \
-  --extra-cflags="-O2 -fPIC -I${DEPS_PREFIX}/include" \
-  --extra-ldflags="-L${DEPS_PREFIX}/lib -Wl,-z,max-page-size=16384" \
-  --extra-libs="-lmediandk -llog" \
+  --extra-cflags="-O2 -fPIC ${OPENSSL_PREFIX:+-I${OPENSSL_PREFIX}/include} -I${DEPS_PREFIX}/include" \
+  --extra-ldflags="${OPENSSL_PREFIX:+-L${OPENSSL_PREFIX}/lib} -L${DEPS_PREFIX}/lib -Wl,-z,max-page-size=16384" \
+  --extra-libs="-lmediandk -llog -ldl -landroid-glob" \
   --disable-static \
   --enable-shared \
+  --extra-version=Jellyfin-Fishbowl-8.1.3-2 \
   --enable-gpl \
   --enable-version3 \
   --disable-ffplay \
+  --disable-indevs \
+  --disable-outdevs \
+  --enable-indev=lavfi \
   --disable-debug \
   --disable-doc \
   --disable-sdl2 \
@@ -107,12 +111,13 @@ cd "$BUILD_DIR"
   --enable-libx265 \
   --enable-libzimg \
   --enable-neon \
+  --disable-v4l2-m2m \
   --enable-jni \
   --enable-mediacodec \
   --disable-indev=android_camera \
   --disable-vulkan
 
-make -j"$(nproc)"
+make -j"${BUILD_JOBS:-$(nproc)}"
 make install
 
 echo "=== Verifying NDK MediaCodec linkage and SONAME compatibility ==="
@@ -125,7 +130,7 @@ fi
 
 # NDK MediaCodec can resolve libmediandk via dlopen, so its DT_NEEDED entry is
 # not an appropriate hard gate. Check the actual generated component config.
-for component in H264_MEDIACODEC_DECODER HEVC_MEDIACODEC_DECODER H264_MEDIACODEC_ENCODER HEVC_MEDIACODEC_ENCODER; do
+for component in H264_MEDIACODEC_DECODER HEVC_MEDIACODEC_DECODER VP9_MEDIACODEC_DECODER H264_MEDIACODEC_ENCODER HEVC_MEDIACODEC_ENCODER LIBX264_ENCODER LIBX265_ENCODER LIBDAV1D_DECODER LIBSVTAV1_ENCODER LIBVPX_VP9_DECODER LIBOPUS_ENCODER SUBTITLES_FILTER ZSCALE_FILTER TONEMAPX_FILTER SCALE_OPENCL_FILTER TONEMAP_OPENCL_FILTER; do
   grep -qx "#define CONFIG_${component} 1" config_components.h || {
     echo "Missing required FFmpeg component: $component" >&2
     exit 1
@@ -146,3 +151,4 @@ Build finished. Next mandatory on-device checks BEFORE enabling in encoding.xml:
   7. Confirm Jellyfin 12.4.0 backend patch actually passes *-mediacodec flags before enabling HardwareAccelerationType=mediacodec.
   8. Publish exact jellyfin-ffmpeg source commit + patches + build flags with any GPLv3/LGPL release artifact.
 EOF
+
