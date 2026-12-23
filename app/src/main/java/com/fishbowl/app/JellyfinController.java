@@ -1258,7 +1258,7 @@ public class JellyfinController {
             } else {
                 env.put("OPENSSL_CONF", "/dev/null");
             }
-            env.putAll(com.fishbowl.app.core.ServerResources.buildDotnetEnv(gcThreshold));
+            env.putAll(com.fishbowl.app.core.ServerResources.startupDotnetEnv(effectiveCtx, gcThreshold));
 
             // §2: Merge stdout+stderr to prevent blocked pipe
             pb.redirectErrorStream(true);

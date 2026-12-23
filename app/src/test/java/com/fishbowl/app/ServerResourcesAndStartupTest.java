@@ -58,10 +58,14 @@ public class ServerResourcesAndStartupTest {
     }
 
     @Test
-    public void heatOnlySlowsIdleSessionPolling() {
+    public void heatAndScreenOffIdleSlowPollingOnlyWhenNoClientActive() {
         assertEquals(5000L, ServerResources.pollDelayMs(true, true));
         assertEquals(5000L, ServerResources.pollDelayMs(true, false));
+        assertEquals(5000L, ServerResources.pollDelayMs(true, false, false, 300_000L));
         assertEquals(15000L, ServerResources.pollDelayMs(false, false));
+        assertEquals(15000L, ServerResources.pollDelayMs(false, false, false, 30_000L));
+        assertEquals(30000L, ServerResources.pollDelayMs(false, false, false, 60_000L));
+        assertEquals(15000L, ServerResources.pollDelayMs(false, false, true, 300_000L));
         assertEquals(30000L, ServerResources.pollDelayMs(false, true));
     }
 
@@ -74,15 +78,29 @@ public class ServerResourcesAndStartupTest {
     }
 
     @Test
-    public void automaticGcUsesHexAndLeavesHeapUncapped() {
+    public void automaticGcUsesHexConservesOnLowRamAndLeavesHeapUncapped() {
         for (int threshold : new int[]{65, 70, 80}) {
             Map<String, String> env = ServerResources.buildDotnetEnv(threshold);
             assertEquals(threshold, Integer.parseInt(env.get("DOTNET_GCHighMemPercent"), 16));
             assertNull(env.get("DOTNET_GCHeapHardLimitPercent"));
+            assertNull(env.get("DOTNET_GCConserveMemory"));
             assertEquals("4", env.get("DOTNET_ThreadPool_ForceMinWorkerThreads"));
             assertEquals("30", env.get("DOTNET_ThreadPool_ForceMaxWorkerThreads"));
             assertEquals("200000", env.get("DOTNET_DefaultStackSize"));
         }
+        long gb = 1L << 30;
+        Map<String, String> low4g = ServerResources.buildDotnetEnv(70, 4 * gb, gb, false);
+        assertEquals("5", low4g.get("DOTNET_GCConserveMemory"));
+        assertEquals(24, Integer.parseInt(low4g.get("DOTNET_ThreadPool_ForceMaxWorkerThreads"), 16));
+        assertNull(low4g.get("DOTNET_GCHeapHardLimitPercent"));
+
+        Map<String, String> tight = ServerResources.buildDotnetEnv(65, 3 * gb, gb / 2, true);
+        assertEquals("5", tight.get("DOTNET_GCConserveMemory"));
+        assertEquals(16, Integer.parseInt(tight.get("DOTNET_ThreadPool_ForceMaxWorkerThreads"), 16));
+
+        Map<String, String> roomy = ServerResources.buildDotnetEnv(80, 8 * gb, 4 * gb, false);
+        assertNull(roomy.get("DOTNET_GCConserveMemory"));
+        assertEquals(48, Integer.parseInt(roomy.get("DOTNET_ThreadPool_ForceMaxWorkerThreads"), 16));
     }
 
     @Test
