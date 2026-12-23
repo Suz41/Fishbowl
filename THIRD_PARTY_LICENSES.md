@@ -8,9 +8,9 @@ This license applies only to original Fishbowl contributions and does not relice
 
 ---
 
-## 1. Bundled Runtime & App Dependencies (`test/opt` branch)
+## 1. Bundled Runtime & App Dependencies (`feature/production-readiness` branch)
 
-Component presence and versions reflect the current `test/opt` build (`v1.4.11-beta.1`). Verify the contents of a specific APK before treating this table as a release bill of materials.
+Component presence and versions reflect the current `feature/production-readiness` build (`v1.4.11-beta.1`, recommended next RC `v1.4.11-rc.1`). See [`docs/runtime-compatibility-manifest.json`](docs/runtime-compatibility-manifest.json) for machine-readable archive checksums and component metadata.
 
 ### Bundled Server Runtime (ARM64 Bionic)
 
@@ -58,7 +58,7 @@ Component presence and versions reflect the current `test/opt` build (`v1.4.11-b
 ## 2. Key License Notes
 
 - **Jellyfin Media Server (`GPL-2.0`):** Copyright (c) 2018–2026 Jellyfin Contributors. Licensed under GNU GPL-2.0. Fishbowl is an independent community project not affiliated with or endorsed by Jellyfin.
-- **Jellyfin FFmpeg (`LGPL-2.1+` / `GPL-2.0+`):** Copyright (c) FFmpeg Developers and Jellyfin Contributors. Built without `--enable-nonfree` codecs.
+- **Jellyfin FFmpeg (`GPL-3.0+` / `LGPL-2.1+`):** Copyright (c) FFmpeg Developers and Jellyfin Contributors. Bundled binary is compiled with `--enable-gpl --enable-version3` (including `libx264`, `libx265`, `libdav1d`, `libsvtav1`, `libvpx`, `libass`, `libzimg`, `opencl`) and without `--enable-nonfree` or `--enable-mediacodec`. Any public redistribution of a rebuilt FFmpeg binary must supply the exact corresponding source commit, patches, and build flags (see [`scripts/build-ffmpeg-mediacodec.sh`](scripts/build-ffmpeg-mediacodec.sh)).
 - **Microsoft .NET Runtime (`MIT`):** Copyright (c) .NET Foundation and Contributors.
 - **Google ML Kit (proprietary, on-device):** Text recognition and barcode scanning execute locally on the device. Under Google's ML Kit Terms of Service, ML Kit libraries are not open source, must not be reverse-engineered, and may send aggregated usage/diagnostic metrics to Google. See <https://developers.google.com/ml-kit/terms>.
 - **GPLv3 Compatibility & Distribution:** When redistributing modified Fishbowl APKs containing GPL-licensed components, comply with the applicable GPLv2/GPLv3 terms, including providing Corresponding Source where required and preserving copyright and license notices.

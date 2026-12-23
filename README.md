@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=fix%2Fplayback-and-startup&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
-  <a href="https://github.com/Suz41/Fishbowl/tree/fix/playback-and-startup"><img src="https://img.shields.io/badge/Branch-fix%2Fplayback--and--startup-orange?style=flat-square" alt="Branch fix/playback-and-startup" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=feature%2Fproduction-readiness&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/tree/feature/production-readiness"><img src="https://img.shields.io/badge/Branch-feature%2Fproduction--readiness-orange?style=flat-square" alt="Branch feature/production-readiness" /></a>
   <img src="https://img.shields.io/badge/Version-v1.4.11--beta.1-00A4DC?style=flat-square" alt="Version" />
   <a href="https://jellyfin.org"><img src="https://img.shields.io/badge/Jellyfin%20Core-12.4.0-9B59B6?style=flat-square&logo=jellyfin&logoColor=white" alt="Jellyfin" /></a>
   <a href="https://dotnet.microsoft.com"><img src="https://img.shields.io/badge/.NET-10.0%20ARM64-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET" /></a>
@@ -64,11 +64,12 @@ Earlier builds (`v1.4.10-beta.2` and before) shipped optional companion services
 
 ### Prerequisites
 - **Device:** 64-bit ARM (`arm64-v8a` / ARMv8)
-- **Android:** Android 5.0+ (API 21 min, API 28 target, API 36 compile; Android 11–16 recommended)
-- **Memory:** 3 GB RAM minimum (4 GB+ recommended)
-- **Default Port:** `8096` (HTTP on loopback and local LAN)
+- **Android:** Android 5.0+ (API 21 min, API 28 target, API 36 compile; tested on Android 16). `targetSdkVersion` remains `28` so extracted `dotnet`/`ffmpeg` binaries can execute on Android 10+ devices without W^X `noexec` blocks.
+- **Memory:** 3 GB RAM minimum (4 GB+ recommended; low-memory devices experience more Android LMK pressure).
+- **Storage:** ~159 MB debug APK (122.5 MB compressed runtime), 600 MB free required for clean install, 850 MB free for staged upgrades.
+- **Default Port:** `8096` (HTTP on loopback and local LAN; Remote Access / WAN disabled by default)
 
-> **Playback note:** Transcoding runs in software on CPU. Direct Play is recommended for smooth playback of high-bitrate and 4K/HDR media.
+> **Hardware acceleration & transcoding note:** Bundled FFmpeg `7.1.4-Jellyfin` runs software-only (`libx264`, `libx265`, `libdav1d`, `libvpx-vp9`, `libsvtav1`). Hardware `mediacodec` transcoding is **not yet integrated** into the bundled Jellyfin `12.4.0` / FFmpeg binaries, and `v4l2m2m` fails due to Android `/dev/video*` permissions. Direct Play is recommended for smooth playback of high-bitrate and 4K/HDR media. See [`docs/hardware-acceleration-architecture.md`](docs/hardware-acceleration-architecture.md) and [`scripts/build-ffmpeg-mediacodec.sh`](scripts/build-ffmpeg-mediacodec.sh).
 
 ### Installation
 1. Download a build from [Releases](https://github.com/Suz41/Fishbowl/releases) or [Actions](https://github.com/Suz41/Fishbowl/actions).
@@ -88,119 +89,42 @@ Earlier builds (`v1.4.10-beta.2` and before) shipped optional companion services
 Fishbowl runs Jellyfin through a foreground service. Switching apps or swiping Fishbowl out of Recents leaves the service running under normal Android behavior. Use **Stop Server** to stop hosting intentionally.
 
 - **Screen off** — Fishbowl renews its CPU wake lock before the 24-hour timeout. For long sessions, keep the host powered and ventilated. Android or manufacturer battery controls can still stop the service. A force-stop requires reopening the app.
-- **Memory pressure** — Fishbowl sets the .NET garbage collection threshold at startup based on available memory and releases cached artwork when Android signals memory pressure. There are no manual resource profiles. Automatic tuning leaves Jellyfin’s encoding preferences alone.
+- **Memory pressure** — Fishbowl tunes CoreCLR at startup (`DOTNET_GCHighMemPercent` 65/70/80%, `DOTNET_GCConserveMemory=5`, and capped `ThreadPool` max workers 16/24/48 based on device RAM) without hard heap limits, releases cached artwork on memory trim and idle periods, and leaves Jellyfin encoding preferences untouched.
+- **Fallback font & transcode safety** — Automatically repairs legacy file-path `FallbackFontPath` entries in `encoding.xml` to a valid directory (e.g. `/system/fonts`), refuses to enable unverified `mediacodec` flags in `encoding.xml`, and bounds stale/excess HLS transcode segments (`512 -> 256 MiB` while stopped).
+- **Security hardening** — Enforces HTTPS and fail-closed SHA-256 checksum verification for remote runtime updates, rejects archive symlink target escapes, and redacts sensitive output in Terminal and diagnostic exports.
 - **Automatic scans** — Startup, app-open, and drive reconnection scans wait until Jellyfin reports no playback. After observing playback, Fishbowl waits at least 60 seconds from the last active sample. Low memory, severe heat, or less than 200 MiB of free internal storage can delay scans further.
 - **Removable storage** — The service listens for drive removal even with the app closed. It requests cancellation of Fishbowl scans and blocks cleanup on affected paths. Reconnecting the same mount path queues a rescan. If Android assigns a different path, check **Media Storage** before scanning.
 
-### Real-World Benchmarks & Stability
+### Verified Device Measurements (`iQOO Z9x`, `SM6450`, Android 16, 3.39 GiB usable RAM)
 
-The reported server startup time was **12.69 seconds** on an **iQOO Z9x 5G**, a budget Android smartphone with **4 GB of RAM**. The phone hosted Jellyfin without dedicated server hardware.
+Measured on `10BE6M0LZ0000CK` using Fishbowl's built-in `BENCH` monitor (`feature/hardware-acceleration` / `feature/runtime-efficiency`, Samsung Smart TV running Litefin 2.12.0 over phone hotspot, `HEVC 1920x804 HDR10 EAC3 5.1 SRT`):
 
-| Test device | Configuration |
-| --- | --- |
-| Model | iQOO Z9x 5G |
-| Processor | Qualcomm Snapdragon 6 Gen 1 |
-| Architecture | ARM64 |
-| RAM | 4 GB |
-| Storage | 128 GB |
-| Jellyfin Server | 12.4.0 |
-| FFmpeg | 7.1.4 |
+| Metric | Observed result | Notes |
+| --- | ---: | --- |
+| Direct Play longest session | **1h 13m** (`1h 11m` screen off) | `0` estimated polling stalls (`~5s` poll) |
+| Health availability | **135/135 (100.0%)** | Avg `33 ms`, p95 `81 ms` (`15.8 ms` post-Phase 5) |
+| Unplugged battery drain | **4.6%/hr** | Whole-device drain during monitored period |
+| Peak temperature | **34–35 °C** | Across monitored sessions |
+| Direct Play vs Idle CPU | **2.53% / 0.33%** | Average across 91 min playing / 44 min idle |
+| HTTP / Core startup (Phase 5) | **15.82 s / 14.91 s** | `pre-launch 106 ms`, `proc 2 ms`, `port 3.28 s` (range `7.51–16.87 s` across 6 starts) |
+| Clean shutdown | **0.42 s** | Port `8096` released |
+| Combined memory (post-Phase 5 fresh boot) | **442.1 MiB** | `dotnet` `324.7 MiB` + app `117.4 MiB` (`475.8 MiB` long-idle baseline) |
+| Library scan | **10–11 s** | `~8 s` in Jellyfin `SplashscreenPostScanTask` |
+| Historical Android exits | `3` LMK, `0` crashes, `0` ANRs | System-wide pressure on `3.39 GiB` RAM class |
 
-> **Build verification pending.** The installed Fishbowl build could not be matched to a Git commit. These device measurements remain unattributed to any branch.
-
-#### Startup performance
-
-| Metric | Reported result |
-| --- | ---: |
-| **Total server startup** | **12.69 s** |
-| Pre-launch preparation | 14 ms |
-| Process launch | 2 ms |
-| Port availability | 2.28 s |
-| Database fast path | Successful |
-| HTTP readiness | `200 OK` |
-| Initial library scan | 10 s |
-| Subsequent library scan | 8 s |
-
-Port availability marks when the server began listening. HTTP readiness confirms that the server responded successfully. Library scan times are reported separately from startup.
-
-#### Background stability
-
-The endurance test began on **December 22, 2026, at 20:49:58 IST (UTC+05:30)**. The following observations cover the test up to the latest report.
-
-| Condition or observation | Reported status |
-| --- | --- |
-| App and display | Fishbowl in the background, screen on |
-| Network | Wi-Fi hotspot enabled with a TV connected |
-| Power | Tested while charging and on battery |
-| Server workload | Idle |
-| Server restarts | 0 reported so far |
-| Fatal crashes | None reported in the supplied logs |
-| Reported server uptime | Pending |
-| Independently verified availability | Pending |
-| Screen-off endurance | Pending |
-
-The start time and restart count alone cannot establish continuous availability. Independent verification requires timestamped checks from another device, including any failed checks or gaps in monitoring.
-
-#### Resource consumption
-
-| Metric | Idle | During playback |
-| --- | ---: | ---: |
-| Server RAM usage (MiB) | Pending | Pending |
-| CPU usage (%) | Pending | Pending |
-| Battery drain while unplugged (percentage points/hour) | Pending | Pending |
-
-#### Playback performance
-
-The TV was connected during the idle test. Streaming measurements require a separate playback session.
-
-| Playback mode | Time to first frame | Buffering events | Session duration |
-| --- | ---: | ---: | ---: |
-| Direct Play | Pending | Pending | Pending |
-| Direct Stream | Pending | Pending | Pending |
-| Transcoding | Pending | Pending | Pending |
-
-<details>
-<summary>How to repeat the benchmarks</summary>
-
-#### Measure server startup
-
-After Jellyfin reaches **Running**, open **Settings → Media & Playback → Playback & Codecs** and read **Last start**. The same timing summary appears in **Logs** under `[STARTUP_BENCH]`.
-
-| Field | What Fishbowl measures |
-| --- | --- |
-| `total` | Seconds from the start request until Fishbowl confirms Jellyfin is ready over HTTP. Use this for comparisons. |
-| `pre-launch` | Combined preparation timings in milliseconds, including database checks, API key setup, playback sync, and environment setup. Some work runs in parallel. |
-| `proc` | Milliseconds spent starting the Jellyfin process. |
-| `port` | Milliseconds from process launch until Fishbowl first detects the listening port. |
-| `http` | Milliseconds from process launch until the public system information endpoint passes the readiness check. This includes the wait for the port. |
-
-Compare five starts with the same device and library. Record the median and range, keeping starts marked `fast` separate because they skip redundant database work. Record failed attempts separately. The timing fields overlap, so adding them together would overstate startup time.
-
-#### Test remote streaming and multitasking
-
-1. Record the host model, Android version, Fishbowl commit, library size, network type, and client. Let the server sit idle for 10 minutes and record available system RAM and thermal status in **Playback & Codecs**.
-2. Play a known file on another device. In **Logs → TERM**, run `sessions` to confirm the playback mode. Measure time to first frame and count buffering events over 30 minutes. Report Direct Play and transcoding separately.
-3. Repeat while switching apps on the host, swiping Fishbowl out of Recents, and locking the screen. Note interruptions, server restarts, and whether playback resumes at the correct position.
-4. For endurance testing, keep the host powered and ventilated for 26 hours. Stream across hours 23 and 24 to cover wake-lock renewal and the original timeout. Check playback on the client as well as server health. A successful health check alone cannot confirm uninterrupted streaming.
-
-</details>
-
-#### Separate build and unit test results
-
-At [`4e257fa5`](https://github.com/Suz41/Fishbowl/commit/4e257fa5), the ARM64 debug APK measured **150.4 MiB** (157,710,411 bytes). All **270 JVM unit tests passed** with zero skipped. These checks include simulated Android lifecycle and storage events. These build results do not identify the APK installed on the test phone.
+> **Compatibility notice:** Only Qualcomm `SM6450` (Android 16) is physically verified in this repository snapshot. MediaTek, Exynos, Tensor, Unisoc, and older ARM64 devices remain unverified. See [`docs/production-readiness-phase6.md`](docs/production-readiness-phase6.md) for the complete compatibility matrix, security review, runtime manifest, and upgrade/rollback procedures.
 
 ### Building From Source
 
 Use JDK 17 and Android SDK Platform 36. Back up your Fishbowl data before trying a development build. Published releases may differ from this branch.
 
 ```bash
-git clone --branch fix/playback-and-startup https://github.com/Suz41/Fishbowl.git
+git clone --branch feature/production-readiness https://github.com/Suz41/Fishbowl.git
 cd Fishbowl
 
-./gradlew :app:testDebugUnitTest
-./gradlew :app:assembleDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
-Debug APKs are generated in `app/build/outputs/apk/debug/`. These builds use a public test key and are for testing only. The unit suite covers simulated service lifecycle and storage events. Long-running, screen-off streaming still needs verification on physical hardware.
+Debug APKs are generated in `app/build/outputs/apk/debug/`. Local release compilation can be checked with `./gradlew :app:assembleRelease -PvalidateReleaseCompilation=true`. Local and debug builds use a public test key and must never be distributed as signed production releases.
 
 ---
 

@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "app": {
+    "packageId": "com.fishbowl.app",
+    "versionName": "1.4.11-beta.1",
+    "recommendedNextRcTag": "v1.4.11-rc.1",
+    "versionCode": 101418,
+    "minAndroidApi": 21,
+    "targetAndroidApi": 28,
+    "targetSdkConstraint": "targetSdkVersion stays 28 because Android 10+ W^X (noexec on app filesDir) blocks direct execution of extracted dotnet/ffmpeg binaries.",
+    "compileSdk": 36,
+    "ndkVersion": "29.0.14206865",
+    "supportedAbis": ["arm64-v8a"]
+  },
+  "runtime": {
+    "tag": "jellyfin-12.4.0-dotnet10.0.12-ffmpeg7.1.4-arm64",
+    "archiveFormat": "tar.xz",
+    "parts": [
+      { "name": "jellyfin-bootstrap.tar.xz.part_aa.xz", "bytes": 52428800 },
+      { "name": "jellyfin-bootstrap.tar.xz.part_ab.xz", "bytes": 52428800 },
+      { "name": "jellyfin-bootstrap.tar.xz.part_ac.xz", "bytes": 23560216 }
+    ],
+    "totalCompressedBytes": 128417816,
+    "archiveSha256": "8b220fce8b4f9cf3ea9ea57c98b4ac3257b8fecfc9e9038703ef85c88af99499",
+    "minFreeStorageBytesCleanInstall": 629145600,
+    "minFreeStorageBytesUpgrade": 891289600,
+    "components": {
+      "jellyfinServer": {
+        "version": "12.4.0",
+        "license": "GPL-2.0",
+        "source": "https://github.com/jellyfin/jellyfin"
+      },
+      "dotnetRuntime": {
+        "version": "10.0.12",
+        "license": "MIT",
+        "source": "https://github.com/dotnet/runtime"
+      },
+      "ffmpeg": {
+        "version": "7.1.4-Jellyfin",
+        "license": "GPL-3.0+ (built with --enable-gpl --enable-version3)",
+        "source": "https://github.com/jellyfin/jellyfin-ffmpeg",
+        "mediacodecCompiled": false,
+        "v4l2m2mUsableOnAndroid": false,
+        "softwareFallback": true
+      }
+    }
+  },
+  "hardwareAcceleration": {
+    "jellyfinBackendStatus": "disabled_sw_only",
+    "gateReason": "Bundled FFmpeg lacks --enable-mediacodec and Jellyfin 12.4.0 lacks a mediacodec backend.",
+    "buildRecipe": "scripts/build-ffmpeg-mediacodec.sh"
+  }
+}

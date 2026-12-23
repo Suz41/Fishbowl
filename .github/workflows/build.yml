@@ -2,9 +2,9 @@ name: Build Bot
 
 on:
   push:
-    branches: [ main, develop, 'release/**' ]
+    branches: [ main, develop, 'release/**', 'feature/**', 'fix/**' ]
   pull_request:
-    branches: [ main, develop, 'release/**' ]
+    branches: [ main, develop, 'release/**', 'feature/**', 'fix/**' ]
   workflow_dispatch:
 
 concurrency:
@@ -42,6 +42,17 @@ jobs:
 
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
+
+      - name: Verify Runtime Archive Integrity & Compatibility Manifest
+        run: |
+          EXPECTED_SHA=$(awk '{print tolower($1)}' app/src/main/assets/jellyfin-bootstrap.tar.xz.sha256)
+          ACTUAL_SHA=$(cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | sha256sum | awk '{print tolower($1)}')
+          echo "Runtime archive SHA-256: expected=${EXPECTED_SHA} actual=${ACTUAL_SHA}"
+          test "$EXPECTED_SHA" = "$ACTUAL_SHA"
+          python3 -m json.tool docs/runtime-compatibility-manifest.json > /dev/null
+          if [ -f scripts/build-ffmpeg-mediacodec.sh ]; then
+            bash -n scripts/build-ffmpeg-mediacodec.sh
+          fi
 
       - name: Compile Kotlin & Java
         run: ./gradlew :app:compileDebugKotlin :app:compileDebugJavaWithJavac

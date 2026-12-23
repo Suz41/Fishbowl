@@ -2,9 +2,9 @@ name: Linter Bot
 
 on:
   push:
-    branches: [ main, develop, 'release/**' ]
+    branches: [ main, develop, 'release/**', 'feature/**', 'fix/**' ]
   pull_request:
-    branches: [ main, develop, 'release/**' ]
+    branches: [ main, develop, 'release/**', 'feature/**', 'fix/**' ]
   workflow_dispatch:
 
 concurrency:
