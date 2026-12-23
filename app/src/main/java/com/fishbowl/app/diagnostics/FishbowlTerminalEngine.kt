@@ -92,6 +92,11 @@ object FishbowlTerminalEngine {
             "url", "ip", "network", "net" -> CommandResult(buildNetworkSummary())
             "status" -> CommandResult(buildStatusSummary(controller))
             "health" -> buildHealthProbe()
+            "diagnostics" -> try {
+                CommandResult(DiagnosticHistory.summary(context))
+            } catch (_: Exception) {
+                CommandResult("Could not read diagnostic history.", isError = true)
+            }
             "port" -> when (arg1) {
                 "reclaim", "kill", "free" -> {
                     val freed = ProcessPortHelper.reclaimJellyfinPort()
@@ -150,6 +155,7 @@ object FishbowlTerminalEngine {
         appendLine("  url | ip | network   Show all active server URLs & LAN interfaces")
         appendLine("  status               Server state, uptime, port 8096 & last error")
         appendLine("  health               Probe local Jellyfin HTTP endpoints")
+        appendLine("  diagnostics          Show persisted startup, restart and performance history")
         appendLine("  sessions             List connected clients & playback modes")
         appendLine("  server start|stop|restart|reset-crashloop")
         appendLine("  port [reclaim]       Check or free port 8096")
@@ -435,7 +441,8 @@ object FishbowlTerminalEngine {
                 env["HOME"] = AppPaths.homeDir.absolutePath
                 env["PREFIX"] = prefix
                 env["TMPDIR"] = context.cacheDir.absolutePath
-                env["PATH"] = "$prefix/bin:/system/bin:/system/xbin"
+                env["PATH"] = "$prefix/bin:$prefix/opt/jellyfin/bin:/system/bin:/system/xbin"
+                com.fishbowl.app.core.NativeRuntimeEnvironment.apply(env, AppPaths.prefixDir, true)
             }
             proc = pb.start()
             activeProcessRef?.set(proc)

@@ -189,6 +189,24 @@ public class JellyfinServerService extends Service implements JellyfinController
         getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit().putBoolean(KEY_STACK_ACTIVE, active).apply();
     }
 
+    private final com.fishbowl.app.diagnostics.PerformanceSampler performanceSampler =
+            new com.fishbowl.app.diagnostics.PerformanceSampler();
+    private final java.util.concurrent.ScheduledExecutorService diagnosticsExecutor =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "FishbowlPerformanceSampler");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final class SessionMetrics {
+        final int total, transcode, directPlay, directStream;
+        final long observedAt = android.os.SystemClock.elapsedRealtime();
+        SessionMetrics(int total, int transcode, int directPlay, int directStream) {
+            this.total = total; this.transcode = transcode;
+            this.directPlay = directPlay; this.directStream = directStream;
+        }
+    }
+    private volatile SessionMetrics lastSessionMetrics;
+
     private volatile boolean destroyed;
     private boolean monitoringVolumes;
     private boolean storageLow;
@@ -238,6 +256,18 @@ public class JellyfinServerService extends Service implements JellyfinController
         controller = JellyfinController.getInstance();
         controller.setContext(getApplicationContext());
         controller.addListener(this);
+        diagnosticsExecutor.scheduleWithFixedDelay(() -> {
+            if (destroyed) return;
+            try {
+                SessionMetrics m = lastSessionMetrics;
+                performanceSampler.capture(getApplicationContext(), controller,
+                        m != null ? m.total : 0, m != null ? m.transcode : 0,
+                        m != null ? m.directPlay : 0, m != null ? m.directStream : 0,
+                        m != null ? m.observedAt : 0L);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Optional diagnostic sample failed", e);
+            }
+        }, 60, 60, java.util.concurrent.TimeUnit.SECONDS);
         registerNetworkMonitor();
         IntentFilter volumes = new IntentFilter();
         volumes.addDataScheme("file");
@@ -294,9 +324,12 @@ public class JellyfinServerService extends Service implements JellyfinController
                 updateNotificationState();
             }
         } else {
-            // Intent is null: Restarted by Android OS after Low Memory Killer (START_STICKY)
+            // Null intent means START_STICKY recreation; it does not prove LMK.
             boolean wasActive = isStackActivePref();
-            Log.i(TAG, "JellyfinServerService restarted by Android OS after LMK (intent=null, wasActive=" + wasActive + ")");
+            Log.i(TAG, "JellyfinServerService recreated (intent=null, cause unknown, wasActive=" + wasActive + ")");
+            org.json.JSONObject recreation = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("sticky_service_recreated");
+            com.fishbowl.app.diagnostics.DiagnosticHistory.put(recreation, "wasActive", wasActive);
+            com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), recreation);
             if (wasActive) {
                 hasStarted = true;
                 acquireLocks();
@@ -328,6 +361,7 @@ public class JellyfinServerService extends Service implements JellyfinController
     @Override
     public void onDestroy() {
         destroyed = true;
+        diagnosticsExecutor.shutdownNow();
         if (monitoringVolumes) unregisterReceiver(volumeReceiver);
         HostMaintenance.resetVolumeEvents();
         stopPlaybackMonitoring();
@@ -904,10 +938,13 @@ public class JellyfinServerService extends Service implements JellyfinController
             }
             if (destroyed || !playbackMonitorActive || !controller.isRunning()) return;
             hasActive = !active.isEmpty();
-            int transcodes = 0;
+            int transcodes = 0, directPlay = 0, directStream = 0;
             for (PlaybackSession session : active) {
                 if (session.getOverallMode() == PlaybackSession.PlaybackMode.TRANSCODING) transcodes++;
+                else if (session.getOverallMode() == PlaybackSession.PlaybackMode.DIRECT_PLAY) directPlay++;
+                else if (session.getOverallMode() == PlaybackSession.PlaybackMode.DIRECT_STREAM) directStream++;
             }
+            lastSessionMetrics = new SessionMetrics(active.size(), transcodes, directPlay, directStream);
             controller.recordTranscodes(transcodes);
             // Only runs after HTTP 200 /Sessions succeeded; on kill/network error the saved snapshot survives.
             com.fishbowl.app.jellyfin.PlaybackProgressSync.recordActivePlaybackSnapshots(

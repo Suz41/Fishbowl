@@ -216,9 +216,9 @@ public final class TranscodingDiagnostics {
             sb.append("Binary Exists: ").append(ffmpeg.exists() && ffmpeg.canExecute() ? "YES" : "NO").append("\n");
             String hwaccels = runCommand(ffmpeg.getAbsolutePath(), "-hwaccels", 10);
             sb.append("FFmpeg Compiled -hwaccels: ").append(hwaccels != null && !hwaccels.isEmpty() ? hwaccels.replace("\n", " ") : "None").append("\n");
-            boolean mcSupp = isFFmpegHardwareSupported();
-            sb.append("Native MediaCodec HWAccel in FFmpeg: ").append(mcSupp ? "ENABLED" : "NOT COMPILED IN UPSTREAM BUILD").append("\n");
-            sb.append("Active Transcoding Engine: ").append(mcSupp ? "Hardware MediaCodec" : "Software Multi-threaded NEON SIMD (Verified @ 60 FPS)").append("\n");
+            boolean mcSupp = hwaccels != null && hwaccels.toLowerCase(java.util.Locale.ROOT).contains("mediacodec");
+            sb.append("Native MediaCodec HWAccel in FFmpeg: ").append(mcSupp ? "LISTED (runtime not verified)" : "NOT COMPILED IN UPSTREAM BUILD").append("\n");
+            sb.append("Candidate transcoding engine: ").append(mcSupp ? "Hardware MediaCodec" : "Software NEON SIMD (speed depends on workload)").append("\n");
 
         } catch (Throwable t) {
             sb.append("Error auditing codecs: ").append(t.getMessage()).append("\n");
@@ -297,8 +297,6 @@ public final class TranscodingDiagnostics {
         File outputFile = new File(homeDir, "diag_test_out.mp4");
 
         File prefixDir = AppPaths.getPrefixDir();
-        String libDir = new File(prefixDir, "lib").getAbsolutePath();
-        String ffmpegLibDir = new File(prefixDir, "opt/jellyfin/lib").getAbsolutePath();
 
         try {
             // Step 1: Generate a controlled 2-second 1080p HEVC + AC3 test input if not present
@@ -310,7 +308,7 @@ public final class TranscodingDiagnostics {
                         "-c:v", "libx265", "-c:a", "ac3",
                         "-y", inputFile.getAbsolutePath()
                 );
-                pbGen.environment().put("LD_LIBRARY_PATH", libDir + ":" + ffmpegLibDir);
+                com.fishbowl.app.core.NativeRuntimeEnvironment.apply(pbGen.environment(), prefixDir, true);
                 pbGen.redirectErrorStream(true);
                 Process pGen = pbGen.start();
                 drain(pGen);
@@ -371,7 +369,7 @@ public final class TranscodingDiagnostics {
             }
 
             ProcessBuilder pb = new ProcessBuilder(cmd);
-            pb.environment().put("LD_LIBRARY_PATH", libDir + ":" + ffmpegLibDir);
+            com.fishbowl.app.core.NativeRuntimeEnvironment.apply(pb.environment(), prefixDir, true);
             pb.redirectErrorStream(true);
             Process p = pb.start();
             String outputLog = drain(p);
@@ -400,8 +398,8 @@ public final class TranscodingDiagnostics {
             } else {
                 result.success = false;
                 if (testHardwareMode) {
-                    result.error = "FFmpeg build lacks h264_mediacodec (Exit code " + (finished ? p.exitValue() : "TIMED_OUT") + ")";
-                    result.details = "Device SoC has hardware encoders (c2.qti.avc.encoder), but upstream FFmpeg binary was compiled without --enable-mediacodec. Multi-threaded Software NEON SIMD handles active transcoding smoothly at 60 FPS.";
+                    result.error = "MediaCodec test failed (Exit code " + (finished ? p.exitValue() : "TIMED_OUT") + ")";
+                    result.details = "Hardware initialization failed or the codec is unavailable. Inspect the FFmpeg output and use the benchmark history to measure actual speed.";
                 } else {
                     result.error = "FFmpeg exited with code " + (finished ? p.exitValue() : "TIMED_OUT");
                     result.details = outputLog.length() > 300 ? outputLog.substring(outputLog.length() - 300) : outputLog;
@@ -437,8 +435,6 @@ public final class TranscodingDiagnostics {
         File outputAudio = new File(homeDir, "diag_audio_out.m4a");
 
         File prefixDir = AppPaths.getPrefixDir();
-        String libDir = new File(prefixDir, "lib").getAbsolutePath();
-        String ffmpegLibDir = new File(prefixDir, "opt/jellyfin/lib").getAbsolutePath();
 
         try {
             if (!inputAudio.exists() || inputAudio.length() == 0) {
@@ -448,7 +444,7 @@ public final class TranscodingDiagnostics {
                         "-c:a", "ac3", "-b:a", "640k",
                         "-y", inputAudio.getAbsolutePath()
                 );
-                pbGen.environment().put("LD_LIBRARY_PATH", libDir + ":" + ffmpegLibDir);
+                com.fishbowl.app.core.NativeRuntimeEnvironment.apply(pbGen.environment(), prefixDir, true);
                 pbGen.redirectErrorStream(true);
                 Process pGen = pbGen.start();
                 drain(pGen);
@@ -462,7 +458,7 @@ public final class TranscodingDiagnostics {
                     "-c:a", "aac", "-b:a", "192k", "-ac", "2",
                     "-y", outputAudio.getAbsolutePath()
             );
-            pb.environment().put("LD_LIBRARY_PATH", libDir + ":" + ffmpegLibDir);
+            com.fishbowl.app.core.NativeRuntimeEnvironment.apply(pb.environment(), prefixDir, true);
             pb.redirectErrorStream(true);
             Process p = pb.start();
             String outputLog = drain(p);
@@ -527,11 +523,9 @@ public final class TranscodingDiagnostics {
     private static String runCommand(String binary, String arg, int maxLines) {
         try {
             File prefixDir = AppPaths.getPrefixDir();
-            String libDir = new File(prefixDir, "lib").getAbsolutePath();
-            String ffmpegLibDir = new File(prefixDir, "opt/jellyfin/lib").getAbsolutePath();
 
             ProcessBuilder pb = new ProcessBuilder(binary, arg);
-            pb.environment().put("LD_LIBRARY_PATH", libDir + ":" + ffmpegLibDir);
+            com.fishbowl.app.core.NativeRuntimeEnvironment.apply(pb.environment(), prefixDir, true);
             pb.redirectErrorStream(true);
             Process p = pb.start();
             StringBuilder sb = new StringBuilder();

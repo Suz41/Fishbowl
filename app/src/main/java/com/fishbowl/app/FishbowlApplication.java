@@ -27,6 +27,7 @@ public class FishbowlApplication extends Application {
         super.onCreate();
         Context context = getApplicationContext();
         AppPaths.init(context);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.recordProcessStart(context);
         Log.i(TAG, "Fishbowl standalone application ready");
     }
 }

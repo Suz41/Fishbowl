@@ -6,6 +6,9 @@ import android.os.StatFs;
 import android.util.Log;
 
 import com.fishbowl.app.core.AppPaths;
+import com.fishbowl.app.core.NativeRuntimeEnvironment;
+import com.fishbowl.app.diagnostics.DiagnosticHistory;
+import org.json.JSONObject;
 import com.fishbowl.app.install.InstallJournal;
 import com.fishbowl.app.install.RemoteRuntimePackage;
 
@@ -132,6 +135,10 @@ public class JellyfinController {
     private State currentState = State.UNINITIALIZED;
     private StartupStage currentStage = StartupStage.NONE;
     private Process jellyfinProcess;
+    private int diagnosticProcessId = -1;
+    public synchronized int getDiagnosticProcessId() {
+        return jellyfinProcess != null && jellyfinProcess.isAlive() ? diagnosticProcessId : -1;
+    }
     private boolean stopRequested;
     private Integer lastExitCode;
     private String  lastError;
@@ -246,6 +253,15 @@ public class JellyfinController {
                 httpMs
         );
         lastStartupTimingSummary = summary;
+        JSONObject entry = DiagnosticHistory.entry("startup_http_ready");
+        DiagnosticHistory.put(entry, "launchGeneration", launchGeneration.get());
+        DiagnosticHistory.put(entry, "totalMs", totalMs >= 0 ? totalMs : null);
+        DiagnosticHistory.put(entry, "portMsFromLaunch", portMs >= 0 ? portMs : null);
+        DiagnosticHistory.put(entry, "httpMsFromLaunch", httpMs >= 0 ? httpMs : null);
+        DiagnosticHistory.put(entry, "dbVerifyMs", benchDbVerifyMs);
+        DiagnosticHistory.put(entry, "fastPath", benchFastPathUsed);
+        DiagnosticHistory.put(entry, "memoryProfile", memoryLabel);
+        DiagnosticHistory.eventAsync(appContext, entry);
         try {
             File f = new File(AppPaths.getFilesDir(), BENCH_FILE_NAME);
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
@@ -479,6 +495,11 @@ public class JellyfinController {
 
     public static void recordKillEvent(Context ctx, String reason, int exitCode, long uptimeSeconds) {
         if (ctx == null) return;
+        JSONObject event = DiagnosticHistory.entry("jellyfin_termination");
+        DiagnosticHistory.put(event, "reason", reason);
+        DiagnosticHistory.put(event, "exitCode", exitCode >= 0 ? exitCode : null);
+        DiagnosticHistory.put(event, "uptimeSeconds", uptimeSeconds);
+        DiagnosticHistory.event(ctx, event);
         try {
             long freeStorage = getAvailableInternalStorageMb();
             long freeRam = 0;
@@ -994,7 +1015,12 @@ public class JellyfinController {
             generation = launchGeneration.incrementAndGet();
             cancelPendingRecoveryLocked();
             startupStartTimeMs = System.currentTimeMillis();
-            if (startupRequestNano <= 0L) startupRequestNano = System.nanoTime();
+            // Retries have their own request-to-ready interval; do not include prior failed attempt/backoff.
+            if (startupRequestNano <= 0L || autoRestartCount.get() > 0) {
+                startupRequestNano = System.nanoTime();
+                benchQueueWaitMs = 0L;
+                benchRuntimeValidateMs = 0L;
+            }
             listeningStartTimeMs = 0;
             portFirstSeenNano = 0L;
             setStateLocked(State.STARTING);
@@ -1181,11 +1207,7 @@ public class JellyfinController {
             // Phase 14: LD_LIBRARY_PATH must include $PREFIX/lib for native libs
             // (e_sqlite3.so, libSkiaSharp.so, etc.) and $PREFIX/opt/jellyfin/lib
             // for ffmpeg shared libraries (libavdevice, libavcodec, etc.)
-            String libDir = new File(prefixDir, "lib").getAbsolutePath();
-            String ffmpegLibDir = new File(prefixDir, "opt/jellyfin/lib").getAbsolutePath();
-            String existingLdPath = env.getOrDefault("LD_LIBRARY_PATH", "");
-            env.put("LD_LIBRARY_PATH", libDir + ":" + ffmpegLibDir
-                    + (existingLdPath.isEmpty() ? "" : ":" + existingLdPath));
+            NativeRuntimeEnvironment.apply(env, prefixDir, false);
 
             // SSL CA Certificate bundle for .NET SslStream outbound HTTPS connections (TMDb, OMDb, etc.)
             File certFile = new File(prefixDir, "etc/tls/cert.pem");
@@ -1211,11 +1233,13 @@ public class JellyfinController {
             final Process process = pb.start();
             processLaunchedNano = System.nanoTime();
             benchProcessStartMs = elapsedMsSince(procStart);
+            int observedPid = -1;
             try {
                 java.lang.reflect.Field f = process.getClass().getDeclaredField("pid");
                 f.setAccessible(true);
                 long jfPid = f.getLong(process);
                 if (jfPid > 0) {
+                    observedPid = (int) jfPid;
                     android.os.Process.setThreadPriority((int) jfPid, android.os.Process.THREAD_PRIORITY_DEFAULT);
                 }
             } catch (Throwable ignored) {}
@@ -1230,7 +1254,13 @@ public class JellyfinController {
                     return;
                 }
                 jellyfinProcess = process;
+                diagnosticProcessId = observedPid;
             }
+            JSONObject launched = DiagnosticHistory.entry("jellyfin_launched");
+            DiagnosticHistory.put(launched, "launchGeneration", generation);
+            DiagnosticHistory.put(launched, "jellyfinPid", observedPid > 0 ? observedPid : null);
+            DiagnosticHistory.put(launched, "gcHighMemoryPercent", gcThreshold);
+            DiagnosticHistory.eventAsync(effectiveCtx, launched);
 
             readOutput(process);
             monitorExit(process, generation, effectiveCtx);
@@ -1255,7 +1285,28 @@ public class JellyfinController {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     final String logLine = line;
-                    synchronized (JellyfinController.this) { appendLogLocked(logLine); }
+                    synchronized (JellyfinController.this) {
+                        appendLogLocked(logLine);
+                        if (process == jellyfinProcess && logLine.contains("Core startup complete")) {
+                            JSONObject core = DiagnosticHistory.entry("startup_core_complete");
+                            DiagnosticHistory.put(core, "launchGeneration", launchGeneration.get());
+                            DiagnosticHistory.put(core, "msFromLaunch", elapsedMsSince(processLaunchedNano));
+                            DiagnosticHistory.eventAsync(appContext, core);
+                        }
+                        if (process == jellyfinProcess && logLine.contains("Scan Media Library")
+                                && logLine.contains("Completed after")) {
+                            JSONObject scan = DiagnosticHistory.entry("library_scan_completed");
+                            // Persist only duration, never arbitrary log text.
+                            java.util.regex.Matcher duration = java.util.regex.Pattern
+                                    .compile("Completed after (\\d+) minute\\(s\\) and (\\d+) seconds")
+                                    .matcher(logLine);
+                            if (duration.find()) {
+                                DiagnosticHistory.put(scan, "durationSeconds",
+                                        Long.parseLong(duration.group(1)) * 60 + Long.parseLong(duration.group(2)));
+                            }
+                            DiagnosticHistory.eventAsync(appContext, scan);
+                        }
+                    }
                     if (BuildConfig.DEBUG) {
                         Log.d("JellyfinOut", logLine);
                     }
@@ -1309,10 +1360,10 @@ public class JellyfinController {
                             setStateLocked(State.FAILED);
                             recordKillEvent(ctx, "Storage Full (SQLite ENOSPC)", exitCode, uptime);
                         } else if (exitCode == 137 || exitCode == 143) {
-                            lastError = "PROCESS KILLED BY OS (exit " + exitCode + " - SIGKILL/LMK)";
+                            lastError = "PROCESS TERMINATED (exit " + exitCode + " - cause unconfirmed)";
                             appendLogLocked("ERROR: " + lastError);
                             setStateLocked(State.CRASHED);
-                            recordKillEvent(ctx, "Killed by Android OS (Low Memory Killer)", exitCode, uptime);
+                            recordKillEvent(ctx, "Unexpected signal-like exit; cause unconfirmed", exitCode, uptime);
                         } else if (currentState == State.STARTING) {
                             lastError = "JELLYFIN FAILED TO START (exit " + exitCode + ")";
                             appendLogLocked("ERROR: " + lastError);
@@ -1367,7 +1418,7 @@ public class JellyfinController {
                     cancelHealthCheckLocked();
                     appendLogLocked("Jellyfin process terminated unexpectedly during startup (exit " + exitCode + ")");
                     if (exitCode == 137 || exitCode == 143) {
-                        lastError = "PROCESS KILLED BY OS (exit " + exitCode + " - LMK)";
+                        lastError = "PROCESS TERMINATED (exit " + exitCode + " - cause unconfirmed)";
                         setStateLocked(State.CRASHED);
                     } else {
                         lastError = "JELLYFIN FAILED TO START (exit " + exitCode + ")";
@@ -1494,6 +1545,12 @@ public class JellyfinController {
             lastError = null;
             setStateLocked(State.STOPPED);
         }
+        JSONObject stopEvent = DiagnosticHistory.entry("jellyfin_stop_requested");
+        Integer observedExit = null;
+        try { observedExit = process.exitValue(); } catch (IllegalThreadStateException ignored) {}
+        DiagnosticHistory.put(stopEvent, "exitCode", observedExit);
+        DiagnosticHistory.put(stopEvent, "forceKillRequested", !exited);
+        DiagnosticHistory.eventAsync(appContext, stopEvent);
         BackupRestoreManager.autoBackupJellyfinDatabase(appContext);
         if (canCacheShutdown(exited, exited ? process.exitValue() : -1, portStillBound)) {
             recordCleanDbSignature(appContext);
@@ -1620,6 +1677,10 @@ public class JellyfinController {
         synchronized (this) {
             if (stopRequested || failedGeneration != launchGeneration.get()) return;
             cancelPendingRecoveryLocked();
+            JSONObject retry = DiagnosticHistory.entry("jellyfin_auto_restart_scheduled");
+            DiagnosticHistory.put(retry, "attempt", attempt);
+            DiagnosticHistory.put(retry, "delayMs", delayMs);
+            DiagnosticHistory.eventAsync(ctx != null ? ctx : appContext, retry);
             appendLogLocked("Auto-restart attempt " + attempt + "/" + MAX_AUTO_RESTARTS + " (scheduled in " + (delayMs / 1000) + "s)");
             pendingRecoveryFuture = recoveryScheduler.schedule(() -> executor.execute(() -> {
                 synchronized (JellyfinController.this) {
