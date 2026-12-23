@@ -791,6 +791,7 @@ class LogsScreen(
         updateModeToggleUi()
         when (tabMode) {
             TabMode.TERM -> {
+                lastBenchReportText = ""
                 if (!termInitialized) {
                     termInitialized = true
                     appendTerminalLine("Fishbowl Terminal · App sandbox (no root)", 0xFFFDE68A.toInt())
@@ -808,6 +809,7 @@ class LogsScreen(
                 benchHandler.postDelayed(benchRefreshRunnable, 5_000L)
             }
             TabMode.LOGS -> {
+                lastBenchReportText = ""
                 hideKeyboard()
                 refreshDisplay()
             }
@@ -1055,18 +1057,47 @@ class LogsScreen(
         updateAutoButton()
         benchHandler.removeCallbacks(benchRefreshRunnable)
         when (tabMode) {
-            TabMode.TERM -> termScrollView?.postDelayed({ termScrollView?.fullScroll(View.FOCUS_DOWN) }, 30)
+            TabMode.TERM -> {
+                lastBenchReportText = ""
+                termScrollView?.postDelayed({ termScrollView?.fullScroll(View.FOCUS_DOWN) }, 30)
+            }
             TabMode.BENCH -> {
                 refreshBenchUi()
                 maybeTriggerAutoBenchmark()
                 benchHandler.postDelayed(benchRefreshRunnable, 5_000L)
             }
             TabMode.LOGS -> {
+                lastBenchReportText = ""
                 refreshDisplay()
                 if (autoScrollEnabled) {
                     logsScrollView?.postDelayed({ logsScrollView?.fullScroll(View.FOCUS_DOWN) }, 30)
                 }
             }
+        }
+    }
+
+    fun onTabDeselected() {
+        benchHandler.removeCallbacks(benchRefreshRunnable)
+        lastBenchReportText = ""
+    }
+
+    fun onActivityStopped() {
+        benchHandler.removeCallbacks(benchRefreshRunnable)
+    }
+
+    fun onActivityResumed() {
+        if (tabMode == TabMode.BENCH) {
+            benchHandler.removeCallbacks(benchRefreshRunnable)
+            refreshBenchUi()
+            benchHandler.postDelayed(benchRefreshRunnable, 5_000L)
+        }
+    }
+
+    fun trimMemory() {
+        benchHandler.removeCallbacks(benchRefreshRunnable)
+        lastBenchReportText = ""
+        if (tabMode != TabMode.BENCH) {
+            benchReportView?.text = ""
         }
     }
 

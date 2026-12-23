@@ -378,6 +378,9 @@ public final class FishbowlActivity extends AppCompatActivity
         if (settingsScreen != null) settingsScreen.refreshUpdateUI();
 
         scheduleHealthPollIfNeeded();
+        if (activeTab == 2 && logsScreen != null) {
+            logsScreen.onActivityResumed();
+        }
 
         if (skipFirstResumeOrphanSweep) {
             skipFirstResumeOrphanSweep = false;
@@ -413,7 +416,17 @@ public final class FishbowlActivity extends AppCompatActivity
         healthHandler.removeCallbacksAndMessages(null);
         mainHandler.removeCallbacksAndMessages(null);
         if (homeScreen != null) homeScreen.cancelTimers();
+        if (logsScreen != null) logsScreen.onActivityStopped();
         super.onStop();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            com.fishbowl.app.ui.HomeImageCache.clearMemory();
+            if (logsScreen != null) logsScreen.trimMemory();
+        }
     }
 
     @Override
@@ -692,11 +705,13 @@ public final class FishbowlActivity extends AppCompatActivity
         if (cachedSettingsView != null) cachedSettingsView.setVisibility(activeTab == 3 ? View.VISIBLE : View.GONE);
 
         if (activeTab == 0) {
+            if (logsScreen != null) logsScreen.onTabDeselected();
             refreshLanAddress();
             homeScreen.refreshAccountsAsync();
         } else if (activeTab == 2) {
             logsScreen.onTabSelected();
         } else if (activeTab == 3) {
+            if (logsScreen != null) logsScreen.onTabDeselected();
             settingsScreen.onTabSelected();
         }
 
