@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -26,7 +28,11 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.fishbowl.app.JellyfinBootstrapper
 import com.fishbowl.app.JellyfinController
+import com.fishbowl.app.diagnostics.BenchmarkRunner
+import com.fishbowl.app.diagnostics.DiagnosticExport
+import com.fishbowl.app.diagnostics.DiagnosticHistory
 import com.fishbowl.app.diagnostics.FishbowlTerminalEngine
+import com.fishbowl.app.diagnostics.PlaybackReportTracker
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -44,21 +50,44 @@ class LogsScreen(
     private val activity: Activity,
     private val controller: JellyfinController?
 ) {
+    private enum class TabMode { LOGS, TERM, BENCH }
+
     private var selectedLogLevel = "ALL"
     private var autoScrollEnabled = true
-    private var terminalModeEnabled = false
+    private var tabMode = TabMode.LOGS
     private var showingDiskLog = false
     private var lastShownLineCount = 0
 
     // Header / Logs Mode views
     private var headerTitleView: TextView? = null
-    private var modeToggleBtn: Button? = null
+    private var modeLogsBtn: Button? = null
+    private var modeTermBtn: Button? = null
+    private var modeBenchBtn: Button? = null
+    private var btnCopyHeader: Button? = null
+    private var btnClearHeader: Button? = null
     private var logLevelChipsContainer: LinearLayout? = null
     private var logsControlsRow: LinearLayout? = null
     private var autoBtn: Button? = null
     private var logsScrollView: ScrollView? = null
     private var logsOutputText: TextView? = null
     private var logsStatusSubtitle: TextView? = null
+
+    // Bench Mode views & auto-refresh
+    private var benchContainer: LinearLayout? = null
+    private var benchStatusView: TextView? = null
+    private var benchReportScroll: ScrollView? = null
+    private var benchReportView: TextView? = null
+    private var benchRunBtn: Button? = null
+    private var benchAutoBtn: Button? = null
+    private var lastBenchReportText = ""
+    private val benchHandler = Handler(Looper.getMainLooper())
+    private val benchRefreshRunnable = object : Runnable {
+        override fun run() {
+            if (tabMode != TabMode.BENCH || activity.isFinishing || activity.isDestroyed) return
+            refreshBenchUi()
+            benchHandler.postDelayed(this, 5_000L)
+        }
+    }
 
     // Terminal Mode views & state
     private var terminalContainer: LinearLayout? = null
@@ -95,7 +124,7 @@ class LogsScreen(
         ViewCompat.setOnApplyWindowInsetsListener(layout) { v, insets ->
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
             val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-            val extra = if (terminalModeEnabled) (ime - nav).coerceAtLeast(0) else 0
+            val extra = if (tabMode == TabMode.TERM) (ime - nav).coerceAtLeast(0) else 0
             v.setPadding(
                 UiStyle.dp(activity, 18),
                 UiStyle.dp(activity, 12),
@@ -105,45 +134,59 @@ class LogsScreen(
             insets
         }
 
-        // Minimal title row with TERM toggle, COPY & CLEAR on the right
+        // Minimal header row with LOGS | TERM | BENCH segmented toggle on left, COPY & CLR on right
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(UiStyle.dp(activity, 2), 0, 0, UiStyle.dp(activity, 12))
+            setPadding(0, 0, 0, UiStyle.dp(activity, 12))
 
-            headerTitleView = TextView(activity).apply {
-                text = "JELLYFIN LOGS"
-                textSize = 13.5f
-                letterSpacing = 0.12f
-                typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                setTextColor(Color.WHITE)
+            val modeSeg = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = UiStyle.borderedRoundedDrawable(
+                    UiStyle.COLOR_SURFACE_ELEVATED,
+                    UiStyle.borderColor(),
+                    UiStyle.dp(activity, 1),
+                    UiStyle.dp(activity, 8)
+                )
+                setPadding(UiStyle.dp(activity, 2), UiStyle.dp(activity, 2), UiStyle.dp(activity, 2), UiStyle.dp(activity, 2))
             }
-            addView(headerTitleView, LinearLayout.LayoutParams(0, -2, 1.0f))
-
-            modeToggleBtn = Button(activity).apply {
-                setOnClickListener { toggleTerminalMode() }
+            modeLogsBtn = Button(activity).apply {
+                text = "LOGS"
+                setOnClickListener { switchMode(TabMode.LOGS) }
             }
-            addView(modeToggleBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)).apply {
-                rightMargin = UiStyle.dp(activity, 6)
-            })
+            modeTermBtn = Button(activity).apply {
+                text = "TERM"
+                setOnClickListener { switchMode(TabMode.TERM) }
+            }
+            modeBenchBtn = Button(activity).apply {
+                text = "BENCH"
+                setOnClickListener { switchMode(TabMode.BENCH) }
+            }
+            modeSeg.addView(modeLogsBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 26)))
+            modeSeg.addView(modeTermBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 26)))
+            modeSeg.addView(modeBenchBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 26)))
+            addView(modeSeg, LinearLayout.LayoutParams(-2, -2))
 
-            val btnCopy = Button(activity).apply {
+            addView(View(activity), LinearLayout.LayoutParams(0, 1, 1.0f))
+
+            btnCopyHeader = Button(activity).apply {
                 UiStyle.styleSecondaryButton(activity, this, "COPY")
                 textSize = 9.5f
                 setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
                 setOnClickListener { copyActiveOutput() }
             }
-            addView(btnCopy, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)).apply {
+            addView(btnCopyHeader, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)).apply {
                 rightMargin = UiStyle.dp(activity, 6)
             })
 
-            val btnClear = Button(activity).apply {
-                UiStyle.styleDestructiveButton(activity, this, "CLEAR")
+            btnClearHeader = Button(activity).apply {
+                UiStyle.styleDestructiveButton(activity, this, "CLR")
                 textSize = 9.5f
                 setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
                 setOnClickListener { clearActiveOutput() }
             }
-            addView(btnClear, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)))
+            addView(btnClearHeader, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 28)))
         }
         layout.addView(header)
 
@@ -218,6 +261,12 @@ class LogsScreen(
 
         // Terminal mode container (hidden by default)
         terminalContainer = buildTerminalContainer().also {
+            it.visibility = View.GONE
+            layout.addView(it, LinearLayout.LayoutParams(-1, 0, 1.0f))
+        }
+
+        // All-in-one Auto Benchmark & Movie Report container (hidden by default)
+        benchContainer = buildBenchContainer().also {
             it.visibility = View.GONE
             layout.addView(it, LinearLayout.LayoutParams(-1, 0, 1.0f))
         }
@@ -371,56 +420,495 @@ class LogsScreen(
         return box
     }
 
-    private fun toggleTerminalMode() {
-        terminalModeEnabled = !terminalModeEnabled
-        updateModeToggleUi()
-        if (terminalModeEnabled) {
-            if (!termInitialized) {
-                termInitialized = true
-                appendTerminalLine("Fishbowl Terminal · App sandbox (no root)", 0xFFFDE68A.toInt())
-                appendTerminalLine("Type 'help' for built-in fixes (url, status, health, heal-db, port, sessions).", UiStyle.COLOR_SECONDARY_TEXT)
-                appendTerminalLine("Secrets and tokens are automatically redacted from output.", UiStyle.COLOR_MUTED_TEXT)
-                renderTerminal()
+    private fun buildBenchContainer(): LinearLayout {
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val actionRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        benchRunBtn = Button(activity).apply {
+            UiStyle.stylePrimaryButton(activity, this, "RUN ALL")
+            textSize = 9.5f
+            setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+            setOnClickListener { onBenchRunClicked() }
+        }
+        actionRow.addView(benchRunBtn, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 30), 1.0f).apply {
+            rightMargin = UiStyle.dp(activity, 6)
+        })
+
+        benchAutoBtn = Button(activity).apply {
+            textSize = 9.5f
+            setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+            setOnClickListener {
+                val next = !DiagnosticHistory.isAutoBenchEnabled(activity)
+                DiagnosticHistory.setAutoBenchEnabled(activity, next)
+                updateBenchAutoButton()
+                Toast.makeText(activity, if (next) "Auto benchmark enabled" else "Auto benchmark paused", Toast.LENGTH_SHORT).show()
+                if (next) maybeTriggerAutoBenchmark()
             }
-            logsStatusSubtitle?.text = "Terminal ready · App sandbox · Secrets redacted"
-            termScrollView?.post { termScrollView?.fullScroll(View.FOCUS_DOWN) }
+        }
+        actionRow.addView(benchAutoBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 30)).apply {
+            rightMargin = UiStyle.dp(activity, 6)
+        })
+
+        val exportBtn = Button(activity).apply {
+            UiStyle.styleSecondaryButton(activity, this, "EXPORT")
+            textSize = 9.5f
+            setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+            setOnClickListener { exportBenchReport() }
+        }
+        actionRow.addView(exportBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 30)).apply {
+            rightMargin = UiStyle.dp(activity, 6)
+        })
+
+        val refreshBtn = Button(activity).apply {
+            UiStyle.styleSecondaryButton(activity, this, "REFRESH")
+            textSize = 9.5f
+            setPadding(UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 8), 0)
+            setOnClickListener { refreshBenchUi() }
+        }
+        actionRow.addView(refreshBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 30)))
+
+        box.addView(actionRow, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = UiStyle.dp(activity, 8)
+        })
+
+        benchStatusView = TextView(activity).apply {
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(0xFFFDE68A.toInt())
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.COLOR_SURFACE_ELEVATED,
+                UiStyle.borderColor(),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 10)
+            )
+            setPadding(UiStyle.dp(activity, 10), UiStyle.dp(activity, 8), UiStyle.dp(activity, 10), UiStyle.dp(activity, 8))
+            text = "Auto monitor ready · records movies, idle, screen on/off, crashes"
+        }
+        box.addView(benchStatusView, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = UiStyle.dp(activity, 8)
+        })
+
+        benchReportScroll = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isFillViewport = true
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.COLOR_CARD,
+                UiStyle.borderColor(),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 12)
+            )
+        }
+        benchReportView = TextView(activity).apply {
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setLineSpacing(UiStyle.dp(activity, 1).toFloat(), 1.15f)
+            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
+            setTextIsSelectable(true)
+            text = "Loading automatic benchmark report…"
+        }
+        benchReportScroll?.addView(benchReportView)
+        box.addView(benchReportScroll, LinearLayout.LayoutParams(-1, 0, 1.0f))
+
+        updateBenchAutoButton()
+        return box
+    }
+
+    private fun updateBenchAutoButton() {
+        val enabled = DiagnosticHistory.isAutoBenchEnabled(activity)
+        benchAutoBtn?.apply {
+            text = if (enabled) "AUTO:ON" else "AUTO:OFF"
+            UiStyle.styleToggleButton(activity, this, enabled)
+            textSize = 9.5f
+            setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+        }
+    }
+
+    private fun updateBenchRunButton(running: Boolean) {
+        benchRunBtn?.apply {
+            if (running) {
+                UiStyle.styleDestructiveButton(activity, this, "CANCEL")
+            } else {
+                UiStyle.stylePrimaryButton(activity, this, "RUN ALL")
+            }
+            textSize = 9.5f
+            setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+        }
+    }
+
+    private fun onBenchRunClicked() {
+        if (BenchmarkRunner.isRunning()) {
+            BenchmarkRunner.cancel()
+            benchStatusView?.text = "Cancellation requested…"
+            return
+        }
+        updateBenchRunButton(true)
+        benchStatusView?.text = "Starting all-in-one suite…"
+        val accepted = BenchmarkRunner.startAll(
+            activity,
+            BenchmarkRunner.ProgressListener { msg ->
+                activity.runOnUiThread {
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        benchStatusView?.text = msg
+                    }
+                }
+            },
+            BenchmarkRunner.Listener { msg ->
+                activity.runOnUiThread {
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        updateBenchRunButton(BenchmarkRunner.isRunning())
+                        benchStatusView?.text = msg
+                        refreshBenchUi()
+                    }
+                }
+            }
+        )
+        if (!accepted) {
+            updateBenchRunButton(BenchmarkRunner.isRunning())
+            benchStatusView?.text = "Another benchmark is already running."
+        }
+    }
+
+    private fun maybeTriggerAutoBenchmark() {
+        if (!DiagnosticHistory.shouldRunAutoSuite(activity) || BenchmarkRunner.isRunning()) return
+        BenchmarkRunner.maybeStartAutoSuite(
+            activity,
+            BenchmarkRunner.ProgressListener { msg ->
+                activity.runOnUiThread {
+                    if (!activity.isFinishing && !activity.isDestroyed && tabMode == TabMode.BENCH) {
+                        benchStatusView?.text = "AUTO · $msg"
+                        updateBenchRunButton(true)
+                    }
+                }
+            },
+            BenchmarkRunner.Listener { msg ->
+                activity.runOnUiThread {
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        updateBenchRunButton(BenchmarkRunner.isRunning())
+                        if (tabMode == TabMode.BENCH) {
+                            benchStatusView?.text = "AUTO · $msg"
+                            refreshBenchUi()
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun exportBenchReport() {
+        val options = listOf(
+            DiagnosticHistory.SEC_MOVIES to "Movie & Playback Reports",
+            DiagnosticHistory.SEC_ENV_POWER to "Screen / Charging / Battery / Idle",
+            DiagnosticHistory.SEC_STARTUP_CRASH to "Startup, Shutdown & Crashes",
+            DiagnosticHistory.SEC_TRANSCODING to "Transcoding & Hardware Codecs",
+            DiagnosticHistory.SEC_COMPARISONS to "Comparisons & Speed Benchmarks"
+        )
+        val checks = ArrayList<android.widget.CheckBox>()
+        val panel = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val quickRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, UiStyle.dp(activity, 6))
+        }
+        quickRow.addView(Button(activity).apply {
+            UiStyle.styleSecondaryButton(activity, this, "ALL")
+            textSize = 9.5f
+            setOnClickListener { checks.forEach { it.isChecked = true } }
+        }, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 28), 1f).apply { rightMargin = UiStyle.dp(activity, 6) })
+        quickRow.addView(Button(activity).apply {
+            UiStyle.styleSecondaryButton(activity, this, "NONE")
+            textSize = 9.5f
+            setOnClickListener { checks.forEach { it.isChecked = false } }
+        }, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 28), 1f))
+        panel.addView(quickRow)
+
+        options.forEach { (_, label) ->
+            val cb = android.widget.CheckBox(activity).apply {
+                text = label
+                isChecked = true
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                textSize = 12f
+                buttonTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            }
+            checks.add(cb)
+            panel.addView(cb)
+        }
+
+        fun selectedSet(): Set<String> {
+            val out = LinkedHashSet<String>()
+            options.forEachIndexed { idx, (key, _) -> if (checks[idx].isChecked) out.add(key) }
+            return out
+        }
+
+        UiStyle.showOledDialog(
+            activity,
+            "Export / Copy Report",
+            "Pick all-in-one or only the sections you want.",
+            panel,
+            "EXPORT ZIP",
+            Color.WHITE,
+            Runnable {
+                val chosen = selectedSet()
+                if (chosen.isEmpty()) {
+                    Toast.makeText(activity, "Select at least one section.", Toast.LENGTH_SHORT).show()
+                    return@Runnable
+                }
+                val appCtx = activity.applicationContext
+                val lines = PlaybackReportTracker.getActiveLiveLines()
+                termExecutor.execute {
+                    val result = runCatching { DiagnosticExport.createSelected(appCtx, chosen, lines) }
+                    activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        result.onSuccess { file ->
+                            try {
+                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                    activity, activity.packageName + ".fileprovider", file
+                                )
+                                val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "application/zip"
+                                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                    clipData = ClipData.newRawUri("Fishbowl Report", uri)
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                activity.startActivity(android.content.Intent.createChooser(share, "Export Fishbowl Report"))
+                            } catch (_: Exception) {
+                                Toast.makeText(activity, "Could not share report.", Toast.LENGTH_SHORT).show()
+                            }
+                        }.onFailure {
+                            Toast.makeText(activity, "Could not export report.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            "COPY TEXT",
+            Runnable {
+                val chosen = selectedSet()
+                if (chosen.isEmpty()) {
+                    Toast.makeText(activity, "Select at least one section.", Toast.LENGTH_SHORT).show()
+                    return@Runnable
+                }
+                val appCtx = activity.applicationContext
+                val lines = PlaybackReportTracker.getActiveLiveLines()
+                termExecutor.execute {
+                    val text = runCatching { DiagnosticHistory.buildSelectedReport(appCtx, lines, chosen) }.getOrNull()
+                    activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        if (text.isNullOrBlank()) {
+                            Toast.makeText(activity, "Could not build report.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Fishbowl Bench Report", text))
+                            Toast.makeText(activity, "Selected report copied (${chosen.size} sections)", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun refreshBenchUi() {
+        val appCtx = activity.applicationContext
+        val running = BenchmarkRunner.isRunning()
+        updateBenchRunButton(running)
+        updateBenchAutoButton()
+        val liveProgress = BenchmarkRunner.getCurrentProgress()
+        val activeLines = PlaybackReportTracker.getActiveLiveLines()
+        val statusText = when {
+            running && liveProgress.isNotEmpty() -> liveProgress
+            running -> "All-in-one codec suite running…"
+            activeLines.isNotEmpty() -> "AUTO TRACKING · ${activeLines.size} active playback session(s)"
+            controller?.isRunning == true -> "AUTO MONITORING · Server running (screen on/off + chg + movies)"
+            else -> "Server stopped · tap RUN ALL or auto-run tests when idle"
+        }
+        benchStatusView?.text = statusText
+        termExecutor.execute {
+            val report = runCatching {
+                DiagnosticHistory.buildAllInOneReport(appCtx, activeLines)
+            }.getOrElse { "Could not read automatic benchmark report." }
+            activity.runOnUiThread {
+                if (!activity.isFinishing && !activity.isDestroyed && tabMode == TabMode.BENCH) {
+                    lastBenchReportText = report
+                    benchReportView?.text = colorizeBenchReport(report)
+                    logsStatusSubtitle?.text = "Auto report · live 5s refresh · private on-device"
+                }
+            }
+        }
+    }
+
+    private fun colorizeBenchReport(report: String): CharSequence {
+        val ssb = SpannableStringBuilder()
+        val lines = report.split('\n')
+        for ((idx, line) in lines.withIndex()) {
+            if (idx > 0) ssb.append('\n')
+            val start = ssb.length
+            ssb.append(line)
+            val isHeader = line.startsWith("CHIPSET:") || line.startsWith("MOVIE & PLAYBACK") ||
+                line.startsWith("PLAYING NOW") || line.startsWith("SCREEN ON vs OFF") ||
+                line.startsWith("CHARGING ON vs OFF") || line.startsWith("RELIABILITY & NETWORK") ||
+                line.startsWith("AUTO CRASH & STARTUP") || line.startsWith("TRANSCODING & ENCODING") ||
+                line.startsWith("ANDROID HARDWARE CODECS") || line.startsWith("COMPARISON REPORT") ||
+                line.startsWith("SW & HW BENCHMARK")
+            val color = when {
+                isHeader -> Color.WHITE
+                line.contains("[Throttled]") || line.contains("[Interrupted]") ||
+                    line.contains("permission_denied") || line.contains("failed") ||
+                    line.contains("BUSY") || line.contains("Constrained:") ||
+                    (line.startsWith("Exits:") && (line.contains("Crash ") && !line.contains("Crash 0") ||
+                        line.contains("ANR ") && !line.contains("ANR 0") ||
+                        line.contains("LMK ") && !line.contains("LMK 0"))) -> 0xFFFCA5A5.toInt() // soft red
+                line.contains("[Warm]") || line.contains("[Stalled]") ||
+                    line.contains("Transcoding") || line.contains("Convert:") ||
+                    line.contains("Moderate pressure") || line.contains("forceKill") ||
+                    (line.contains("Stalls ") && !line.contains("Stalls 0")) -> 0xFFFDE68A.toInt() // soft amber
+                line.contains("[Smooth]") || line.contains("Direct Play") ||
+                    line.contains("100.0%") || line.contains("port released") -> 0xFF86EFAC.toInt() // soft green
+                line.startsWith("SAVED:") || line.startsWith("None ") ||
+                    line.startsWith("Speed tests pending") || line.contains("waiting for new sample") ||
+                    line.contains("need >=5 min") -> UiStyle.COLOR_MUTED_TEXT
+                else -> 0xFFE4E4E7.toInt() // clean neutral monochrome
+            }
+            ssb.setSpan(ForegroundColorSpan(color), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (isHeader) {
+                ssb.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        return ssb
+    }
+
+    private fun switchMode(next: TabMode) {
+        tabMode = next
+        benchHandler.removeCallbacks(benchRefreshRunnable)
+        updateModeToggleUi()
+        when (tabMode) {
+            TabMode.TERM -> {
+                if (!termInitialized) {
+                    termInitialized = true
+                    appendTerminalLine("Fishbowl Terminal · App sandbox (no root)", 0xFFFDE68A.toInt())
+                    appendTerminalLine("Type 'help' for built-in fixes (url, status, health, heal-db, port, sessions).", UiStyle.COLOR_SECONDARY_TEXT)
+                    appendTerminalLine("Secrets and tokens are automatically redacted from output.", UiStyle.COLOR_MUTED_TEXT)
+                    renderTerminal()
+                }
+                logsStatusSubtitle?.text = "Terminal ready · App sandbox · Secrets redacted"
+                termScrollView?.post { termScrollView?.fullScroll(View.FOCUS_DOWN) }
+            }
+            TabMode.BENCH -> {
+                hideKeyboard()
+                refreshBenchUi()
+                maybeTriggerAutoBenchmark()
+                benchHandler.postDelayed(benchRefreshRunnable, 5_000L)
+            }
+            TabMode.LOGS -> {
+                hideKeyboard()
+                refreshDisplay()
+            }
+        }
+    }
+
+    private fun styleModePill(btn: Button?, selected: Boolean) {
+        btn ?: return
+        btn.isAllCaps = true
+        btn.textSize = 9f
+        btn.minHeight = 0
+        btn.minimumHeight = 0
+        btn.minWidth = 0
+        btn.minimumWidth = 0
+        btn.stateListAnimator = null
+        btn.setPadding(UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 8), 0)
+        if (selected) {
+            btn.setTextColor(Color.BLACK)
+            btn.background = UiStyle.roundedDrawable(Color.WHITE, UiStyle.dp(activity, 6))
         } else {
-            hideKeyboard()
-            refreshDisplay()
+            btn.setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            btn.background = null
         }
     }
 
     private fun updateModeToggleUi() {
-        headerTitleView?.text = if (terminalModeEnabled) "TERMINAL MODE" else "JELLYFIN LOGS"
-        modeToggleBtn?.apply {
-            text = if (terminalModeEnabled) "LOGS" else "TERM"
-            UiStyle.styleToggleButton(activity, this, terminalModeEnabled)
-            textSize = 9.5f
-            setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+        headerTitleView?.text = when (tabMode) {
+            TabMode.LOGS -> "LOGS"
+            TabMode.TERM -> "TERM"
+            TabMode.BENCH -> "BENCH"
         }
-        logsControlsRow?.visibility = if (terminalModeEnabled) View.GONE else View.VISIBLE
-        logsScrollView?.visibility = if (terminalModeEnabled) View.GONE else View.VISIBLE
-        terminalContainer?.visibility = if (terminalModeEnabled) View.VISIBLE else View.GONE
+        styleModePill(modeLogsBtn, tabMode == TabMode.LOGS)
+        styleModePill(modeTermBtn, tabMode == TabMode.TERM)
+        styleModePill(modeBenchBtn, tabMode == TabMode.BENCH)
+        btnClearHeader?.visibility = View.VISIBLE
+        btnClearHeader?.text = if (tabMode == TabMode.BENCH) "RST" else "CLR"
+        logsControlsRow?.visibility = if (tabMode == TabMode.LOGS) View.VISIBLE else View.GONE
+        logsScrollView?.visibility = if (tabMode == TabMode.LOGS) View.VISIBLE else View.GONE
+        terminalContainer?.visibility = if (tabMode == TabMode.TERM) View.VISIBLE else View.GONE
+        benchContainer?.visibility = if (tabMode == TabMode.BENCH) View.VISIBLE else View.GONE
     }
 
     private fun copyActiveOutput() {
-        val text = if (terminalModeEnabled) termBuffer.toString() else logsOutputText?.text?.toString().orEmpty()
+        val text = when (tabMode) {
+            TabMode.TERM -> termBuffer.toString()
+            TabMode.BENCH -> benchReportView?.text?.toString().orEmpty()
+            TabMode.LOGS -> logsOutputText?.text?.toString().orEmpty()
+        }
         if (text.isNotBlank() && !text.startsWith("No ") && !text.startsWith("Start Jellyfin")) {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText(if (terminalModeEnabled) "Fishbowl Terminal" else "Fishbowl Logs", text))
-            Toast.makeText(activity, if (terminalModeEnabled) "Terminal output copied" else "Logs copied", Toast.LENGTH_SHORT).show()
+            val label = when (tabMode) {
+                TabMode.TERM -> "Fishbowl Terminal"
+                TabMode.BENCH -> "Fishbowl Auto Benchmark Report"
+                TabMode.LOGS -> "Fishbowl Logs"
+            }
+            cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+            Toast.makeText(activity, "$label copied", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun clearActiveOutput() {
-        if (terminalModeEnabled) {
+        if (tabMode == TabMode.TERM) {
             termBuffer.clear()
             renderTerminal()
             Toast.makeText(activity, "Terminal cleared", Toast.LENGTH_SHORT).show()
-        } else {
+        } else if (tabMode == TabMode.LOGS) {
             controller?.clearDisplayedLogs()
             refreshDisplay()
             Toast.makeText(activity, "Logs cleared", Toast.LENGTH_SHORT).show()
+        } else if (tabMode == TabMode.BENCH) {
+            UiStyle.showOledDialog(
+                activity,
+                "Save & reset benchmark",
+                "Auto-saves a full ZIP backup before clearing for a fresh run.",
+                TextView(activity).apply {
+                    text = "A timestamped backup (report.txt, report.json, and CSVs) is automatically saved to Android/data/com.fishbowl.app/files/bench-archives/ (up to 20 archives). Reset aborts safely if saving fails. Old historical Android kills will not replay."
+                    textSize = 12f
+                    setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                },
+                "SAVE & RESET",
+                UiStyle.COLOR_DANGER,
+                Runnable {
+                    val appCtx = activity.applicationContext
+                    termExecutor.execute {
+                        val savedResult = runCatching { DiagnosticHistory.resetAll(appCtx) }
+                        activity.runOnUiThread {
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                savedResult.onSuccess { savedFile ->
+                                    val msg = if (savedFile != null) {
+                                        "Auto-saved ${savedFile.name} & reset"
+                                    } else {
+                                        "History cleared for fresh run"
+                                    }
+                                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                                    refreshBenchUi()
+                                }.onFailure {
+                                    Toast.makeText(activity, "Auto-save failed. History kept intact.", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                },
+                "CANCEL",
+                null
+            )
         }
     }
 
@@ -561,18 +1049,25 @@ class LogsScreen(
         updateModeToggleUi()
         updateLogLevelChips()
         updateAutoButton()
-        if (terminalModeEnabled) {
-            termScrollView?.postDelayed({ termScrollView?.fullScroll(View.FOCUS_DOWN) }, 30)
-        } else {
-            refreshDisplay()
-            if (autoScrollEnabled) {
-                logsScrollView?.postDelayed({ logsScrollView?.fullScroll(View.FOCUS_DOWN) }, 30)
+        benchHandler.removeCallbacks(benchRefreshRunnable)
+        when (tabMode) {
+            TabMode.TERM -> termScrollView?.postDelayed({ termScrollView?.fullScroll(View.FOCUS_DOWN) }, 30)
+            TabMode.BENCH -> {
+                refreshBenchUi()
+                maybeTriggerAutoBenchmark()
+                benchHandler.postDelayed(benchRefreshRunnable, 5_000L)
+            }
+            TabMode.LOGS -> {
+                refreshDisplay()
+                if (autoScrollEnabled) {
+                    logsScrollView?.postDelayed({ logsScrollView?.fullScroll(View.FOCUS_DOWN) }, 30)
+                }
             }
         }
     }
 
     fun onLiveLogAppend() {
-        if (terminalModeEnabled || logsOutputText == null) return
+        if (tabMode != TabMode.LOGS || logsOutputText == null) return
         val atBottom = isScrollAtBottom()
         refreshDisplay()
         if (autoScrollEnabled && atBottom) {
@@ -581,6 +1076,7 @@ class LogsScreen(
     }
 
     fun destroy() {
+        benchHandler.removeCallbacks(benchRefreshRunnable)
         runCatching { activeShellProcess.get()?.destroyForcibly() }
         termExecutor.shutdownNow()
     }
@@ -590,7 +1086,7 @@ class LogsScreen(
     fun updateServiceChipStyles() {}
 
     fun refreshDisplay() {
-        if (terminalModeEnabled) return
+        if (tabMode != TabMode.LOGS) return
         val output = logsOutputText ?: return
         if (!JellyfinBootstrapper.isInitialized(activity)) {
             output.text = "Jellyfin runtime is not installed."

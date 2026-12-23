@@ -139,7 +139,19 @@ public class JellyfinController {
     private Process jellyfinProcess;
     private int diagnosticProcessId = -1;
     public synchronized int getDiagnosticProcessId() {
-        return jellyfinProcess != null && jellyfinProcess.isAlive() ? diagnosticProcessId : -1;
+        if (jellyfinProcess == null) return -1;
+        boolean alive;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            alive = jellyfinProcess.isAlive();
+        } else {
+            try {
+                jellyfinProcess.exitValue();
+                alive = false;
+            } catch (IllegalThreadStateException e) {
+                alive = true;
+            }
+        }
+        return alive ? diagnosticProcessId : -1;
     }
     private boolean stopRequested;
     private Integer lastExitCode;
@@ -280,6 +292,7 @@ public class JellyfinController {
         DiagnosticHistory.put(entry, "directoryPrepMs", benchDirEnvMs);
         DiagnosticHistory.put(entry, "processStartMs", benchProcessStartMs);
         DiagnosticHistory.put(entry, "fastPath", benchFastPathUsed);
+        DiagnosticHistory.put(entry, "appInForeground", com.fishbowl.app.diagnostics.PerformanceSampler.isAppForeground());
         DiagnosticHistory.put(entry, "memoryProfile", memoryLabel);
         DiagnosticHistory.eventAsync(appContext, entry);
         try {
@@ -1285,6 +1298,7 @@ public class JellyfinController {
             DiagnosticHistory.put(launched, "launchGeneration", generation);
             DiagnosticHistory.put(launched, "jellyfinPid", observedPid > 0 ? observedPid : null);
             DiagnosticHistory.put(launched, "gcHighMemoryPercent", gcThreshold);
+            DiagnosticHistory.put(launched, "appInForeground", com.fishbowl.app.diagnostics.PerformanceSampler.isAppForeground());
             DiagnosticHistory.eventAsync(effectiveCtx, launched);
 
             readOutput(process);
@@ -1537,6 +1551,7 @@ public class JellyfinController {
     }
 
     private void stopAndWait() {
+        long stopBeginNs = System.nanoTime();
         Process process;
         synchronized (this) {
             stopRequested = true;
@@ -1591,7 +1606,11 @@ public class JellyfinController {
         JSONObject stopEvent = DiagnosticHistory.entry("jellyfin_stop_requested");
         Integer observedExit = null;
         try { observedExit = process.exitValue(); } catch (IllegalThreadStateException ignored) {}
+        long stopDurationMs = Math.max(0L, (System.nanoTime() - stopBeginNs) / 1_000_000L);
         DiagnosticHistory.put(stopEvent, "exitCode", observedExit);
+        DiagnosticHistory.put(stopEvent, "durationMs", stopDurationMs);
+        DiagnosticHistory.put(stopEvent, "portReleased", !portStillBound);
+        DiagnosticHistory.put(stopEvent, "appInForeground", com.fishbowl.app.diagnostics.PerformanceSampler.isAppForeground());
         DiagnosticHistory.put(stopEvent, "forceKillRequested", !exited);
         DiagnosticHistory.eventAsync(appContext, stopEvent);
         BackupRestoreManager.autoBackupJellyfinDatabase(appContext);

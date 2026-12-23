@@ -21,7 +21,9 @@ import java.util.regex.Pattern;
 /** Explicit synthetic codec benchmarks. Only generated, app-private temporary fixtures are used. */
 public final class BenchmarkRunner {
     public interface Listener { void finished(String message); }
+    public interface ProgressListener { void progress(String status); }
 
+    private static volatile String currentProgress = "";
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
     private static final AtomicBoolean CANCELLED = new AtomicBoolean(false);
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
@@ -34,7 +36,13 @@ public final class BenchmarkRunner {
 
     private BenchmarkRunner() {}
     public static boolean isRunning() { return RUNNING.get(); }
+    public static String getCurrentProgress() { return currentProgress; }
     public static void cancel() { CANCELLED.set(true); }
+
+    private static void emitProgress(ProgressListener listener, String text) {
+        currentProgress = text;
+        if (listener != null) listener.progress(text);
+    }
 
     private static boolean serverStopped() {
         JellyfinController c = JellyfinController.getInstance();
@@ -45,9 +53,43 @@ public final class BenchmarkRunner {
                 && !c.isProcessActive() && !c.isPortListening(8096, 100);
     }
 
+    private static boolean isProcessAlive(Process proc) {
+        if (proc == null) return false;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            return proc.isAlive();
+        }
+        try {
+            proc.exitValue();
+            return false;
+        } catch (IllegalThreadStateException e) {
+            return true;
+        }
+    }
+
+    private static void forceDestroy(Process proc) {
+        if (proc == null) return;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            proc.destroyForcibly();
+        } else {
+            proc.destroy();
+        }
+    }
+
+    private static void waitForExit(Process proc, long timeoutMs) throws InterruptedException {
+        if (proc == null) return;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            proc.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return;
+        }
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        while (isProcessAlive(proc) && SystemClock.elapsedRealtime() < deadline) {
+            Thread.sleep(50);
+        }
+    }
+
     private static String unsafeReason(Context context) {
         if (CANCELLED.get()) return "cancelled";
-        if (unconfirmedChild != null && unconfirmedChild.isAlive()) return "previous_child_still_running";
+        if (isProcessAlive(unconfirmedChild)) return "previous_child_still_running";
         if (!serverStopped()) return "server_active";
         JSONObject device = PerformanceSampler.deviceState(context);
         if (device.optInt("thermalStatus", -1) >= 3) return "thermal_severe";
@@ -101,7 +143,7 @@ public final class BenchmarkRunner {
             reader.setDaemon(true);
             reader.start();
             long nextSafetyCheck = SystemClock.elapsedRealtime();
-            while (proc.isAlive()) {
+            while (isProcessAlive(proc)) {
                 long now = SystemClock.elapsedRealtime();
                 if (CANCELLED.get()) { result.status = "cancelled"; break; }
                 if (now - start > timeoutMs) { result.status = "timeout"; break; }
@@ -112,7 +154,7 @@ public final class BenchmarkRunner {
                 }
                 Thread.sleep(100);
             }
-            if (!proc.isAlive()) {
+            if (!isProcessAlive(proc)) {
                 result.exitCode = proc.exitValue();
                 result.status = result.exitCode == 0 ? "completed" : "failed";
             }
@@ -123,12 +165,12 @@ public final class BenchmarkRunner {
             result.status = "launch_failed";
         } finally {
             result.elapsedMs = SystemClock.elapsedRealtime() - start;
-            if (proc != null && proc.isAlive()) {
-                proc.destroyForcibly();
+            if (isProcessAlive(proc)) {
+                forceDestroy(proc);
                 // No subsequent benchmark may begin until this child exits (or cleanup fails).
-                try { proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS); }
+                try { waitForExit(proc, 2000L); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-                if (proc.isAlive()) {
+                if (isProcessAlive(proc)) {
                     unconfirmedChild = proc;
                     result.status = "cleanup_failed";
                 }
@@ -162,6 +204,99 @@ public final class BenchmarkRunner {
         return "ffmpeg_error";
     }
 
+    private static String runEncodeSuiteInternal(Context app, String runId, String ffmpegVersion,
+                                                 ProgressListener progressListener) {
+        String message = null;
+        for (String encoder : new String[]{"libx264", "h264_v4l2m2m", "h264_mediacodec"}) {
+            String block = unsafeReason(app);
+            if (block != null) return "Benchmark stopped: " + block.replace('_', ' ');
+            emitProgress(progressListener, "Testing FFmpeg encoder " + encoder + "…");
+            JSONObject item = DiagnosticHistory.entry("synthetic_encode");
+            DiagnosticHistory.put(item, "runId", runId);
+            DiagnosticHistory.put(item, "chipset", DiagnosticHistory.chipsetLabel());
+            DiagnosticHistory.put(item, "ffmpegVersion", ffmpegVersion);
+            DiagnosticHistory.put(item, "encoder", encoder);
+            DiagnosticHistory.put(item, "input", "testsrc2");
+            DiagnosticHistory.put(item, "width", 1280);
+            DiagnosticHistory.put(item, "height", 720);
+            DiagnosticHistory.put(item, "inputFps", 30);
+            DiagnosticHistory.put(item, "durationSeconds", 3);
+            DiagnosticHistory.put(item, "targetBitrate", 2_000_000);
+            DiagnosticHistory.put(item, "deviceBefore", PerformanceSampler.deviceState(app));
+
+            List<String> args = new ArrayList<>(Arrays.asList("-hide_banner", "-nostdin",
+                    "-benchmark", "-progress", "pipe:1", "-nostats",
+                    "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
+                    "-t", "3", "-c:v", encoder));
+            if ("libx264".equals(encoder)) args.addAll(Arrays.asList("-preset", "veryfast"));
+            args.addAll(Arrays.asList("-b:v", "2M", "-pix_fmt", "yuv420p", "-an", "-f", "null", "-"));
+            Result result = execute(app, args, 30_000L);
+            Double frames = lastNumber(result.output, "frame");
+            if ("completed".equals(result.status) && (frames == null || frames < 90)) {
+                result.status = "incomplete_output";
+            }
+            DiagnosticHistory.put(item, "status", result.status);
+            DiagnosticHistory.put(item, "exitCode", result.exitCode);
+            DiagnosticHistory.put(item, "elapsedMs", result.elapsedMs);
+            DiagnosticHistory.put(item, "frames", frames);
+            Double wallSeconds = lastNumber(result.output, "rtime");
+            DiagnosticHistory.put(item, "ffmpegWallSeconds", wallSeconds);
+            DiagnosticHistory.put(item, "fps", frames != null && wallSeconds != null && wallSeconds > 0
+                    ? frames / wallSeconds : null);
+            DiagnosticHistory.put(item, "reportedFps", lastNumber(result.output, "fps"));
+            DiagnosticHistory.put(item, "speedX", lastNumber(result.output, "speed"));
+            DiagnosticHistory.put(item, "peakRssKiB", lastNumber(result.output, "maxrss"));
+            DiagnosticHistory.put(item, "deviceAfter", PerformanceSampler.deviceState(app));
+            if ("failed".equals(result.status) || "launch_failed".equals(result.status))
+                DiagnosticHistory.put(item, "failureCategory", failureCategory(result.output));
+            DiagnosticHistory.benchmark(app, item);
+            if (!"completed".equals(result.status) && !"failed".equals(result.status)) {
+                return "Benchmark stopped: " + result.status.replace('_', ' ');
+            }
+        }
+        if (unsafeReason(app) == null) {
+            for (String codec : new String[]{"h264", "hevc"}) {
+                String block = unsafeReason(app);
+                if (block != null) return "Benchmark stopped: " + block.replace('_', ' ');
+                emitProgress(progressListener, "Testing Android HW encoder " + codec.toUpperCase(java.util.Locale.US) + "…");
+                String mime = "hevc".equals(codec) ? "video/hevc" : "video/avc";
+                JSONObject item = DiagnosticHistory.entry("android_encode");
+                DiagnosticHistory.put(item, "runId", runId);
+                DiagnosticHistory.put(item, "chipset", DiagnosticHistory.chipsetLabel());
+                DiagnosticHistory.put(item, "backend", "android_mediacodec_encoder");
+                DiagnosticHistory.put(item, "codec", codec);
+                DiagnosticHistory.put(item, "width", 1280);
+                DiagnosticHistory.put(item, "height", 720);
+                DiagnosticHistory.put(item, "inputFps", DECODE_FPS);
+                DiagnosticHistory.put(item, "targetBitrate", 2_000_000);
+                DiagnosticHistory.put(item, "deviceBefore", PerformanceSampler.deviceState(app));
+                NativeEncodeProbe.Result enc = NativeEncodeProbe.encode(
+                        mime, 1280, 720, DECODE_FPS, 2_000_000,
+                        DECODE_FRAMES, 30_000L, () -> unsafeReason(app));
+                DiagnosticHistory.put(item, "encoder", enc.encoder);
+                DiagnosticHistory.put(item, "status", enc.status);
+                DiagnosticHistory.put(item, "outputFrames", enc.outputFrames);
+                DiagnosticHistory.put(item, "outputBytes", enc.outputBytes);
+                DiagnosticHistory.put(item, "endOfStream", enc.endOfStream);
+                DiagnosticHistory.put(item, "elapsedMs", enc.elapsedMs);
+                if (enc.elapsedMs > 0 && enc.outputFrames > 0) {
+                    double fps = enc.outputFrames * 1000.0 / enc.elapsedMs;
+                    DiagnosticHistory.put(item, "fps", fps);
+                    DiagnosticHistory.put(item, "speedX", fps / DECODE_FPS);
+                }
+                if (enc.failureCategory != null) {
+                    DiagnosticHistory.put(item, "failureCategory", enc.failureCategory);
+                }
+                DiagnosticHistory.put(item, "deviceAfter", PerformanceSampler.deviceState(app));
+                DiagnosticHistory.benchmark(app, item);
+                if (!shouldContinue(enc.status) && !"no_compatible_hardware_encoder".equals(enc.status)) {
+                    return "Benchmark stopped: " + enc.status.replace('_', ' ');
+                }
+            }
+        }
+        return message;
+    }
+
     public static boolean start(Context context, Listener listener) {
         if (!RUNNING.compareAndSet(false, true)) return false;
         CANCELLED.set(false);
@@ -188,58 +323,79 @@ public final class BenchmarkRunner {
                     return;
                 }
                 String runId = java.util.UUID.randomUUID().toString();
-                for (String encoder : new String[]{"libx264", "h264_v4l2m2m", "h264_mediacodec"}) {
-                    block = unsafeReason(app);
-                    if (block != null) {
-                        message = "Benchmark stopped: " + block.replace('_', ' ');
-                        break;
-                    }
-                    JSONObject item = DiagnosticHistory.entry("synthetic_encode");
-                    DiagnosticHistory.put(item, "runId", runId);
-                    DiagnosticHistory.put(item, "ffmpegVersion", ffmpegVersion);
-                    DiagnosticHistory.put(item, "encoder", encoder);
-                    DiagnosticHistory.put(item, "input", "testsrc2");
-                    DiagnosticHistory.put(item, "width", 1280);
-                    DiagnosticHistory.put(item, "height", 720);
-                    DiagnosticHistory.put(item, "inputFps", 30);
-                    DiagnosticHistory.put(item, "durationSeconds", 3);
-                    DiagnosticHistory.put(item, "targetBitrate", 2_000_000);
-                    DiagnosticHistory.put(item, "deviceBefore", PerformanceSampler.deviceState(app));
-
-                    List<String> args = new ArrayList<>(Arrays.asList("-hide_banner", "-nostdin",
-                            "-benchmark", "-progress", "pipe:1", "-nostats",
-                            "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
-                            "-t", "3", "-c:v", encoder));
-                    if ("libx264".equals(encoder)) args.addAll(Arrays.asList("-preset", "veryfast"));
-                    args.addAll(Arrays.asList("-b:v", "2M", "-pix_fmt", "yuv420p", "-an", "-f", "null", "-"));
-                    Result result = execute(app, args, 30_000L);
-                    Double frames = lastNumber(result.output, "frame");
-                    if ("completed".equals(result.status) && (frames == null || frames < 90)) {
-                        result.status = "incomplete_output";
-                    }
-                    DiagnosticHistory.put(item, "status", result.status);
-                    DiagnosticHistory.put(item, "exitCode", result.exitCode);
-                    DiagnosticHistory.put(item, "elapsedMs", result.elapsedMs);
-                    DiagnosticHistory.put(item, "frames", frames);
-                    Double wallSeconds = lastNumber(result.output, "rtime");
-                    DiagnosticHistory.put(item, "ffmpegWallSeconds", wallSeconds);
-                    DiagnosticHistory.put(item, "fps", frames != null && wallSeconds != null && wallSeconds > 0
-                            ? frames / wallSeconds : null);
-                    DiagnosticHistory.put(item, "reportedFps", lastNumber(result.output, "fps"));
-                    DiagnosticHistory.put(item, "speedX", lastNumber(result.output, "speed"));
-                    DiagnosticHistory.put(item, "peakRssKiB", lastNumber(result.output, "maxrss"));
-                    DiagnosticHistory.put(item, "deviceAfter", PerformanceSampler.deviceState(app));
-                    if ("failed".equals(result.status) || "launch_failed".equals(result.status))
-                        DiagnosticHistory.put(item, "failureCategory", failureCategory(result.output));
-                    DiagnosticHistory.benchmark(app, item);
-                    if (!"completed".equals(result.status) && !"failed".equals(result.status)) {
-                        message = "Benchmark stopped: " + result.status.replace('_', ' ');
-                        break;
-                    }
-                }
+                recordCodecInventory(app, runId, ffmpegVersion);
+                String stopped = runEncodeSuiteInternal(app, runId, ffmpegVersion, null);
+                if (stopped != null) message = stopped;
             } catch (RuntimeException e) {
                 message = "Benchmark failed: " + e.getClass().getSimpleName();
             } finally {
+                currentProgress = "";
+                RUNNING.set(false);
+                if (listener != null) listener.finished(message);
+            }
+        });
+        return true;
+    }
+
+    public static boolean maybeStartAutoSuite(Context context, ProgressListener progress, Listener listener) {
+        if (!DiagnosticHistory.shouldRunAutoSuite(context)) return false;
+        if (unsafeReason(context) != null) return false;
+        return startAll(context, progress, listener);
+    }
+
+    public static boolean startAll(Context context, ProgressListener progress, Listener listener) {
+        if (!RUNNING.compareAndSet(false, true)) return false;
+        CANCELLED.set(false);
+        Context app = context.getApplicationContext();
+        WORKER.execute(() -> {
+            String message = "All-in-one suite complete.";
+            boolean completedCleanly = false;
+            try {
+                String block = unsafeReason(app);
+                if (block != null) {
+                    message = "Suite not started: " + block.replace('_', ' ');
+                    return;
+                }
+                emitProgress(progress, "Checking FFmpeg and hardware codecs…");
+                Result version = execute(app, Arrays.asList("-version"), 5000);
+                Matcher matcher = Pattern.compile("(?m)^ffmpeg version ([^\\s]+)").matcher(version.output);
+                String ffmpegVersion = matcher.find() ? matcher.group(1) : "unknown";
+                String runId = java.util.UUID.randomUUID().toString();
+                if (!"completed".equals(version.status)) {
+                    JSONObject item = DiagnosticHistory.entry("ffmpeg_probe");
+                    DiagnosticHistory.put(item, "runId", runId);
+                    DiagnosticHistory.put(item, "status", version.status);
+                    DiagnosticHistory.put(item, "exitCode", version.exitCode);
+                    DiagnosticHistory.put(item, "failureCategory", failureCategory(version.output));
+                    DiagnosticHistory.benchmark(app, item);
+                    message = "FFmpeg probe failed: " + version.status;
+                    return;
+                }
+                JSONObject idle = DiagnosticHistory.entry("idle_snapshot");
+                DiagnosticHistory.put(idle, "runId", runId);
+                DiagnosticHistory.put(idle, "chipset", DiagnosticHistory.chipsetLabel());
+                DiagnosticHistory.put(idle, "device", PerformanceSampler.deviceState(app));
+                DiagnosticHistory.put(idle, "status", "completed");
+                DiagnosticHistory.benchmark(app, idle);
+
+                recordCodecInventory(app, runId, ffmpegVersion);
+
+                String encStop = runEncodeSuiteInternal(app, runId, ffmpegVersion, progress);
+                if (encStop != null) {
+                    message = encStop;
+                    return;
+                }
+                String decStop = runDecodeSuiteInternal(app, runId, ffmpegVersion, progress);
+                if (decStop != null) {
+                    message = decStop;
+                    return;
+                }
+                completedCleanly = true;
+            } catch (Exception e) {
+                message = "Suite failed: " + e.getClass().getSimpleName();
+            } finally {
+                if (completedCleanly) DiagnosticHistory.markAutoSuiteCompleted(app);
+                currentProgress = "";
                 RUNNING.set(false);
                 if (listener != null) listener.finished(message);
             }
@@ -251,16 +407,48 @@ public final class BenchmarkRunner {
     private static final int DECODE_WIDTH = 1280;
     private static final int DECODE_HEIGHT = 720;
 
+    private static void recordCodecInventory(Context app, String runId, String ffmpegVersion) {
+        JSONObject inv = DiagnosticHistory.entry("codec_inventory");
+        DiagnosticHistory.put(inv, "runId", runId);
+        DiagnosticHistory.put(inv, "chipset", DiagnosticHistory.chipsetLabel());
+        DiagnosticHistory.put(inv, "ffmpegVersion", ffmpegVersion);
+        DiagnosticHistory.put(inv, "androidHardwareCodecs", NativeDecodeProbe.probeCodecInventory(
+                new String[]{"video/avc", "video/hevc", "video/x-vnd.on2.vp9", "video/av01"}));
+        DiagnosticHistory.put(inv, "status", "completed");
+        DiagnosticHistory.benchmark(app, inv);
+    }
+
     static List<String> fixtureArguments(String codec, File file) {
         boolean hevc = "hevc".equals(codec);
+        boolean vp9 = "vp9".equals(codec);
+        boolean av1 = "av1".equals(codec);
+        String encoder = hevc ? "libx265" : vp9 ? "libvpx-vp9" : av1 ? "libsvtav1" : "libx264";
         List<String> args = new ArrayList<>(Arrays.asList("-hide_banner", "-nostdin", "-y", "-xerror",
                 "-filter_threads", "1", "-f", "lavfi", "-i",
                 "testsrc2=size=" + DECODE_WIDTH + "x" + DECODE_HEIGHT + ":rate=" + DECODE_FPS,
-                "-frames:v", Integer.toString(DECODE_FRAMES), "-an", "-c:v", hevc ? "libx265" : "libx264",
-                "-preset", "ultrafast", "-threads", "2", "-pix_fmt", hevc ? "yuv420p10le" : "yuv420p"));
+                "-frames:v", Integer.toString(DECODE_FRAMES), "-an", "-c:v", encoder));
+        if (vp9) {
+            args.addAll(Arrays.asList("-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1", "-threads", "2"));
+        } else if (av1) {
+            args.addAll(Arrays.asList("-preset", "12", "-threads", "2"));
+        } else {
+            args.addAll(Arrays.asList("-preset", "ultrafast", "-threads", "2"));
+        }
+        args.addAll(Arrays.asList("-pix_fmt", hevc ? "yuv420p10le" : "yuv420p"));
         if (hevc) args.addAll(Arrays.asList("-profile:v", "main10", "-x265-params", "pools=2:frame-threads=2"));
-        args.addAll(Arrays.asList("-f", "mp4", file.getAbsolutePath()));
+        args.addAll(Arrays.asList("-f", vp9 ? "webm" : "mp4", file.getAbsolutePath()));
         return args;
+    }
+
+    static String mimeForCodec(String codec) {
+        if ("hevc".equals(codec)) return "video/hevc";
+        if ("vp9".equals(codec)) return "video/x-vnd.on2.vp9";
+        if ("av1".equals(codec)) return "video/av01";
+        return "video/avc";
+    }
+
+    static String softwareDecoderForCodec(String codec) {
+        return "av1".equals(codec) ? "libdav1d" : codec;
     }
 
     static List<String> decoderArguments(String decoder, File file) {
@@ -298,6 +486,100 @@ public final class BenchmarkRunner {
                 || "hardware_classification_unavailable".equals(status);
     }
 
+    private static String runDecodeSuiteInternal(Context app, String runId, String ffmpegVersion,
+                                                 ProgressListener progress) throws Exception {
+        // Remove abandoned fixtures from a previous interrupted app process only.
+        File[] stale = app.getCacheDir().listFiles((dir, name) ->
+                name.startsWith("fishbowl-decode-fixture-") && (name.endsWith(".mp4") || name.endsWith(".webm")));
+        if (stale != null) for (File old : stale) old.delete();
+
+        for (String codec : new String[]{"h264", "hevc", "vp9", "av1"}) {
+            String block = unsafeReason(app);
+            if (block != null) return "Decoder tests stopped: " + block.replace('_', ' ');
+            emitProgress(progress, "Testing " + codec.toUpperCase(java.util.Locale.US) + " decoders…");
+            File fixture = File.createTempFile("fishbowl-decode-fixture-", "vp9".equals(codec) ? ".webm" : ".mp4", app.getCacheDir());
+            try {
+                JSONObject generated = decodeEntry(runId, codec, "decode_fixture", app);
+                DiagnosticHistory.put(generated, "ffmpegVersion", ffmpegVersion);
+                Result source = execute(app, fixtureArguments(codec, fixture), 30_000);
+                DiagnosticHistory.put(generated, "elapsedMs", source.elapsedMs);
+                DiagnosticHistory.put(generated, "exitCode", source.exitCode);
+                if ("completed".equals(source.status) && fixture.length() == 0)
+                    source.status = "incomplete_output";
+                if ("failed".equals(source.status))
+                    DiagnosticHistory.put(generated, "failureCategory", failureCategory(source.output));
+                recordDecode(app, generated, source.status);
+                if (!"completed".equals(source.status)) {
+                    if (shouldContinue(source.status)) continue;
+                    return "Decoder tests stopped: " + source.status.replace('_', ' ');
+                }
+
+                String swDecoder = softwareDecoderForCodec(codec);
+                for (String decoder : new String[]{swDecoder, codec + "_mediacodec", codec + "_v4l2m2m"}) {
+                    JSONObject item = decodeEntry(runId, codec, "ffmpeg_decode", app);
+                    DiagnosticHistory.put(item, "chipset", DiagnosticHistory.chipsetLabel());
+                    DiagnosticHistory.put(item, "decoder", decoder);
+                    DiagnosticHistory.put(item, "backend", decoder.equals(swDecoder) ? "software"
+                            : decoder.endsWith("_mediacodec") ? "ffmpeg_mediacodec" : "ffmpeg_v4l2m2m");
+                    DiagnosticHistory.put(item, "ffmpegVersion", ffmpegVersion);
+                    Result decoded = execute(app, decoderArguments(decoder, fixture), 30_000);
+                    Double frames = lastNumber(decoded.output, "frame");
+                    if ("completed".equals(decoded.status) && (frames == null || frames != DECODE_FRAMES))
+                        decoded.status = "incomplete_output";
+                    DiagnosticHistory.put(item, "exitCode", decoded.exitCode);
+                    DiagnosticHistory.put(item, "elapsedMs", decoded.elapsedMs);
+                    DiagnosticHistory.put(item, "frames", frames);
+                    Double wall = lastNumber(decoded.output, "rtime");
+                    DiagnosticHistory.put(item, "ffmpegWallSeconds", wall);
+                    DiagnosticHistory.put(item, "fps", frames != null && wall != null && wall > 0 ? frames / wall : null);
+                    DiagnosticHistory.put(item, "speedX", lastNumber(decoded.output, "speed"));
+                    DiagnosticHistory.put(item, "peakRssKiB", lastNumber(decoded.output, "maxrss"));
+                    if ("failed".equals(decoded.status) || "launch_failed".equals(decoded.status))
+                        DiagnosticHistory.put(item, "failureCategory", failureCategory(decoded.output));
+                    recordDecode(app, item, decoded.status);
+                    if (!shouldContinue(decoded.status)) {
+                        return "Decoder tests stopped: " + decoded.status.replace('_', ' ');
+                    }
+                }
+
+                JSONObject item = decodeEntry(runId, codec, "android_decode", app);
+                DiagnosticHistory.put(item, "backend", "android_mediacodec");
+                DiagnosticHistory.put(item, "outputMode", "bytebuffer");
+                JSONObject starting = DiagnosticHistory.entry("native_decoder_test_started");
+                DiagnosticHistory.put(starting, "runId", runId);
+                DiagnosticHistory.put(starting, "sourceCodec", codec);
+                DiagnosticHistory.event(app, starting);
+                NativeDecodeProbe.Result nativeResult = NativeDecodeProbe.decode(fixture,
+                        mimeForCodec(codec),
+                        DECODE_FRAMES, 30_000, () -> unsafeReason(app));
+                DiagnosticHistory.put(item, "decoder", nativeResult.decoder);
+                DiagnosticHistory.put(item, "hardwareClassified", nativeResult.decoder != null);
+                DiagnosticHistory.put(item, "frames", nativeResult.frames);
+                DiagnosticHistory.put(item, "endOfStream", nativeResult.endOfStream);
+                DiagnosticHistory.put(item, "elapsedMs", nativeResult.elapsedMs);
+                if (nativeResult.elapsedMs > 0 && nativeResult.frames > 0) {
+                    double fps = nativeResult.frames * 1000.0 / nativeResult.elapsedMs;
+                    DiagnosticHistory.put(item, "fps", fps);
+                    DiagnosticHistory.put(item, "speedX", fps / DECODE_FPS);
+                }
+                if (nativeResult.failureCategory != null)
+                    DiagnosticHistory.put(item, "failureCategory", nativeResult.failureCategory);
+                recordDecode(app, item, nativeResult.status);
+                JSONObject finished = DiagnosticHistory.entry("native_decoder_test_finished");
+                DiagnosticHistory.put(finished, "runId", runId);
+                DiagnosticHistory.put(finished, "sourceCodec", codec);
+                DiagnosticHistory.put(finished, "status", nativeResult.status);
+                DiagnosticHistory.event(app, finished);
+                if (!shouldContinue(nativeResult.status)) {
+                    return "Decoder tests stopped: " + nativeResult.status.replace('_', ' ');
+                }
+            } finally {
+                fixture.delete();
+            }
+        }
+        return null;
+    }
+
     public static boolean startDecode(Context context, Listener listener) {
         if (!RUNNING.compareAndSet(false, true)) return false;
         CANCELLED.set(false);
@@ -323,101 +605,13 @@ public final class BenchmarkRunner {
                     message = "Decoder tests not started: FFmpeg " + version.status;
                     return;
                 }
-                // Remove abandoned fixtures from a previous interrupted app process only.
-                File[] stale = app.getCacheDir().listFiles((dir, name) ->
-                        name.startsWith("fishbowl-decode-fixture-") && name.endsWith(".mp4"));
-                if (stale != null) for (File old : stale) old.delete();
-
-                for (String codec : new String[]{"h264", "hevc"}) {
-                    block = unsafeReason(app);
-                    if (block != null) {
-                        message = "Decoder tests stopped: " + block.replace('_', ' ');
-                        return;
-                    }
-                    File fixture = File.createTempFile("fishbowl-decode-fixture-", ".mp4", app.getCacheDir());
-                    try {
-                        JSONObject generated = decodeEntry(runId, codec, "decode_fixture", app);
-                        DiagnosticHistory.put(generated, "ffmpegVersion", ffmpegVersion);
-                        Result source = execute(app, fixtureArguments(codec, fixture), 30_000);
-                        DiagnosticHistory.put(generated, "elapsedMs", source.elapsedMs);
-                        DiagnosticHistory.put(generated, "exitCode", source.exitCode);
-                        if ("completed".equals(source.status) && fixture.length() == 0)
-                            source.status = "incomplete_output";
-                        if ("failed".equals(source.status))
-                            DiagnosticHistory.put(generated, "failureCategory", failureCategory(source.output));
-                        recordDecode(app, generated, source.status);
-                        if (!"completed".equals(source.status)) {
-                            if (shouldContinue(source.status)) continue;
-                            message = "Decoder tests stopped: " + source.status.replace('_', ' ');
-                            return;
-                        }
-
-                        for (String decoder : new String[]{codec, codec + "_mediacodec", codec + "_v4l2m2m"}) {
-                            JSONObject item = decodeEntry(runId, codec, "ffmpeg_decode", app);
-                            DiagnosticHistory.put(item, "decoder", decoder);
-                            DiagnosticHistory.put(item, "backend", decoder.equals(codec) ? "software"
-                                    : decoder.endsWith("_mediacodec") ? "ffmpeg_mediacodec" : "ffmpeg_v4l2m2m");
-                            DiagnosticHistory.put(item, "ffmpegVersion", ffmpegVersion);
-                            Result decoded = execute(app, decoderArguments(decoder, fixture), 30_000);
-                            Double frames = lastNumber(decoded.output, "frame");
-                            if ("completed".equals(decoded.status) && (frames == null || frames != DECODE_FRAMES))
-                                decoded.status = "incomplete_output";
-                            DiagnosticHistory.put(item, "exitCode", decoded.exitCode);
-                            DiagnosticHistory.put(item, "elapsedMs", decoded.elapsedMs);
-                            DiagnosticHistory.put(item, "frames", frames);
-                            Double wall = lastNumber(decoded.output, "rtime");
-                            DiagnosticHistory.put(item, "ffmpegWallSeconds", wall);
-                            DiagnosticHistory.put(item, "fps", frames != null && wall != null && wall > 0 ? frames / wall : null);
-                            DiagnosticHistory.put(item, "speedX", lastNumber(decoded.output, "speed"));
-                            DiagnosticHistory.put(item, "peakRssKiB", lastNumber(decoded.output, "maxrss"));
-                            if ("failed".equals(decoded.status) || "launch_failed".equals(decoded.status))
-                                DiagnosticHistory.put(item, "failureCategory", failureCategory(decoded.output));
-                            recordDecode(app, item, decoded.status);
-                            if (!shouldContinue(decoded.status)) {
-                                message = "Decoder tests stopped: " + decoded.status.replace('_', ' ');
-                                return;
-                            }
-                        }
-
-                        JSONObject item = decodeEntry(runId, codec, "android_decode", app);
-                        DiagnosticHistory.put(item, "backend", "android_mediacodec");
-                        DiagnosticHistory.put(item, "outputMode", "bytebuffer");
-                        JSONObject starting = DiagnosticHistory.entry("native_decoder_test_started");
-                        DiagnosticHistory.put(starting, "runId", runId);
-                        DiagnosticHistory.put(starting, "sourceCodec", codec);
-                        DiagnosticHistory.event(app, starting);
-                        NativeDecodeProbe.Result nativeResult = NativeDecodeProbe.decode(fixture,
-                                "hevc".equals(codec) ? "video/hevc" : "video/avc",
-                                DECODE_FRAMES, 30_000, () -> unsafeReason(app));
-                        DiagnosticHistory.put(item, "decoder", nativeResult.decoder);
-                        DiagnosticHistory.put(item, "hardwareClassified", nativeResult.decoder != null);
-                        DiagnosticHistory.put(item, "frames", nativeResult.frames);
-                        DiagnosticHistory.put(item, "endOfStream", nativeResult.endOfStream);
-                        DiagnosticHistory.put(item, "elapsedMs", nativeResult.elapsedMs);
-                        if (nativeResult.elapsedMs > 0 && nativeResult.frames > 0) {
-                            double fps = nativeResult.frames * 1000.0 / nativeResult.elapsedMs;
-                            DiagnosticHistory.put(item, "fps", fps);
-                            DiagnosticHistory.put(item, "speedX", fps / DECODE_FPS);
-                        }
-                        if (nativeResult.failureCategory != null)
-                            DiagnosticHistory.put(item, "failureCategory", nativeResult.failureCategory);
-                        recordDecode(app, item, nativeResult.status);
-                        JSONObject finished = DiagnosticHistory.entry("native_decoder_test_finished");
-                        DiagnosticHistory.put(finished, "runId", runId);
-                        DiagnosticHistory.put(finished, "sourceCodec", codec);
-                        DiagnosticHistory.put(finished, "status", nativeResult.status);
-                        DiagnosticHistory.event(app, finished);
-                        if (!shouldContinue(nativeResult.status)) {
-                            message = "Decoder tests stopped: " + nativeResult.status.replace('_', ' ');
-                            return;
-                        }
-                    } finally {
-                        fixture.delete();
-                    }
-                }
+                recordCodecInventory(app, runId, ffmpegVersion);
+                String stopped = runDecodeSuiteInternal(app, runId, ffmpegVersion, null);
+                if (stopped != null) message = stopped;
             } catch (Exception e) {
                 message = "Decoder tests failed: " + e.getClass().getSimpleName();
             } finally {
+                currentProgress = "";
                 RUNNING.set(false);
                 if (listener != null) listener.finished(message);
             }

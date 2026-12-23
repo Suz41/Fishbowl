@@ -64,4 +64,16 @@ public class HostResourcePolicyTest {
         buffer.clear();
         assertEquals(0, buffer.charCount());
     }
+
+    @Test public void recommendsSafeSoftwareThreadsAndAdvisory() {
+        assertEquals(2, HostResourcePolicy.recommendedSoftwareThreads(8, 3, 4096 * MIB, 1024 * MIB, false));
+        assertEquals(2, HostResourcePolicy.recommendedSoftwareThreads(8, 0, 4096 * MIB, 256 * MIB, false));
+        assertEquals(2, HostResourcePolicy.recommendedSoftwareThreads(8, 0, 4096 * MIB, 1024 * MIB, true));
+        assertEquals(4, HostResourcePolicy.recommendedSoftwareThreads(8, 2, 4096 * MIB, 1024 * MIB, false));
+        assertEquals(4, HostResourcePolicy.recommendedSoftwareThreads(8, 0, 8192 * MIB, 4096 * MIB, false));
+        assertEquals(1, HostResourcePolicy.recommendedSoftwareThreads(1, 3, 2048 * MIB, 128 * MIB, true));
+        assertTrue(HostResourcePolicy.transcodeAdvisory(8, 3, 4096 * MIB, 1024 * MIB, false).contains("Constrained"));
+        assertTrue(HostResourcePolicy.transcodeAdvisory(8, 2, 4096 * MIB, 1024 * MIB, false).contains("Moderate"));
+        assertTrue(HostResourcePolicy.transcodeAdvisory(8, 0, 8192 * MIB, 4096 * MIB, false).contains("Normal"));
+    }
 }

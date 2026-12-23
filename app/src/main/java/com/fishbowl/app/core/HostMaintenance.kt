@@ -32,7 +32,7 @@ object HostMaintenance {
     }
 
     @JvmStatic @Synchronized fun volumeChanged(path: String, mounted: Boolean): Boolean {
-        val root = path.trimEnd('/')
+        val root = path.trimEnd('/', File.separatorChar)
         if (root.isEmpty()) return false
         return if (mounted) unavailable.remove(root) else unavailable.add(root)
     }
@@ -42,7 +42,12 @@ object HostMaintenance {
     @JvmStatic @Synchronized fun resetVolumeEvents() = unavailable.clear()
 
     @JvmStatic @Synchronized fun offline(paths: Collection<String>): Boolean =
-        paths.any { path -> unavailable.any { path == it || path.startsWith("$it/") } }
+        paths.any { path ->
+            unavailable.any { root ->
+                path == root || path.startsWith("$root/") ||
+                    (File.separatorChar != '/' && path.startsWith("$root${File.separatorChar}"))
+            }
+        }
 
     // Only run before launching the server, never while an FFmpeg session may be writing.
     @JvmStatic fun pruneSegments(home: File, now: Long): Int {

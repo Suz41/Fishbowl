@@ -169,7 +169,12 @@ object HomeImageCache {
         val rawKey = buildCacheKey(itemId, tag, targetSizePx, targetSizePx, "notif_raw")
         val raw = loadOrFetchBitmap(context, itemId, endpoint, rawKey, targetSizePx, targetSizePx,
             allowNetwork = true, cacheDecoded = false) ?: return null
-        return cropTopBiasedSquare(raw, targetSizePx).also { square -> cacheIfAllowed(key, square) }
+        return cropTopBiasedSquare(raw, targetSizePx).also { square ->
+            if (square !== raw && memoryCache.get(rawKey) == null && !raw.isRecycled) {
+                raw.recycle()
+            }
+            cacheIfAllowed(key, square)
+        }
     }
 
     /**

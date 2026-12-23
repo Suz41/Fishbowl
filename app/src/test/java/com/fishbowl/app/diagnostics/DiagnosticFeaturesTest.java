@@ -12,11 +12,14 @@ import static org.junit.Assert.*;
 public class DiagnosticFeaturesTest {
     @Test public void environmentPrefersBundledFfmpegAndDeduplicates() {
         File prefix = new File("/data/fishbowl/usr");
-        String actual = NativeRuntimeEnvironment.libraryPath(prefix, ":/system/lib64:/data/fishbowl/usr/lib:", true);
-        assertEquals("/data/fishbowl/usr/opt/jellyfin/lib:/data/fishbowl/usr/lib:/system/lib64", actual);
+        String ffmpegLib = new File(prefix, "opt/jellyfin/lib").getAbsolutePath();
+        String genericLib = new File(prefix, "lib").getAbsolutePath();
+        String duplicate = genericLib.indexOf(':') < 0 ? genericLib : "/system/lib64";
+        String actual = NativeRuntimeEnvironment.libraryPath(prefix, ":/system/lib64:" + duplicate + ":", true);
+        assertEquals(ffmpegLib + ":" + genericLib + ":/system/lib64", actual);
         Map<String, String> env = new HashMap<>();
         NativeRuntimeEnvironment.apply(env, prefix, false);
-        assertEquals("/data/fishbowl/usr/lib:/data/fishbowl/usr/opt/jellyfin/lib", env.get("LD_LIBRARY_PATH"));
+        assertEquals(genericLib + ":" + ffmpegLib, env.get("LD_LIBRARY_PATH"));
     }
 
     @Test public void statParsingHandlesSpacesAndParentheses() {
@@ -82,5 +85,117 @@ public class DiagnosticFeaturesTest {
         assertTrue(csv.contains("\"'=1+1\""));
         assertTrue(csv.contains("\"a,\"\"b\""));
         assertTrue(csv.contains("\"123\""));
+    }
+
+    @Test public void parsesVmstatDeltasAndHandlesCounterReset() {
+        java.util.List<String> firstLines = java.util.Arrays.asList(
+                "pswpin 100", "pswpout 200", "pgmajfault 300", "compact_stall 40", "compact_fail 10", "ignored 99");
+        java.util.List<String> secondLines = java.util.Arrays.asList(
+                "pswpin 145", "pswpout 260", "pgmajfault 315", "compact_stall 42", "compact_fail 5");
+        java.util.Map<String, Long> first = PerformanceSampler.parseVmstat(firstLines);
+        java.util.Map<String, Long> second = PerformanceSampler.parseVmstat(secondLines);
+        assertNull(PerformanceSampler.counterDelta(null, first, "pswpin"));
+        assertEquals(Long.valueOf(45L), PerformanceSampler.counterDelta(first, second, "pswpin"));
+        assertEquals(Long.valueOf(60L), PerformanceSampler.counterDelta(first, second, "pswpout"));
+        assertEquals(Long.valueOf(15L), PerformanceSampler.counterDelta(first, second, "pgmajfault"));
+        assertEquals(Long.valueOf(2L), PerformanceSampler.counterDelta(first, second, "compact_stall"));
+        assertNull(PerformanceSampler.counterDelta(first, second, "compact_fail"));
+    }
+
+    @Test public void supportsVp9Av1DecodeAndNativeEncodeChecks() {
+        File webm = new File("/tmp/fixture.webm");
+        File mp4 = new File("/tmp/fixture.mp4");
+        java.util.List<String> vp9Args = BenchmarkRunner.fixtureArguments("vp9", webm);
+        assertTrue(vp9Args.contains("libvpx-vp9"));
+        assertTrue(vp9Args.contains("webm"));
+        java.util.List<String> av1Args = BenchmarkRunner.fixtureArguments("av1", mp4);
+        assertTrue(av1Args.contains("libsvtav1"));
+        assertEquals("libdav1d", BenchmarkRunner.softwareDecoderForCodec("av1"));
+        assertEquals("video/x-vnd.on2.vp9", BenchmarkRunner.mimeForCodec("vp9"));
+        assertEquals("video/av01", BenchmarkRunner.mimeForCodec("av1"));
+        assertTrue(NativeEncodeProbe.complete(48, 102400L, true));
+        assertFalse(NativeEncodeProbe.complete(0, 102400L, true));
+        assertFalse(NativeEncodeProbe.complete(48, 0L, true));
+        assertFalse(NativeEncodeProbe.complete(48, 102400L, false));
+    }
+
+    @Test public void comparesLatestAndPreviousBenchmarks() throws Exception {
+        JSONArray rows = new JSONArray();
+        rows.put(new JSONObject().put("type", "synthetic_encode").put("encoder", "libx264")
+                .put("status", "completed").put("speedX", 1.20).put("peakRssKiB", 300000));
+        rows.put(new JSONObject().put("type", "codec_inventory").put("status", "completed"));
+        rows.put(new JSONObject().put("type", "synthetic_encode").put("encoder", "libx264")
+                .put("status", "completed").put("speedX", 1.55).put("peakRssKiB", 280000));
+        String delta = DiagnosticHistory.compareLatestBenchmarks(rows);
+        assertTrue(delta.contains("1.55x vs 1.20x (+0.35x)"));
+        assertTrue(delta.contains("RSS -20000 KiB"));
+    }
+
+    @Test public void computesPlaybackVerdictsAndReports() {
+        assertEquals("Smooth", PlaybackReportTracker.computeVerdict(0, 0, false, false));
+        assertEquals("Warm", PlaybackReportTracker.computeVerdict(2, 0, false, false));
+        assertEquals("Warm", PlaybackReportTracker.computeVerdict(1, 1, false, false));
+        assertEquals("Stalled", PlaybackReportTracker.computeVerdict(1, 2, false, false));
+        assertEquals("Throttled", PlaybackReportTracker.computeVerdict(3, 0, false, false));
+        assertEquals("Throttled", PlaybackReportTracker.computeVerdict(0, 0, false, true));
+        assertEquals("Interrupted", PlaybackReportTracker.computeVerdict(0, 0, true, false));
+    }
+
+    @Test public void computesUnpluggedBatteryDrainRate() throws Exception {
+        JSONArray rows = new JSONArray();
+        long t0 = 1_000_000L;
+        for (int i = 0; i <= 6; i++) {
+            JSONObject dev = new JSONObject().put("plugged", false).put("batteryPercent", 80.0 - i * 0.5);
+            rows.put(new JSONObject().put("timeMs", t0 + i * 60_000L).put("device", dev));
+        }
+        Double rate = DiagnosticHistory.computeUnpluggedDrainPerHour(rows);
+        assertNotNull(rate);
+        assertEquals(30.0, rate, 0.1);
+        JSONArray tooShort = new JSONArray();
+        tooShort.put(rows.get(0));
+        tooShort.put(rows.get(1));
+        assertNull(DiagnosticHistory.computeUnpluggedDrainPerHour(tooShort));
+    }
+
+    @Test public void buildsComparisonReportAcrossStartupModesAndCodecs() throws Exception {
+        JSONArray events = new JSONArray()
+                .put(new JSONObject().put("type", "startup_http_ready").put("totalMs", 12000))
+                .put(new JSONObject().put("type", "startup_http_ready").put("totalMs", 9500))
+                .put(new JSONObject().put("type", "library_scan_completed").put("durationSeconds", 14))
+                .put(new JSONObject().put("type", "library_scan_completed").put("durationSeconds", 10));
+        JSONArray reports = new JSONArray()
+                .put(new JSONObject().put("overallMode", "Direct Play").put("stallEvents", 0)
+                        .put("combinedPssPeakKiB", 102400).put("batteryTempPeakC", 34.0))
+                .put(new JSONObject().put("overallMode", "Transcoding").put("stallEvents", 2)
+                        .put("combinedPssPeakKiB", 307200).put("batteryTempPeakC", 40.0));
+        JSONArray benchmarks = new JSONArray()
+                .put(new JSONObject().put("backend", "software").put("sourceCodec", "hevc")
+                        .put("status", "completed").put("speedX", 1.25))
+                .put(new JSONObject().put("backend", "android_mediacodec").put("sourceCodec", "hevc")
+                        .put("status", "completed").put("speedX", 3.75));
+        String out = DiagnosticHistory.buildComparisons(events, new JSONArray(), benchmarks, reports);
+        assertTrue(out.contains("Startup HTTP: 9.50s vs 12.00s (-2.50s)"));
+        assertTrue(out.contains("Library scan: 10s vs 14s (-4s)"));
+        assertTrue(out.contains("Direct Play/Stream (1): avg stalls 0.0"));
+        assertTrue(out.contains("Transcoding (1): avg stalls 2.0"));
+        assertTrue(out.contains("Decode HEVC HW vs SW: 3.75x vs 1.25x (3.00x faster)"));
+    }
+
+    @Test public void detectsSeekJumpsAndSummarizesMultipleStartsAndStops() throws Exception {
+        assertEquals(120, PlaybackReportTracker.detectSeekJumpSeconds(100_000_000L, 1_300_000_000L, false, false));
+        assertEquals(-60, PlaybackReportTracker.detectSeekJumpSeconds(1_300_000_000L, 700_000_000L, false, false));
+        assertEquals(0, PlaybackReportTracker.detectSeekJumpSeconds(100_000_000L, 150_000_000L, false, false));
+        assertEquals(0, PlaybackReportTracker.detectSeekJumpSeconds(100_000_000L, 1_300_000_000L, true, false));
+        JSONArray events = new JSONArray()
+                .put(new JSONObject().put("type", "startup_http_ready").put("totalMs", 8000).put("fastPath", true).put("appInForeground", true))
+                .put(new JSONObject().put("type", "startup_http_ready").put("totalMs", 10000).put("fastPath", false).put("appInForeground", false))
+                .put(new JSONObject().put("type", "startup_http_ready").put("totalMs", 12000).put("fastPath", false).put("appInForeground", false))
+                .put(new JSONObject().put("type", "jellyfin_stop_requested").put("durationMs", 1500).put("portReleased", true));
+        String stats = DiagnosticHistory.buildStartupAndShutdownStats(events);
+        assertTrue(stats.contains("Starts (3): min 8.00s · med 10.00s · max 12.00s"));
+        assertTrue(stats.contains("FG 1 / BG 2"));
+        assertTrue(stats.contains("fast 8.00s (1)"));
+        assertTrue(stats.contains("full 11.00s (2)"));
+        assertTrue(stats.contains("avg 1.50s (last 1.50s) · port released"));
     }
 }

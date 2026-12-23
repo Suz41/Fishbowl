@@ -32,6 +32,40 @@ public final class HostResourcePolicy {
         return incoming;
     }
 
+    /**
+     * Advisory software encoding thread cap under current memory/thermal headroom.
+     * Never modifies active FFmpeg jobs or restarts Jellyfin.
+     */
+    public static int recommendedSoftwareThreads(int cpuCores, int thermalStatus,
+                                                 long totalRam, long availableRam, boolean lowMemory) {
+        int cores = Math.max(1, cpuCores);
+        if (lowMemory || thermalStatus >= 3
+                || (totalRam > 0L && availableRam >= 0L && availableRam < 384L * MIB)) {
+            return Math.min(2, cores);
+        }
+        if (thermalStatus == 2
+                || (totalRam > 0L && totalRam <= 4L * 1024L * MIB)
+                || (totalRam > 0L && availableRam >= 0L && availableRam < 768L * MIB)) {
+            return Math.max(Math.min(2, cores), Math.min(4, cores / 2));
+        }
+        return Math.min(4, cores);
+    }
+
+    /** Human-readable guidance for idle configuration; leaves encoding.xml untouched. */
+    public static String transcodeAdvisory(int cpuCores, int thermalStatus,
+                                           long totalRam, long availableRam, boolean lowMemory) {
+        int threads = recommendedSoftwareThreads(cpuCores, thermalStatus, totalRam, availableRam, lowMemory);
+        if (lowMemory || thermalStatus >= 3
+                || (totalRam > 0L && availableRam >= 0L && availableRam < 384L * MIB)) {
+            return "Constrained: prefer Direct Play, max 1 SW transcode, " + threads + " threads, throttling ON";
+        }
+        if (thermalStatus == 2
+                || (totalRam > 0L && availableRam >= 0L && availableRam < 768L * MIB)) {
+            return "Moderate pressure: prefer Direct Play, up to " + threads + " SW threads";
+        }
+        return "Normal headroom: up to " + threads + " SW threads";
+    }
+
     /** Retain ordinary thumbnail detail, with a hard decoded-pixel and longest-edge safety budget. */
     public static int artworkSampleSize(int width, int height, int requestedWidth, int requestedHeight) {
         if (width <= 0 || height <= 0) return 1;

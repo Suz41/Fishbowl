@@ -133,6 +133,39 @@ final class NativeDecodeProbe {
     }
 
     @TargetApi(29)
+    static org.json.JSONArray probeCodecInventory(String[] mimes) {
+        org.json.JSONArray result = new org.json.JSONArray();
+        if (Build.VERSION.SDK_INT < 29 || mimes == null) return result;
+        try {
+            MediaCodecInfo[] infos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+            for (MediaCodecInfo info : infos) {
+                if (!info.isHardwareAccelerated() || info.isSoftwareOnly()) continue;
+                for (String type : info.getSupportedTypes()) {
+                    boolean wanted = false;
+                    for (String mime : mimes) {
+                        if (mime.equalsIgnoreCase(type)) { wanted = true; break; }
+                    }
+                    if (!wanted) continue;
+                    org.json.JSONObject entry = new org.json.JSONObject();
+                    DiagnosticHistory.put(entry, "name", info.getName());
+                    DiagnosticHistory.put(entry, "mime", type);
+                    DiagnosticHistory.put(entry, "encoder", info.isEncoder());
+                    try {
+                        MediaCodecInfo.VideoCapabilities vc = info.getCapabilitiesForType(type).getVideoCapabilities();
+                        if (vc != null) {
+                            DiagnosticHistory.put(entry, "maxWidth", vc.getSupportedWidths().getUpper());
+                            DiagnosticHistory.put(entry, "maxHeight", vc.getSupportedHeights().getUpper());
+                            DiagnosticHistory.put(entry, "maxFrameRate", vc.getSupportedFrameRates().getUpper());
+                        }
+                    } catch (IllegalArgumentException ignored) {}
+                    result.put(entry);
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return result;
+    }
+
+    @TargetApi(29)
     private static String findHardwareDecoder(String mime, MediaFormat format) {
         // REGULAR_CODECS avoids secure/tunneled-only components; no implicit software fallback.
         for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {

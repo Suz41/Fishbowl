@@ -77,11 +77,18 @@ public class HostMaintenanceTest {
         assertTrue(media.createNewFile());
         assertTrue(old.setLastModified(1000));
         assertTrue(media.setLastModified(1000));
-        Files.createSymbolicLink(link.toPath(), media.toPath());
+        boolean symlinkCreated = false;
+        try {
+            Files.createSymbolicLink(link.toPath(), media.toPath());
+            symlinkCreated = true;
+        } catch (java.nio.file.FileSystemException e) {
+            // Unprivileged Windows hosts disallow symlinks; Linux CI still enforces symlink safety.
+            if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) throw e;
+        }
         assertEquals(1, HostMaintenance.pruneSegments(temp.getRoot(), System.currentTimeMillis()));
         assertFalse(old.exists());
         assertTrue(recent.exists());
-        assertTrue(link.exists());
+        if (symlinkCreated) assertTrue(link.exists());
         assertTrue(media.exists());
     }
 

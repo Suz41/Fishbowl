@@ -192,6 +192,28 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     private final com.fishbowl.app.diagnostics.PerformanceSampler performanceSampler =
             new com.fishbowl.app.diagnostics.PerformanceSampler();
+    private final com.fishbowl.app.diagnostics.PlaybackReportTracker playbackReportTracker =
+            new com.fishbowl.app.diagnostics.PlaybackReportTracker();
+    private boolean monitoringScreen;
+    private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (destroyed || intent == null || intent.getAction() == null) return;
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_SCREEN_OFF.equals(action)) {
+                boolean on = Intent.ACTION_SCREEN_ON.equals(action);
+                playbackReportTracker.onScreenChanged(on);
+                org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("screen_state");
+                com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "interactive", on);
+                com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), evt);
+            } else if (Intent.ACTION_POWER_CONNECTED.equals(action) || Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
+                boolean charging = Intent.ACTION_POWER_CONNECTED.equals(action);
+                playbackReportTracker.onPowerChanged(charging);
+                org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("power_state");
+                com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "plugged", charging);
+                com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), evt);
+            }
+        }
+    };
     private final java.util.concurrent.ScheduledExecutorService diagnosticsExecutor =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "FishbowlPerformanceSampler");
@@ -282,6 +304,16 @@ public class JellyfinServerService extends Service implements JellyfinController
             else registerReceiver(volumeReceiver, volumes);
             monitoringVolumes = true;
         } catch (RuntimeException ex) { Log.w(TAG, "Storage monitoring unavailable", ex); }
+        try {
+            IntentFilter screenFilter = new IntentFilter();
+            screenFilter.addAction(Intent.ACTION_SCREEN_ON);
+            screenFilter.addAction(Intent.ACTION_SCREEN_OFF);
+            screenFilter.addAction(Intent.ACTION_POWER_CONNECTED);
+            screenFilter.addAction(Intent.ACTION_POWER_DISCONNECTED);
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, screenFilter, Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(screenReceiver, screenFilter);
+            monitoringScreen = true;
+        } catch (RuntimeException ex) { Log.w(TAG, "Screen/power monitoring unavailable", ex); }
         com.fishbowl.app.jellyfin.PendingLibraryStore.addLiveStatusListener(scanNotifListener);
         PasswordResetManager.getInstance(getApplicationContext()).startMonitoring();
         promoteToForeground(buildNotification("Jellyfin Server", "Starting...", false));
@@ -364,6 +396,12 @@ public class JellyfinServerService extends Service implements JellyfinController
         destroyed = true;
         diagnosticsExecutor.shutdownNow();
         if (monitoringVolumes) unregisterReceiver(volumeReceiver);
+        if (monitoringScreen) {
+            try { unregisterReceiver(screenReceiver); } catch (RuntimeException ignored) {}
+            monitoringScreen = false;
+        }
+        try { playbackReportTracker.flushAll(getApplicationContext(), "server_stopped"); }
+        catch (RuntimeException ignored) {}
         HostMaintenance.resetVolumeEvents();
         stopPlaybackMonitoring();
         com.fishbowl.app.jellyfin.PendingLibraryStore.removeLiveStatusListener(scanNotifListener);
@@ -985,6 +1023,11 @@ public class JellyfinServerService extends Service implements JellyfinController
             com.fishbowl.app.jellyfin.PlaybackProgressSync.recordActivePlaybackSnapshots(
                     getApplicationContext(), crashSnapshots
             );
+            try {
+                playbackReportTracker.update(getApplicationContext(), controller, active, isScreenInteractive());
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Playback report update failed", e);
+            }
             try {
                 checkMaintenance(hasActive, hot, lowMemory);
             } catch (RuntimeException e) {

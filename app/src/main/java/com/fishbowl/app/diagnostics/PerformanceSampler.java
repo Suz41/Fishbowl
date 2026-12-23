@@ -27,12 +27,39 @@ import java.util.Map;
 /** One lightweight snapshot per minute while the foreground service owns a running server. */
 public final class PerformanceSampler {
     private final Map<Integer, CpuPoint> previous = new HashMap<>();
+    private Map<String, Long> previousVmstat;
 
     private static final class CpuPoint {
         final long ticks, startTicks, timeMs;
         CpuPoint(long ticks, long startTicks, long timeMs) {
             this.ticks = ticks; this.startTicks = startTicks; this.timeMs = timeMs;
         }
+    }
+
+    static Map<String, Long> parseVmstat(java.util.List<String> lines) {
+        Map<String, Long> result = new HashMap<>();
+        if (lines == null) return result;
+        for (String line : lines) {
+            if (line == null) continue;
+            if (line.startsWith("pswpin ") || line.startsWith("pswpout ")
+                    || line.startsWith("pgmajfault ") || line.startsWith("compact_stall ")
+                    || line.startsWith("compact_fail ")) {
+                String[] parts = line.trim().split("\\s+");
+                if (parts.length >= 2) {
+                    try { result.put(parts[0], Long.parseLong(parts[1])); }
+                    catch (NumberFormatException ignored) {}
+                }
+            }
+        }
+        return result;
+    }
+
+    static Long counterDelta(Map<String, Long> previous, Map<String, Long> current, String key) {
+        if (previous == null || current == null) return null;
+        Long before = previous.get(key);
+        Long after = current.get(key);
+        if (before == null || after == null || after < before) return null;
+        return after - before;
     }
 
     // Linux stat's command may contain spaces or parentheses; split only after the last ')'.
@@ -47,6 +74,65 @@ public final class PerformanceSampler {
     static Double cpuPercent(long deltaTicks, long clockTicks, long deltaMs) {
         if (deltaTicks < 0 || clockTicks <= 0 || deltaMs <= 0) return null;
         return deltaTicks * 100_000.0 / clockTicks / deltaMs;
+    }
+
+    static JSONObject readProcessMemory(int pid) {
+        JSONObject item = new JSONObject();
+        if (pid <= 0) return item;
+        try (BufferedReader reader = new BufferedReader(new FileReader("/proc/" + pid + "/smaps_rollup"))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String[] fields = line.split("\\s+");
+                if (fields.length < 2) continue;
+                switch (fields[0]) {
+                    case "Rss:": DiagnosticHistory.put(item, "rssKiB", Long.parseLong(fields[1])); break;
+                    case "Pss:": DiagnosticHistory.put(item, "pssKiB", Long.parseLong(fields[1])); break;
+                    case "SwapPss:": DiagnosticHistory.put(item, "swapPssKiB", Long.parseLong(fields[1])); break;
+                }
+            }
+        } catch (Exception ignored) {}
+        return item;
+    }
+
+    public static boolean isAppForeground() {
+        try {
+            ActivityManager.RunningAppProcessInfo info = new ActivityManager.RunningAppProcessInfo();
+            ActivityManager.getMyMemoryState(info);
+            return info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    static boolean isScreenInteractive(Context context) {
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (RuntimeException ignored) {
+            return true;
+        }
+    }
+
+    static String networkTransport(Context context) {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return "unknown";
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                android.net.Network net = cm.getActiveNetwork();
+                if (net == null) return "offline";
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                if (caps == null) return "offline";
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) return "ethernet";
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) return "wifi";
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) return "cellular";
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return "vpn";
+                return "other";
+            }
+            return "unknown";
+        } catch (RuntimeException ignored) {
+            return "unknown";
+        }
     }
 
     static JSONObject deviceState(Context context) {
@@ -77,6 +163,9 @@ public final class PerformanceSampler {
             }
         } catch (RuntimeException ignored) {}
         DiagnosticHistory.put(item, "cpuCount", Runtime.getRuntime().availableProcessors());
+        DiagnosticHistory.put(item, "screenInteractive", isScreenInteractive(context));
+        DiagnosticHistory.put(item, "appInForeground", isAppForeground());
+        DiagnosticHistory.put(item, "networkType", networkTransport(context));
         try (BufferedReader reader = new BufferedReader(new FileReader("/proc/meminfo"))) {
             String line;
             while ((line = reader.readLine()) != null) {
@@ -107,18 +196,10 @@ public final class PerformanceSampler {
                         raw == null ? null : raw / Runtime.getRuntime().availableProcessors());
             }
         } catch (Exception ignored) {}
-        try (BufferedReader reader = new BufferedReader(new FileReader("/proc/" + pid + "/smaps_rollup"))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                String[] fields = line.split("\\s+");
-                if (fields.length < 2) continue;
-                switch (fields[0]) {
-                    case "Rss:": DiagnosticHistory.put(item, "rssKiB", Long.parseLong(fields[1])); break;
-                    case "Pss:": DiagnosticHistory.put(item, "pssKiB", Long.parseLong(fields[1])); break;
-                    case "SwapPss:": DiagnosticHistory.put(item, "swapPssKiB", Long.parseLong(fields[1])); break;
-                }
-            }
-        } catch (Exception ignored) {}
+        JSONObject mem = readProcessMemory(pid);
+        if (mem.has("rssKiB")) DiagnosticHistory.put(item, "rssKiB", mem.optLong("rssKiB"));
+        if (mem.has("pssKiB")) DiagnosticHistory.put(item, "pssKiB", mem.optLong("pssKiB"));
+        if (mem.has("swapPssKiB")) DiagnosticHistory.put(item, "swapPssKiB", mem.optLong("swapPssKiB"));
         return item;
     }
 
@@ -149,10 +230,34 @@ public final class PerformanceSampler {
                         int transcodeCount, int directPlayCount, int directStreamCount, long sessionsAtMs) {
         if (controller == null || !controller.isRunning()) {
             previous.clear();
+            previousVmstat = null;
             return;
         }
         JSONObject item = DiagnosticHistory.entry("performance_sample");
-        DiagnosticHistory.put(item, "device", deviceState(context));
+        JSONObject device = deviceState(context);
+        try {
+            java.util.List<String> lines = new java.util.ArrayList<>();
+            try (BufferedReader reader = new BufferedReader(new FileReader("/proc/vmstat"))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.startsWith("pswpin ") || line.startsWith("pswpout ")
+                            || line.startsWith("pgmajfault ") || line.startsWith("compact_stall ")
+                            || line.startsWith("compact_fail ")) {
+                        lines.add(line);
+                    }
+                }
+            }
+            Map<String, Long> currentVmstat = parseVmstat(lines);
+            if (!currentVmstat.isEmpty()) {
+                DiagnosticHistory.put(device, "swapInPagesDelta", counterDelta(previousVmstat, currentVmstat, "pswpin"));
+                DiagnosticHistory.put(device, "swapOutPagesDelta", counterDelta(previousVmstat, currentVmstat, "pswpout"));
+                DiagnosticHistory.put(device, "majorFaultsDelta", counterDelta(previousVmstat, currentVmstat, "pgmajfault"));
+                DiagnosticHistory.put(device, "compactStallDelta", counterDelta(previousVmstat, currentVmstat, "compact_stall"));
+                DiagnosticHistory.put(device, "compactFailDelta", counterDelta(previousVmstat, currentVmstat, "compact_fail"));
+                previousVmstat = currentVmstat;
+            }
+        } catch (Exception ignored) {}
+        DiagnosticHistory.put(item, "device", device);
         DiagnosticHistory.put(item, "serverState", controller.getState().name());
         DiagnosticHistory.put(item, "serverStage", controller.getStartupStage().name());
         DiagnosticHistory.put(item, "restartCounter", controller.getRestartCount());
@@ -165,8 +270,22 @@ public final class PerformanceSampler {
         DiagnosticHistory.put(item, "directStreamCount", fresh ? directStreamCount : null);
         DiagnosticHistory.put(item, "knownLibraryScanActive", com.fishbowl.app.jellyfin.JellyfinLibrarySync.isScanInProgress());
         Map<Integer, CpuPoint> current = new HashMap<>();
-        DiagnosticHistory.put(item, "appProcess", process(android.os.Process.myPid(), current));
-        DiagnosticHistory.put(item, "jellyfinProcess", process(controller.getDiagnosticProcessId(), current));
+        JSONObject appProc = process(android.os.Process.myPid(), current);
+        JSONObject jfProc = process(controller.getDiagnosticProcessId(), current);
+        DiagnosticHistory.put(item, "appProcess", appProc);
+        DiagnosticHistory.put(item, "jellyfinProcess", jfProc);
+        if (!appProc.isNull("pssKiB") && !jfProc.isNull("pssKiB") && appProc.has("pssKiB") && jfProc.has("pssKiB")) {
+            DiagnosticHistory.put(item, "combinedPssKiB", appProc.optLong("pssKiB") + jfProc.optLong("pssKiB"));
+        }
+        if (!appProc.isNull("swapPssKiB") && !jfProc.isNull("swapPssKiB") && appProc.has("swapPssKiB") && jfProc.has("swapPssKiB")) {
+            DiagnosticHistory.put(item, "combinedSwapPssKiB", appProc.optLong("swapPssKiB") + jfProc.optLong("swapPssKiB"));
+        }
+        DiagnosticHistory.put(item, "transcodeAdvisory", com.fishbowl.app.core.HostResourcePolicy.transcodeAdvisory(
+                device.optInt("cpuCount", 1),
+                device.optInt("thermalStatus", -1),
+                device.optLong("ramTotalBytes", 0L),
+                device.optLong("ramAvailableBytes", -1L),
+                device.optBoolean("lowMemory", false)));
         // An empty list is not proof of no FFmpeg processes (Android procfs restrictions).
         if (!fresh || transcodeCount > 0) {
             DiagnosticHistory.put(item, "visibleFfmpegProcesses", visibleFfmpeg(current));
