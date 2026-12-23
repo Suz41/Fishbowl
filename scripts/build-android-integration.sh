@@ -55,6 +55,7 @@ DEPS="$WORK/extract/data/data/com.termux/files/usr"
 [[ -d "$DEPS/lib/dotnet/shared/Microsoft.NETCore.App/10.0.16" ]]
 [[ -d "$DEPS/lib/dotnet/shared/Microsoft.AspNetCore.App/10.0.16" ]]
 test -f "$DEPS/lib/libe_sqlite3.so"
+printf "%s\n" "Termux Bionic .NET/ASP.NET 10.0.16-2: downloaded and staged" > "$OUT/evidence/dotnet-status.txt"
 # Termux's .pc files and linker scripts use absolute prefix paths. Provide the
 # exact prefix in the isolated hosted runner; never overwrite a real install.
 TERMUX_PREFIX=/data/data/com.termux/files/usr
@@ -65,12 +66,27 @@ trap 'sudo rm -f "$TERMUX_PREFIX"' EXIT
 cp -a "$DEPS/." "$OUT/usr/"
 # SSL 3.5 LTS in a separate build prefix, preserving any .so.4 dependency.
 checkout https://github.com/openssl/openssl.git "$OPENSSL_REF" "$WORK/openssl"
+# Android upstream defaults to unversioned SONAMEs. Preserve OpenSSL 3's
+# SONAME (as Termux does) so it can coexist with libssl/libcrypto 4.x.
+python3 - "$WORK/openssl/Configurations/15-android.conf" <<'PYCONFIG'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+s = p.read_text()
+old = 'shared_extension => ".so",'
+new = r'shared_extension => ".so.\$(SHLIB_VERSION_NUMBER)",'
+assert s.count(old) == 1
+p.write_text(s.replace(old, new))
+PYCONFIG
+git -C "$WORK/openssl" diff > "$OUT/source/openssl-android-soname.patch"
 SSL="$WORK/ssl"
-(cd "$WORK/openssl"; export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"; ./Configure android-arm64 -D__ANDROID_API__=24 shared no-tests --prefix="$SSL" --libdir=lib -fPIC; make -j"${BUILD_JOBS:-$(nproc)}"; make install_sw)
+(cd "$WORK/openssl"; export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"; ./Configure android-arm64 -D__ANDROID_API__=24 shared no-tests --prefix="$SSL" --libdir=lib -fPIC -Wl,-z,max-page-size=16384; make -j"${BUILD_JOBS:-$(nproc)}"; make install_sw)
 for soname in libssl.so.3 libcrypto.so.3; do
   python3 "$HERE/verify-android-elf.py" --readelf "$TC/bin/llvm-readelf" "$SSL/lib/$soname"
+  "$TC/bin/llvm-readelf" -d "$SSL/lib/$soname" | grep -F "[$soname]"
   cp -L "$SSL/lib/$soname" "$OUT/usr/lib/$soname"
 done
+printf "%s\n" "OpenSSL 3.5.10 shared Android libraries compiled, verified SONAMEs" > "$OUT/evidence/openssl-status.txt"
 # Build the SQLitePCLRaw native ABI, not merely the sqlite3 CLI.
 curl -fsSL --proto '=https' --retry 3 https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip -o "$WORK/sqlite.zip"
 python3 - "$WORK" "$SQLITE_SHA3" <<'PY'
@@ -94,6 +110,7 @@ comm -23 "$WORK/lib-sqlite-exports.txt" "$WORK/work-sqlite-exports.txt" > "$OUT/
 test ! -s "$OUT/evidence/sqlite-missing-exports.txt"
 cp "$WORK/libe_sqlite3.so" "$OUT/usr/lib/libe_sqlite3.so"
 sha256sum "$OUT/usr/lib/libe_sqlite3.so" | cut -d" " -f1 > "$OUT/usr/lib/.fishbowl-sqlite-3.55.0"
+printf "%s\n" "SQLite 3.55.0 libe_sqlite3 compiled; all prior SQLite exports present" > "$OUT/evidence/sqlite-provider-status.txt"
 # Jellyfin's downstream patch series supplies filters not present in stock FFmpeg.
 checkout https://github.com/jellyfin/jellyfin-ffmpeg.git "$FFMPEG_REF" "$WORK/ffmpeg"
 (cd "$WORK/ffmpeg"; while IFS= read -r patch || [[ -n "$patch" ]]; do
