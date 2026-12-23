@@ -46,6 +46,7 @@ class Downloader @JvmOverloads constructor(
         listener: ProgressListener? = null
     ): DownloadResult {
         cancelled = false
+        requireHttpsUrl(downloadUrl)
         val parent = targetFile.parentFile
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
             throw IOException("Cannot create download directory: ${parent.absolutePath}")
@@ -165,6 +166,7 @@ class Downloader @JvmOverloads constructor(
 
     @Throws(IOException::class)
     fun fetchSha256Text(shaUrl: String): String {
+        requireHttpsUrl(shaUrl)
         val conn = connectionFactory(URL(shaUrl))
         try {
             conn.connectTimeout = 10_000
@@ -225,5 +227,18 @@ class Downloader @JvmOverloads constructor(
         private const val DEFAULT_BACKOFF_MS = 1_000L
         private const val IO_BUFFER_SIZE = 65_536
         private const val PROGRESS_STEP_BYTES = 262_144L // 256 KB UI throttle
+
+        @JvmStatic
+        @Throws(SecurityException::class)
+        fun requireHttpsUrl(rawUrl: String) {
+            val parsed = try {
+                URL(rawUrl.trim())
+            } catch (e: Exception) {
+                throw SecurityException("Invalid runtime update URL", e)
+            }
+            if (!"https".equals(parsed.protocol, ignoreCase = true)) {
+                throw SecurityException("Refusing non-HTTPS runtime update URL: protocol=${parsed.protocol}")
+            }
+        }
     }
 }

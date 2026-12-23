@@ -18,7 +18,12 @@ data class RuntimeManifest(
     val archiveBytes: Long,
     val installedAtEpochMs: Long,
     val entryCount: Int,
-    val downloadUrl: String? = null
+    val downloadUrl: String? = null,
+    val abi: String = CURRENT_ABI,
+    val minAndroidApi: Int = MIN_ANDROID_API,
+    val targetAndroidApi: Int = TARGET_ANDROID_API,
+    val dotnetVersion: String = CURRENT_DOTNET_VERSION,
+    val ffmpegVersion: String = CURRENT_FFMPEG_VERSION
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("version", version)
@@ -29,6 +34,11 @@ data class RuntimeManifest(
         put("archiveBytes", archiveBytes)
         put("installedAtEpochMs", installedAtEpochMs)
         put("entryCount", entryCount)
+        put("abi", abi)
+        put("minAndroidApi", minAndroidApi)
+        put("targetAndroidApi", targetAndroidApi)
+        put("dotnetVersion", dotnetVersion)
+        put("ffmpegVersion", ffmpegVersion)
         if (!downloadUrl.isNullOrBlank()) {
             put("downloadUrl", downloadUrl)
         }
@@ -45,10 +55,20 @@ data class RuntimeManifest(
             archiveBytes = obj.optLong("archiveBytes", 0L),
             installedAtEpochMs = obj.optLong("installedAtEpochMs", 0L),
             entryCount = obj.optInt("entryCount", 0),
-            downloadUrl = obj.optString("downloadUrl", "").ifBlank { null }
+            downloadUrl = obj.optString("downloadUrl", "").ifBlank { null },
+            abi = obj.optString("abi", CURRENT_ABI),
+            minAndroidApi = obj.optInt("minAndroidApi", MIN_ANDROID_API),
+            targetAndroidApi = obj.optInt("targetAndroidApi", TARGET_ANDROID_API),
+            dotnetVersion = obj.optString("dotnetVersion", CURRENT_DOTNET_VERSION),
+            ffmpegVersion = obj.optString("ffmpegVersion", CURRENT_FFMPEG_VERSION)
         )
 
         const val CURRENT_RUNTIME_VERSION: String = "12.4.0"
+        const val CURRENT_DOTNET_VERSION: String = "10.0.12"
+        const val CURRENT_FFMPEG_VERSION: String = "7.1.4-Jellyfin"
+        const val CURRENT_ABI: String = "arm64-v8a"
+        const val MIN_ANDROID_API: Int = 21
+        const val TARGET_ANDROID_API: Int = 28
         const val CURRENT_RUNTIME_TAG: String = "jellyfin-12.4.0-dotnet10.0.12-ffmpeg7.1.4-arm64"
     }
 }

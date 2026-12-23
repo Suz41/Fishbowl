@@ -91,12 +91,18 @@ class RuntimeUpdater @JvmOverloads constructor(
             callback?.onProgress("Checking runtime checksum...", 2)
             val expectedSha = pkg.sha256?.takeIf { it.isNotBlank() }
                 ?: pkg.sha256Url?.let { downloader.fetchSha256Text(it) }
+            val normalizedSha = expectedSha?.let { Archives.normalizeHexDigest(it) }.orEmpty()
+            if (normalizedSha.length != 64 || !normalizedSha.matches(Regex("[0-9a-f]{64}"))) {
+                val err = "Refusing unverified runtime update: valid SHA-256 checksum is required."
+                callback?.onProgress(err, 0)
+                return StagedInstall.InstallOutcome(false, err)
+            }
 
             callback?.onProgress("Downloading ${pkg.assetName}...", 5)
             val result = downloader.download(
                 downloadUrl = pkg.downloadUrl,
                 targetFile = targetArchive,
-                expectedSha256 = expectedSha,
+                expectedSha256 = normalizedSha,
                 listener = { done, total ->
                     val dlPct = if (total > 0L) (5 + ((done * 40L) / total).toInt()).coerceIn(5, 45) else 25
                     callback?.onProgress("Downloading runtime (${StagedInstall.formatSize(done)})...", dlPct)

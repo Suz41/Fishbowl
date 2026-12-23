@@ -431,6 +431,38 @@ public class Phase4InstallTest {
         ));
     }
 
+    @Test
+    public void testSymlinkEscapeAndNonHttpsDownloadRejected() throws Exception {
+        File dest = tempFolder.newFolder("sym_dest");
+        File nestedLink = new File(dest, "lib/libfoo.so");
+        assertTrue(nestedLink.getParentFile().mkdirs());
+        String prefix = new File(dest, "usr").getAbsolutePath() + "/";
+
+        assertTrue(Archives.isSafeSymlinkTarget(dest, nestedLink, "libfoo.so.1", prefix));
+        assertTrue(Archives.isSafeSymlinkTarget(dest, nestedLink, "../bin/tool", prefix));
+        assertTrue(Archives.isSafeSymlinkTarget(dest, nestedLink, "/system/lib64/libc.so", prefix));
+        assertFalse(Archives.isSafeSymlinkTarget(dest, nestedLink, "../../../etc/passwd", prefix));
+        assertFalse(Archives.isSafeSymlinkTarget(dest, nestedLink, "/data/data/com.fishbowl.app/shared_prefs/secret.xml", prefix));
+        assertFalse(Archives.isSafeSymlinkTarget(dest, nestedLink, "", prefix));
+
+        Downloader.requireHttpsUrl("https://github.com/Suz41/Fishbowl/releases");
+        try {
+            Downloader.requireHttpsUrl("http://insecure.example/runtime.tar.xz");
+            fail("Expected SecurityException for plaintext HTTP download URL");
+        } catch (SecurityException expected) {
+            assertTrue(expected.getMessage().contains("non-HTTPS"));
+        }
+
+        RuntimeManifest m = RuntimeManifest.fromJson(new org.json.JSONObject()
+                .put("version", "12.4.0").put("runtimeTag", "t").put("archiveFormat", "xz")
+                .put("sourceType", "bundled-xz").put("archiveSha256", "abc"));
+        assertEquals("arm64-v8a", m.getAbi());
+        assertEquals(21, m.getMinAndroidApi());
+        assertEquals(28, m.getTargetAndroidApi());
+        assertEquals("10.0.12", m.getDotnetVersion());
+        assertEquals("7.1.4-Jellyfin", m.getFfmpegVersion());
+    }
+
     private static Map<String, byte[]> minimalValidEntries(String tag) {
         Map<String, byte[]> map = new LinkedHashMap<>();
         byte[] content = tag.getBytes(StandardCharsets.UTF_8);

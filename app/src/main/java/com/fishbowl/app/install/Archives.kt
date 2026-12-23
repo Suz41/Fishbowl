@@ -318,6 +318,9 @@ object Archives {
                     if (linkTarget.isBlank()) {
                         throw IOException("Empty symlink target for $name")
                     }
+                    if (!isSafeSymlinkTarget(destDir, targetFile, linkTarget, livePrefixWithSlash)) {
+                        throw SecurityException("Unsafe symlink target rejected for $name -> $linkTarget")
+                    }
                     runCatching {
                         posixOps.symlink(linkTarget, targetFile.absolutePath)
                     }.onFailure { err ->
@@ -396,6 +399,47 @@ object Archives {
 
     private fun hasTraversalSegment(path: String): Boolean {
         return path.split('/', '\\').any { it == ".." }
+    }
+
+    @JvmStatic
+    fun isSafeSymlinkTarget(
+        destDir: File,
+        linkFile: File,
+        linkTarget: String,
+        allowedPrefixWithSlash: String
+    ): Boolean {
+        val clean = linkTarget.trim()
+        if (clean.isEmpty() || clean.indexOf('\u0000') >= 0) return false
+        val canonicalDest = destDir.canonicalPath
+        if (clean.startsWith("/")) {
+            val normalizedPosix = normalizePosixAbsolute(clean) ?: return false
+            if (normalizedPosix.startsWith("/system/") ||
+                normalizedPosix.startsWith("/vendor/") ||
+                normalizedPosix.startsWith("/apex/")
+            ) {
+                return true
+            }
+            val allowedPosix = normalizePosixAbsolute(allowedPrefixWithSlash.replace('\\', '/'))
+            val destPosix = normalizePosixAbsolute(canonicalDest.replace('\\', '/'))
+            return (allowedPosix != null && (normalizedPosix == allowedPosix || normalizedPosix.startsWith("$allowedPosix/"))) ||
+                (destPosix != null && (normalizedPosix == destPosix || normalizedPosix.startsWith("$destPosix/")))
+        }
+        val parent = linkFile.parentFile ?: destDir
+        val resolved = File(parent, clean).canonicalPath
+        return resolved == canonicalDest || resolved.startsWith(canonicalDest + File.separator)
+    }
+
+    private fun normalizePosixAbsolute(path: String): String? {
+        if (!path.startsWith("/")) return null
+        val stack = ArrayDeque<String>()
+        for (part in path.split('/')) {
+            when {
+                part.isEmpty() || part == "." -> continue
+                part == ".." -> if (stack.isNotEmpty()) stack.removeLast() else return null
+                else -> stack.addLast(part)
+            }
+        }
+        return if (stack.isEmpty()) "/" else "/" + stack.joinToString("/")
     }
 
     private fun ensureParentWritable(file: File, createdDirs: MutableSet<String>) {
