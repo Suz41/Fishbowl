@@ -116,5 +116,11 @@ public class PlaybackSessionAccelTest {
         PlaybackSession unreported = PlaybackSession.fromSession(noTi);
         assertNull(unreported.accelBadgeText());
         assertEquals("TRANSCODING", unreported.modeWithAccelLabel(false));
+
+        assertEquals("AUTO → HW", com.fishbowl.app.JellyfinEncodingConfig.formatEngineBadge("auto", "mediacodec"));
+        assertEquals("AUTO → SW", com.fishbowl.app.JellyfinEncodingConfig.formatEngineBadge("auto", "none"));
+        assertEquals("HW", com.fishbowl.app.JellyfinEncodingConfig.formatEngineBadge("hw", "mediacodec"));
+        assertEquals("SW", com.fishbowl.app.JellyfinEncodingConfig.formatEngineBadge("hw", "none"));
+        assertEquals("SW", com.fishbowl.app.JellyfinEncodingConfig.formatEngineBadge("sw", "mediacodec"));
     }
 }

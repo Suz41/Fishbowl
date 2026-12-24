@@ -318,6 +318,10 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 setOnClickListener {
                     showPosterActionMenu(item, fallbackType)
                 }
+                setOnLongClickListener {
+                    openItemDetailsDialog(item)
+                    true
+                }
             }
 
             // Preserve aspect ratio cleanly while keeping row alignment neat
@@ -519,6 +523,22 @@ class HomeJellyfinSections @JvmOverloads constructor(
                     variant = if (isMusic) "album" else "nowplaying"
                 )
             }
+            if (np.itemId.isNotBlank()) {
+                artFrame.isLongClickable = true
+                artFrame.setOnLongClickListener {
+                    val npItem = JellyfinApiClient.HomeMediaItem(
+                        id = np.itemId,
+                        name = np.name,
+                        type = np.type,
+                        productionYear = np.productionYear,
+                        runTimeTicks = np.runTimeTicks,
+                        primaryImageTag = np.primaryImageTag,
+                        container = np.container
+                    )
+                    openItemDetailsDialog(npItem)
+                    true
+                }
+            }
             topRow.addView(artFrame, LinearLayout.LayoutParams(artW, artH).apply {
                 rightMargin = UiStyle.dp(activity, 12)
             })
@@ -544,7 +564,14 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 isHwVideoTranscode -> PlaybackSession.COLOR_DIRECT_STREAM
                 else -> modeColor
             }
-            headlineRow.addView(TextView(activity).apply {
+            val engineBadgeText = com.fishbowl.app.JellyfinEncodingConfig.getActiveEngineBadgeText(activity)
+            val engineIsHw = com.fishbowl.app.JellyfinEncodingConfig.isActiveEngineHw(activity)
+            val engineTextColor = if (engineIsHw) PlaybackSession.COLOR_DIRECT_STREAM else PlaybackSession.COLOR_TRANSCODING
+            val badgeCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+            }
+            badgeCol.addView(TextView(activity).apply {
                 text = modeLabel
                 textSize = 9.5f
                 letterSpacing = 0.05f
@@ -552,6 +579,15 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 setTextColor(modeTextColor)
                 setPadding(0, UiStyle.dp(activity, 2), 0, 0)
             })
+            badgeCol.addView(TextView(activity).apply {
+                text = engineBadgeText
+                textSize = 8.5f
+                letterSpacing = 0.04f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(engineTextColor)
+                setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+            })
+            headlineRow.addView(badgeCol)
             infoCol.addView(headlineRow)
 
             val deviceMeta = listOfNotNull(

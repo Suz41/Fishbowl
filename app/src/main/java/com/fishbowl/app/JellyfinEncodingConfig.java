@@ -53,6 +53,33 @@ public final class JellyfinEncodingConfig {
         return prefs.getBoolean(KEY_EXP_MC_ENABLED, false) ? SHIFT_HW : SHIFT_SW;
     }
 
+    /**
+     * Pure formatter returning a compact engine badge showing HW or SW even when AUTO is active.
+     */
+    public static String formatEngineBadge(String shiftMode, String hwAccelMode) {
+        boolean hwActive = HW_ACCEL_MEDIACODEC.equalsIgnoreCase(hwAccelMode);
+        if (SHIFT_AUTO.equals(shiftMode)) {
+            return hwActive ? "AUTO → HW" : "AUTO → SW";
+        }
+        if (SHIFT_HW.equals(shiftMode)) {
+            return hwActive ? "HW" : "SW";
+        }
+        return "SW";
+    }
+
+    public static String getActiveEngineBadgeText(Context context) {
+        if (context == null) return "SW";
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        return formatEngineBadge(getShiftMode(context), prefs.getString("hw_accel_mode", HW_ACCEL_NONE));
+    }
+
+    public static boolean isActiveEngineHw(Context context) {
+        if (context == null) return false;
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        return HW_ACCEL_MEDIACODEC.equalsIgnoreCase(prefs.getString("hw_accel_mode", HW_ACCEL_NONE))
+                && !SHIFT_SW.equals(getShiftMode(context));
+    }
+
     public static String getLastShiftNote(Context context) {
         if (context == null) return "";
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
