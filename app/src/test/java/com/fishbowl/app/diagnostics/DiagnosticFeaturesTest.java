@@ -376,6 +376,10 @@ public class DiagnosticFeaturesTest {
         assertNotNull(healthy);
         assertEquals("graceful_stop_unconfirmed", healthy.optString("exitStatus"));
         assertEquals("", TranscodeLogTracker.detectFailedMediaCodec(healthy));
+        assertFalse(TranscodeLogTracker.shouldTriggerFallbackForLog(900L, 1000L));
+        assertTrue(TranscodeLogTracker.shouldTriggerFallbackForLog(1000L, 1000L));
+        assertTrue(TranscodeLogTracker.shouldTriggerFallbackForLog(1500L, 1000L));
+        assertTrue(TranscodeLogTracker.shouldTriggerFallbackForLog(500L, 0L));
     }
 
     private static void deleteRec(File f) {

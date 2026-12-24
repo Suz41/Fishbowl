@@ -149,7 +149,8 @@ public final class TranscodeLogTracker {
                 DiagnosticHistory.put(parsed, "dedupKey", dedupKey);
                 DiagnosticHistory.event(context, parsed);
                 String failedHwCodec = detectFailedMediaCodec(parsed);
-                if (!failedHwCodec.isEmpty()) {
+                long verifiedAtMs = com.fishbowl.app.JellyfinEncodingConfig.getVerifiedAtMs(context);
+                if (!failedHwCodec.isEmpty() && shouldTriggerFallbackForLog(f.lastModified(), verifiedAtMs)) {
                     com.fishbowl.app.JellyfinEncodingConfig.fallbackToSoftware(
                             context, failedHwCodec, parsed.optString("failureCategory", "mediacodec_error"));
                 }
@@ -393,6 +394,11 @@ public final class TranscodeLogTracker {
         if (!vc.endsWith("_mediacodec")) return false;
         if (hlsTimeSec == null || hlsTimeSec.trim().isEmpty()) return false;
         return frames != null && frames >= 240.0 && openedBeforeQuit == 0 && openedSegments <= 1;
+    }
+
+    static boolean shouldTriggerFallbackForLog(long logModifiedMs, long verifiedAtMs) {
+        if (verifiedAtMs <= 0L) return true;
+        return logModifiedMs >= verifiedAtMs;
     }
 
     static String detectFailedMediaCodec(JSONObject parsedJob) {

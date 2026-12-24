@@ -85,6 +85,12 @@ public final class JellyfinEncodingConfig {
                 .getString(KEY_LAST_SHIFT_NOTE, "");
     }
 
+    public static long getVerifiedAtMs(Context context) {
+        if (context == null) return 0L;
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getLong(KEY_EXP_MC_VERIFIED_AT, 0L);
+    }
+
     public static boolean isVerifiedForCurrentFfmpeg(Context context) {
         if (context == null) return false;
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
