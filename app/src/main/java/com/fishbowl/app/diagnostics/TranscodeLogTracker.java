@@ -278,10 +278,13 @@ public final class TranscodeLogTracker {
         Double speedX = BenchmarkRunner.lastNumber(safeTail, "speed");
         Double fps = BenchmarkRunner.lastNumber(safeTail, "fps");
         Double frames = BenchmarkRunner.lastNumber(safeTail, "frame");
+        int openedSegments = countOpenedSegments(safeTail);
+        int openedBeforeQuit = countOpenedSegmentsBeforeQuit(safeTail);
+        boolean hlsNoSegments = isMediaCodecHlsStall(vcodec, hlsTime, frames, openedSegments, openedBeforeQuit, gracefulQuit, hasError);
 
         String jobClass = classifyJob(vcodec, acodec, hasError);
         String exitStatus;
-        if (hasError) exitStatus = "error";
+        if (hasError || hlsNoSegments) exitStatus = "error";
         else if (gracefulQuit) exitStatus = "graceful_stop_unconfirmed";
         else if (speedX != null) exitStatus = "completed_unconfirmed";
         else exitStatus = "incomplete_or_abandoned";
@@ -308,9 +311,12 @@ public final class TranscodeLogTracker {
         DiagnosticHistory.put(obj, "fps", fps);
         DiagnosticHistory.put(obj, "frames", frames);
         DiagnosticHistory.put(obj, "gracefulQuit", gracefulQuit);
-        if (hasError) {
+        if (hlsNoSegments) {
+            DiagnosticHistory.put(obj, "failureCategory", "mediacodec_hls_no_segments");
+        } else if (hasError) {
             DiagnosticHistory.put(obj, "failureCategory", BenchmarkRunner.failureCategory(safeTail));
         }
+        DiagnosticHistory.put(obj, "openedSegmentsTail", openedSegments);
         return obj;
     }
 
@@ -353,6 +359,40 @@ public final class TranscodeLogTracker {
             idx += needle.length();
         }
         return count;
+    }
+
+    static int countOpenedSegments(String tailText) {
+        if (tailText == null || tailText.isEmpty()) return 0;
+        int count = 0;
+        int idx = 0;
+        while ((idx = tailText.indexOf("Opening '", idx)) != -1) {
+            int end = tailText.indexOf("' for writing", idx);
+            if (end != -1) {
+                String path = tailText.substring(idx + 9, end).toLowerCase(Locale.US);
+                if (path.endsWith(".ts") || path.endsWith(".m4s")) {
+                    count++;
+                }
+            }
+            idx += 9;
+        }
+        return count;
+    }
+
+    static int countOpenedSegmentsBeforeQuit(String tailText) {
+        if (tailText == null || tailText.isEmpty()) return 0;
+        int quitIdx = tailText.indexOf("[q] command received");
+        String beforeQuit = quitIdx >= 0 ? tailText.substring(0, quitIdx) : tailText;
+        return countOpenedSegments(beforeQuit);
+    }
+
+    static boolean isMediaCodecHlsStall(String vcodec, String hlsTimeSec, Double frames,
+                                        int openedSegments, int openedBeforeQuit,
+                                        boolean gracefulQuit, boolean hasError) {
+        if (hasError || !gracefulQuit) return false;
+        String vc = vcodec == null ? "" : vcodec.trim().toLowerCase(Locale.US);
+        if (!vc.endsWith("_mediacodec")) return false;
+        if (hlsTimeSec == null || hlsTimeSec.trim().isEmpty()) return false;
+        return frames != null && frames >= 240.0 && openedBeforeQuit == 0 && openedSegments <= 1;
     }
 
     static String detectFailedMediaCodec(JSONObject parsedJob) {

@@ -123,7 +123,11 @@ checkout https://github.com/jellyfin/jellyfin-ffmpeg.git "$FFMPEG_REF" "$WORK/ff
 (cd "$WORK/ffmpeg"; while IFS= read -r patch || [[ -n "$patch" ]]; do
   patch=${patch%%#*}; [[ -z "${patch//[[:space:]]/}" ]] && continue
   git apply --whitespace=nowarn "debian/patches/$patch"
-done < debian/patches/series)
+done < debian/patches/series
+# Keep SPS/PPS (or VPS/SPS/PPS) prepended on every H.264/HEVC MediaCodec keyframe packet
+# so MPEG-TS HLS segments stay standalone-decodable on Codec2 devices (e.g. Qualcomm SM6450).
+git apply --check "$HERE/../patches/ffmpeg-mediacodec-hls.patch"
+git apply "$HERE/../patches/ffmpeg-mediacodec-hls.patch")
 export OPENSSL_PREFIX="$SSL" DEPS_PREFIX="$DEPS" FFMPEG_SRC="$WORK/ffmpeg" BUILD_DIR="$WORK/ffmpeg-build" OUT_PREFIX="$OUT/usr/opt/jellyfin"
 bash "$HERE/build-ffmpeg-mediacodec.sh"
 cp "$BUILD_DIR/config_components.h" "$BUILD_DIR/config.h" "$BUILD_DIR/ffbuild/config.mak" "$OUT/evidence/"
@@ -139,5 +143,5 @@ python3 "$HERE/prune-runtime-artifacts.py" --usr "$OUT/usr" --readelf "$TC/bin/l
 "$TC/bin/llvm-readelf" -d "$OUT_PREFIX/lib/libavformat.so" | tee "$OUT/evidence/ffmpeg-ssl-linkage.txt"
 grep -q 'libssl.so.3' "$OUT/evidence/ffmpeg-ssl-linkage.txt"
 printf '%s\n' 'FFmpeg 8.1.3-2; .NET/ASP.NET 10.0.16 Termux Bionic; OpenSSL 3.5.10; SQLite 3.55.0 libe_sqlite3' 'DEVICE AND APK VALIDATION NOT PERFORMED; NOT FOR INSTALLATION' > "$OUT/evidence/status.txt"
-cp "$HERE/build-android-integration.sh" "$HERE/build-ffmpeg-mediacodec.sh" "$HERE/verify-android-elf.py" "$HERE/prune-system-shadow-links.py" "$OUT/source/"
+cp "$HERE/build-android-integration.sh" "$HERE/build-ffmpeg-mediacodec.sh" "$HERE/verify-android-elf.py" "$HERE/prune-system-shadow-links.py" "$HERE/../patches/ffmpeg-mediacodec-hls.patch" "$OUT/source/"
 (cd "$OUT"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS > /dev/null)

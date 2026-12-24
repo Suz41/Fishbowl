@@ -30,9 +30,8 @@ public final class JellyfinEncodingConfig {
     private static final String KEY_SHIFT_MODE = "transcode_shift_mode";
     private static final String KEY_LAST_SHIFT_MS = "transcode_last_shift_ms";
     private static final String KEY_LAST_SHIFT_NOTE = "transcode_last_shift_note";
+    private static final String KEY_NEEDS_HW_REVERIFY = "needs_hw_reverify";
     private static final long AUTO_SHIFT_COOLDOWN_MS = 180_000L;
-    private static final long AUTO_DOWNSHIFT_FREE_BYTES = 384L * 1024L * 1024L;
-    private static final long AUTO_UPSHIFT_FREE_BYTES = 512L * 1024L * 1024L;
 
     public static final String SHIFT_AUTO = "auto";
     public static final String SHIFT_HW = "hw";
@@ -146,21 +145,29 @@ public final class JellyfinEncodingConfig {
         return ok;
     }
 
+    public static boolean needsHwReverify(Context context) {
+        if (context == null) return false;
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_NEEDS_HW_REVERIFY, false);
+    }
+
+    public static void clearNeedsHwReverify(Context context) {
+        if (context == null) return;
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_NEEDS_HW_REVERIFY)
+                .apply();
+    }
+
     /**
-     * Pure hysteresis decision for AUTO shifting between HW (mediacodec) and SW (none).
-     * Returns "sw", "hw", or "" (hold current mode to avoid flapping).
+     * Pure decision for AUTO shifting between HW (mediacodec) and SW (none).
+     * Empirical SM6450 measurements show NDK MediaCodec async uses ~87-95% CPU and ~87-91 MiB RAM
+     * versus libx264 SW using ~616-664% CPU (68-74 C) and ~243 MiB RAM. Shifting HW -> SW on heat
+     * or low memory makes both thermals and RAM pressure strictly worse, so verified AUTO always
+     * prefers HW (unsupported/HDR codecs and runtime failures still fall back to SW safely).
      */
     static String decideAutoShiftTarget(int thermalStatus, long totalRamBytes, long availRamBytes, boolean lowMemory) {
-        if (lowMemory || thermalStatus >= 3
-                || (totalRamBytes > 0L && availRamBytes >= 0L && availRamBytes < AUTO_DOWNSHIFT_FREE_BYTES)) {
-            return SHIFT_SW;
-        }
-        boolean cool = thermalStatus < 0 || thermalStatus <= 1;
-        boolean ramHealthy = availRamBytes < 0L || availRamBytes >= AUTO_UPSHIFT_FREE_BYTES;
-        if (cool && ramHealthy) {
-            return SHIFT_HW;
-        }
-        return "";
+        return SHIFT_HW;
     }
 
     public static synchronized String evaluateAutoShift(Context context, int activeTranscodeCount,
@@ -183,9 +190,11 @@ public final class JellyfinEncodingConfig {
         if (SHIFT_HW.equals(desired) && currentlyHw) return "";
 
         String stamp = new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(nowMs));
-        String reason = SHIFT_SW.equals(desired)
-                ? (lowMemory || (availRamBytes >= 0L && availRamBytes < AUTO_DOWNSHIFT_FREE_BYTES) ? "low RAM" : "high heat")
-                : "healthy RAM & temp";
+        boolean constrained = lowMemory || thermalStatus >= 2
+                || (totalRamBytes > 0L && availRamBytes >= 0L && availRamBytes < 384L * 1024L * 1024L);
+        String reason = SHIFT_HW.equals(desired)
+                ? (constrained ? "lower CPU/RAM via HW" : "healthy HW available")
+                : "fallback";
         String note = stamp + " · Auto shifted to " + desired.toUpperCase(Locale.US) + " (" + reason + ")";
         String enc = prefs.getString(KEY_EXP_MC_ENCODERS, "");
         opts.hardwareAccelerationType = SHIFT_HW.equals(desired) ? HW_ACCEL_MEDIACODEC : HW_ACCEL_NONE;
@@ -251,7 +260,11 @@ public final class JellyfinEncodingConfig {
         String enc = active ? prefs.getString(KEY_EXP_MC_ENCODERS, "") : "";
         boolean enabled = com.fishbowl.app.core.NativeRuntimeCandidate.applyEnvironment(env, prefix, active, dec, enc);
         if (!enabled && prefs.getBoolean(KEY_EXP_MC_ENABLED, false)) {
-            Log.w(TAG, "Opt-in MediaCodec invalidated (runtime/ffmpeg changed); falling back to software.");
+            Log.w(TAG, "Opt-in MediaCodec invalidated (runtime/ffmpeg changed); falling back to software and scheduling background re-verify.");
+            String shift = getShiftMode(context);
+            if (SHIFT_HW.equals(shift) || SHIFT_AUTO.equals(shift)) {
+                prefs.edit().putBoolean(KEY_NEEDS_HW_REVERIFY, true).apply();
+            }
             fallbackToSoftware(context, "mediacodec", "runtime_or_ffmpeg_changed");
         }
         return enabled;
@@ -276,6 +289,7 @@ public final class JellyfinEncodingConfig {
                 .putString(KEY_EXP_MC_FFMPEG_SIG, check.ffmpegSignature)
                 .putLong(KEY_EXP_MC_VERIFIED_AT, System.currentTimeMillis())
                 .remove(KEY_LAST_HW_FALLBACK)
+                .remove(KEY_NEEDS_HW_REVERIFY)
                 .putString("hw_accel_mode", HW_ACCEL_MEDIACODEC)
                 .apply();
         EncodingOptions opts = loadEncodingConfig(context);
@@ -557,45 +571,27 @@ public final class JellyfinEncodingConfig {
     public static synchronized boolean saveEncodingXml(EncodingOptions opts) {
         if (opts == null) return false;
         File xmlFile = getEncodingXmlFile();
-        StringBuilder sb = new StringBuilder();
-        sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-        sb.append("<EncodingOptions xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n");
-        sb.append("  <EncodingThreadCount>").append(opts.threadCount).append("</EncodingThreadCount>\n");
-        sb.append("  <TranscodingTempPath>").append(escapeXml(opts.transcodingTempPath)).append("</TranscodingTempPath>\n");
-        if (opts.fallbackFontPath != null && !opts.fallbackFontPath.isEmpty()) {
-            sb.append("  <FallbackFontPath>").append(escapeXml(opts.fallbackFontPath)).append("</FallbackFontPath>\n");
-            sb.append("  <EnableFallbackFont>").append(opts.enableFallbackFont).append("</EnableFallbackFont>\n");
-        } else {
-            sb.append("  <FallbackFontPath />\n");
-            sb.append("  <EnableFallbackFont>false</EnableFallbackFont>\n");
+        String existing = "";
+        if (xmlFile.isFile() && xmlFile.length() > 0L) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(xmlFile), StandardCharsets.UTF_8))) {
+                StringBuilder cur = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    cur.append(line).append("\n");
+                }
+                existing = cur.toString();
+            } catch (Throwable ignored) {}
         }
-        sb.append("  <DownMixAudioBoost>").append(opts.downMixAudioBoost).append("</DownMixAudioBoost>\n");
-        sb.append("  <MaxMuxingQueueSize>").append(opts.maxMuxingQueueSize).append("</MaxMuxingQueueSize>\n");
-        sb.append("  <EnableThrottling>").append(opts.enableThrottling).append("</EnableThrottling>\n");
-        sb.append("  <ThrottleDelaySeconds>").append(opts.throttleDelaySeconds).append("</ThrottleDelaySeconds>\n");
-        sb.append("  <EnableSegmentDeletion>").append(opts.enableSegmentDeletion).append("</EnableSegmentDeletion>\n");
-        sb.append("  <SegmentKeepSeconds>").append(opts.segmentKeepSeconds).append("</SegmentKeepSeconds>\n");
-        sb.append("  <HardwareAccelerationType>").append(escapeXml(opts.hardwareAccelerationType)).append("</HardwareAccelerationType>\n");
-        sb.append("  <EncoderAppPath>").append(escapeXml(opts.encoderAppPath.isEmpty() ? getDefaultFFmpegPath() : opts.encoderAppPath)).append("</EncoderAppPath>\n");
-        sb.append("  <EnableHardwareEncoding>").append(opts.enableHardwareEncoding).append("</EnableHardwareEncoding>\n");
-        sb.append("  <EnableDecodingColorDepth10Hevc>").append(opts.enableDecodingColorDepth10Hevc).append("</EnableDecodingColorDepth10Hevc>\n");
-        sb.append("  <EnableDecodingColorDepth10Vp9>").append(opts.enableDecodingColorDepth10Vp9).append("</EnableDecodingColorDepth10Vp9>\n");
-        sb.append("  <EnableDecodingColorDepth10HevcRemux>").append(opts.enableDecodingColorDepth10HevcRemux).append("</EnableDecodingColorDepth10HevcRemux>\n");
-        sb.append("  <HardwareDecodingCodecs>\n");
-        for (String codec : opts.hardwareDecodingCodecs) {
-            sb.append("    <string>").append(escapeXml(codec)).append("</string>\n");
-        }
-        sb.append("  </HardwareDecodingCodecs>\n");
-        sb.append("  <AllowHevcEncoding>").append(opts.allowHevcEncoding).append("</AllowHevcEncoding>\n");
-        sb.append("  <AllowAv1Encoding>").append(opts.allowAv1Encoding).append("</AllowAv1Encoding>\n");
-        sb.append("  <EnableSubtitleExtraction>").append(opts.enableSubtitleExtraction).append("</EnableSubtitleExtraction>\n");
-        sb.append("</EncodingOptions>\n");
+        String content = mergeEncodingXml(existing, opts, getDefaultFFmpegPath());
 
         File tempFile = new File(xmlFile.getParentFile(), "encoding.xml.tmp");
         try {
             try (FileOutputStream out = new FileOutputStream(tempFile)) {
-                out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                out.write(content.getBytes(StandardCharsets.UTF_8));
                 out.flush();
+                try {
+                    out.getFD().sync();
+                } catch (Throwable ignored) {}
             }
             if (xmlFile.exists()) xmlFile.delete();
             return tempFile.renameTo(xmlFile);
@@ -604,6 +600,92 @@ public final class JellyfinEncodingConfig {
             if (tempFile.exists()) tempFile.delete();
             return false;
         }
+    }
+
+    /**
+     * Updates Fishbowl-managed encoding.xml fields in-place when an existing Jellyfin 12.4.0 XML
+     * file is present so user-configured tags (tonemapping, CRF, preset, keyframe extensions, etc.)
+     * are never wiped during HW/SW mode switches or automatic fallbacks.
+     */
+    static String mergeEncodingXml(String existingXml, EncodingOptions opts, String defaultFfmpegPath) {
+        String encoderPath = (opts.encoderAppPath == null || opts.encoderAppPath.isEmpty())
+                ? defaultFfmpegPath : opts.encoderAppPath;
+        if (existingXml == null || !existingXml.contains("</EncodingOptions>")) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+            sb.append("<EncodingOptions xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n");
+            sb.append("  <EncodingThreadCount>").append(opts.threadCount).append("</EncodingThreadCount>\n");
+            sb.append("  <TranscodingTempPath>").append(escapeXml(opts.transcodingTempPath)).append("</TranscodingTempPath>\n");
+            if (opts.fallbackFontPath != null && !opts.fallbackFontPath.isEmpty()) {
+                sb.append("  <FallbackFontPath>").append(escapeXml(opts.fallbackFontPath)).append("</FallbackFontPath>\n");
+                sb.append("  <EnableFallbackFont>").append(opts.enableFallbackFont).append("</EnableFallbackFont>\n");
+            } else {
+                sb.append("  <FallbackFontPath />\n");
+                sb.append("  <EnableFallbackFont>false</EnableFallbackFont>\n");
+            }
+            sb.append("  <DownMixAudioBoost>").append(opts.downMixAudioBoost).append("</DownMixAudioBoost>\n");
+            sb.append("  <MaxMuxingQueueSize>").append(opts.maxMuxingQueueSize).append("</MaxMuxingQueueSize>\n");
+            sb.append("  <EnableThrottling>").append(opts.enableThrottling).append("</EnableThrottling>\n");
+            sb.append("  <ThrottleDelaySeconds>").append(opts.throttleDelaySeconds).append("</ThrottleDelaySeconds>\n");
+            sb.append("  <EnableSegmentDeletion>").append(opts.enableSegmentDeletion).append("</EnableSegmentDeletion>\n");
+            sb.append("  <SegmentKeepSeconds>").append(opts.segmentKeepSeconds).append("</SegmentKeepSeconds>\n");
+            sb.append("  <HardwareAccelerationType>").append(escapeXml(opts.hardwareAccelerationType)).append("</HardwareAccelerationType>\n");
+            sb.append("  <EncoderAppPath>").append(escapeXml(encoderPath)).append("</EncoderAppPath>\n");
+            sb.append("  <EnableHardwareEncoding>").append(opts.enableHardwareEncoding).append("</EnableHardwareEncoding>\n");
+            sb.append("  <EnableDecodingColorDepth10Hevc>").append(opts.enableDecodingColorDepth10Hevc).append("</EnableDecodingColorDepth10Hevc>\n");
+            sb.append("  <EnableDecodingColorDepth10Vp9>").append(opts.enableDecodingColorDepth10Vp9).append("</EnableDecodingColorDepth10Vp9>\n");
+            sb.append("  <EnableDecodingColorDepth10HevcRemux>").append(opts.enableDecodingColorDepth10HevcRemux).append("</EnableDecodingColorDepth10HevcRemux>\n");
+            sb.append("  <HardwareDecodingCodecs>\n");
+            for (String codec : opts.hardwareDecodingCodecs) {
+                sb.append("    <string>").append(escapeXml(codec)).append("</string>\n");
+            }
+            sb.append("  </HardwareDecodingCodecs>\n");
+            sb.append("  <AllowHevcEncoding>").append(opts.allowHevcEncoding).append("</AllowHevcEncoding>\n");
+            sb.append("  <AllowAv1Encoding>").append(opts.allowAv1Encoding).append("</AllowAv1Encoding>\n");
+            sb.append("  <EnableSubtitleExtraction>").append(opts.enableSubtitleExtraction).append("</EnableSubtitleExtraction>\n");
+            sb.append("</EncodingOptions>\n");
+            return sb.toString();
+        }
+        String out = existingXml;
+        out = upsertTagValue(out, "EncodingThreadCount", String.valueOf(opts.threadCount));
+        out = upsertTagValue(out, "TranscodingTempPath", escapeXml(opts.transcodingTempPath));
+        if (opts.fallbackFontPath != null && !opts.fallbackFontPath.isEmpty()) {
+            out = upsertTagValue(out, "FallbackFontPath", escapeXml(opts.fallbackFontPath));
+            out = upsertTagValue(out, "EnableFallbackFont", String.valueOf(opts.enableFallbackFont));
+        }
+        out = upsertTagValue(out, "DownMixAudioBoost", String.valueOf(opts.downMixAudioBoost));
+        out = upsertTagValue(out, "MaxMuxingQueueSize", String.valueOf(opts.maxMuxingQueueSize));
+        out = upsertTagValue(out, "EnableThrottling", String.valueOf(opts.enableThrottling));
+        out = upsertTagValue(out, "ThrottleDelaySeconds", String.valueOf(opts.throttleDelaySeconds));
+        out = upsertTagValue(out, "EnableSegmentDeletion", String.valueOf(opts.enableSegmentDeletion));
+        out = upsertTagValue(out, "SegmentKeepSeconds", String.valueOf(opts.segmentKeepSeconds));
+        out = upsertTagValue(out, "HardwareAccelerationType", escapeXml(opts.hardwareAccelerationType));
+        out = upsertTagValue(out, "EncoderAppPath", escapeXml(encoderPath));
+        out = upsertTagValue(out, "EnableHardwareEncoding", String.valueOf(opts.enableHardwareEncoding));
+        out = upsertTagValue(out, "EnableDecodingColorDepth10Hevc", String.valueOf(opts.enableDecodingColorDepth10Hevc));
+        out = upsertTagValue(out, "EnableDecodingColorDepth10Vp9", String.valueOf(opts.enableDecodingColorDepth10Vp9));
+        out = upsertTagValue(out, "EnableDecodingColorDepth10HevcRemux", String.valueOf(opts.enableDecodingColorDepth10HevcRemux));
+        out = upsertTagValue(out, "AllowHevcEncoding", String.valueOf(opts.allowHevcEncoding));
+        out = upsertTagValue(out, "AllowAv1Encoding", String.valueOf(opts.allowAv1Encoding));
+        out = upsertTagValue(out, "EnableSubtitleExtraction", String.valueOf(opts.enableSubtitleExtraction));
+        return out;
+    }
+
+    private static String upsertTagValue(String xml, String tag, String escapedValue) {
+        String open = "<" + tag + ">";
+        String close = "</" + tag + ">";
+        if (xml.contains(open) && xml.contains(close)) {
+            return replaceTagValue(xml, tag, escapedValue);
+        }
+        String selfSpaced = "<" + tag + " />";
+        if (xml.contains(selfSpaced)) {
+            return xml.replace(selfSpaced, open + escapedValue + close);
+        }
+        String selfTight = "<" + tag + "/>";
+        if (xml.contains(selfTight)) {
+            return xml.replace(selfTight, open + escapedValue + close);
+        }
+        return xml.replace("</EncodingOptions>", "  " + open + escapedValue + close + "\n</EncodingOptions>");
     }
 
     public static synchronized void updateTranscodingMode(Context context, String mode, int threadCount) {

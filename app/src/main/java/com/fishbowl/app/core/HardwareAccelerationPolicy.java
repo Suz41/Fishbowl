@@ -293,7 +293,7 @@ public final class HardwareAccelerationPolicy {
                         "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=1",
                         "-frames:v", "30",
                         "-pix_fmt", "nv12",
-                        "-c:v", codec, "-ndk_codec", "1", "-b:v", "2500k",
+                        "-c:v", codec, "-ndk_codec", "1", "-ndk_async", "1", "-b:v", "2500k",
                         clip.getAbsolutePath());
                 boolean encFallbackSw = mentionsSoftwareMediaCodecFallback(encOut);
                 boolean encOk = clip.isFile() && clip.length() > 1024L && !encFallbackSw

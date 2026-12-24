@@ -354,6 +354,30 @@ public class DiagnosticFeaturesTest {
         assertEquals("", TranscodeLogTracker.detectFailedMediaCodec(okJob));
     }
 
+    @Test public void detectsMediaCodecHlsNoSegmentsStallWithoutFalsePositives() {
+        String head = "/data/user/0/com.fishbowl.app/files/usr/opt/jellyfin/bin/ffmpeg -c:v h264_mediacodec -ndk_codec 1 -i file:\"x.mkv\" -codec:v:0 h264_mediacodec -b:v 4000000 -f hls -hls_time 3 out.m3u8\n";
+        String stalledTail = "[q] command received. Exiting.\n"
+                + "[hls @ 0x1] Opening '/data/cache/abc0.ts' for writing\n"
+                + "frame= 1032 fps= 34 q=-0.0 Lsize=N/A time=00:00:42.50 speed=1.39x\n";
+        JSONObject stalled = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-24_20-59-29_abc_123.log", 1000L, 4096L, head, stalledTail);
+        assertNotNull(stalled);
+        assertEquals("error", stalled.optString("exitStatus"));
+        assertEquals("mediacodec_hls_no_segments", stalled.optString("failureCategory"));
+        assertEquals("h264_mediacodec", TranscodeLogTracker.detectFailedMediaCodec(stalled));
+
+        // Healthy job that already opened segments before quit must NOT trigger fallback.
+        String healthyTail = "[hls @ 0x1] Opening '/data/cache/abc120.ts' for writing\n"
+                + "[q] command received. Exiting.\n"
+                + "[hls @ 0x1] Opening '/data/cache/abc121.ts' for writing\n"
+                + "frame= 8640 fps= 41 q=-0.0 Lsize=N/A time=00:06:00.00 speed=1.70x\n";
+        JSONObject healthy = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-24_21-15-00_abc_124.log", 2000L, 8192L, head, healthyTail);
+        assertNotNull(healthy);
+        assertEquals("graceful_stop_unconfirmed", healthy.optString("exitStatus"));
+        assertEquals("", TranscodeLogTracker.detectFailedMediaCodec(healthy));
+    }
+
     private static void deleteRec(File f) {
         if (f.isDirectory()) {
             File[] kids = f.listFiles();

@@ -95,7 +95,7 @@
              param += GetVideoBitrateParam(state, videoEncoder);
 +            if (videoEncoder.EndsWith("_mediacodec", StringComparison.Ordinal))
 +            {
-+                param += " -ndk_codec 1";
++                param += " -ndk_codec 1 -ndk_async 1";
 +            }
  
              var framerate = GetFramerateParam(state);

@@ -139,15 +139,48 @@ public class JellyfinEncodingConfigTest {
     }
 
     @Test
-    public void decideAutoShiftTargetAppliesHysteresis() {
+    public void decideAutoShiftTargetPrefersHwUnderHeatAndLowRam() {
         long mib = 1024L * 1024L;
         long total = 3500L * mib;
-        assertEquals("sw", JellyfinEncodingConfig.decideAutoShiftTarget(0, total, 300L * mib, false));
-        assertEquals("sw", JellyfinEncodingConfig.decideAutoShiftTarget(3, total, 900L * mib, false));
-        assertEquals("sw", JellyfinEncodingConfig.decideAutoShiftTarget(0, total, 900L * mib, true));
-        assertEquals("", JellyfinEncodingConfig.decideAutoShiftTarget(1, total, 450L * mib, false));
-        assertEquals("", JellyfinEncodingConfig.decideAutoShiftTarget(2, total, 900L * mib, false));
+        // SM6450 empirical data: MediaCodec HW uses ~87-95% CPU and ~87-91 MiB RAM vs SW ~616-664% CPU / ~243 MiB RAM.
+        assertEquals("hw", JellyfinEncodingConfig.decideAutoShiftTarget(0, total, 300L * mib, false));
+        assertEquals("hw", JellyfinEncodingConfig.decideAutoShiftTarget(3, total, 900L * mib, false));
+        assertEquals("hw", JellyfinEncodingConfig.decideAutoShiftTarget(0, total, 900L * mib, true));
+        assertEquals("hw", JellyfinEncodingConfig.decideAutoShiftTarget(1, total, 450L * mib, false));
+        assertEquals("hw", JellyfinEncodingConfig.decideAutoShiftTarget(2, total, 900L * mib, false));
         assertEquals("hw", JellyfinEncodingConfig.decideAutoShiftTarget(1, total, 600L * mib, false));
         assertEquals("hw", JellyfinEncodingConfig.decideAutoShiftTarget(0, total, 512L * mib, false));
+    }
+
+    @Test
+    public void mergeEncodingXmlPreservesExtraJellyfin124Tags() {
+        String existing = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                + "<EncodingOptions>\n"
+                + "  <EncodingThreadCount>-1</EncodingThreadCount>\n"
+                + "  <HardwareAccelerationType>mediacodec</HardwareAccelerationType>\n"
+                + "  <EnableHardwareEncoding>true</EnableHardwareEncoding>\n"
+                + "  <EnableTonemapping>true</EnableTonemapping>\n"
+                + "  <TonemappingAlgorithm>hable</TonemappingAlgorithm>\n"
+                + "  <H264Crf>19</H264Crf>\n"
+                + "  <EncoderPreset>fast</EncoderPreset>\n"
+                + "  <EncoderAppPathDisplay>/data/user/0/com.fishbowl.app/files/usr/opt/jellyfin/bin/ffmpeg</EncoderAppPathDisplay>\n"
+                + "  <AllowOnDemandMetadataBasedKeyframeExtractionForExtensions>\n"
+                + "    <string>mkv</string>\n"
+                + "  </AllowOnDemandMetadataBasedKeyframeExtractionForExtensions>\n"
+                + "</EncodingOptions>\n";
+        JellyfinEncodingConfig.EncodingOptions opts = new JellyfinEncodingConfig.EncodingOptions();
+        opts.hardwareAccelerationType = JellyfinEncodingConfig.HW_ACCEL_NONE;
+        opts.enableHardwareEncoding = false;
+        opts.threadCount = 4;
+        String merged = JellyfinEncodingConfig.mergeEncodingXml(existing, opts, "/opt/ffmpeg");
+        assertTrue(merged.contains("<HardwareAccelerationType>none</HardwareAccelerationType>"));
+        assertTrue(merged.contains("<EnableHardwareEncoding>false</EnableHardwareEncoding>"));
+        assertTrue(merged.contains("<EncodingThreadCount>4</EncodingThreadCount>"));
+        assertTrue(merged.contains("<EnableTonemapping>true</EnableTonemapping>"));
+        assertTrue(merged.contains("<TonemappingAlgorithm>hable</TonemappingAlgorithm>"));
+        assertTrue(merged.contains("<H264Crf>19</H264Crf>"));
+        assertTrue(merged.contains("<EncoderPreset>fast</EncoderPreset>"));
+        assertTrue(merged.contains("<EncoderAppPathDisplay>/data/user/0/com.fishbowl.app/files/usr/opt/jellyfin/bin/ffmpeg</EncoderAppPathDisplay>"));
+        assertTrue(merged.contains("<string>mkv</string>"));
     }
 }

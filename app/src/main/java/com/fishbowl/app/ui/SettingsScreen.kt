@@ -859,7 +859,7 @@ class SettingsScreen(
         val encNow = com.fishbowl.app.JellyfinEncodingConfig.loadEncodingConfig(appCtx)
         val runningHw = com.fishbowl.app.JellyfinEncodingConfig.HW_ACCEL_MEDIACODEC.equals(
             encNow.hardwareAccelerationType, ignoreCase = true
-        )
+        ) && com.fishbowl.app.JellyfinEncodingConfig.isOptInMediaCodecActive(appCtx)
         val lastNote = com.fishbowl.app.JellyfinEncodingConfig.getLastShiftNote(appCtx)
         val lastFallback = com.fishbowl.app.JellyfinEncodingConfig.getLastHwFallbackReason(appCtx)
         hwAccelStatusTv?.text = buildString {
@@ -867,11 +867,15 @@ class SettingsScreen(
                 !backendOk -> append("Backend not installed · Software only")
                 shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_AUTO -> {
                     append("AUTO · currently ").append(if (runningHw) "HW (h264/hevc)" else "SW")
-                    append(" · shifts automatically with RAM/heat")
+                    append(" · prefers HW for lower CPU/RAM & heat")
                 }
                 shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_HW -> {
-                    append("Manual HW · ").append(com.fishbowl.app.JellyfinEncodingConfig.getVerifiedMediaCodecSummary(appCtx))
-                    append(" (auto-protects on codec error)")
+                    if (runningHw) {
+                        append("Manual HW · ").append(com.fishbowl.app.JellyfinEncodingConfig.getVerifiedMediaCodecSummary(appCtx))
+                        append(" (auto-protects on codec error)")
+                    } else {
+                        append("HW requested · running SW (restart or tap HW to re-verify)")
+                    }
                 }
                 else -> append("Manual SW · VP9/AV1/HDR always stay on software")
             }

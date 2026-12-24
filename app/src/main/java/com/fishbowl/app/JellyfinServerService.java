@@ -500,6 +500,20 @@ public class JellyfinServerService extends Service implements JellyfinController
                 "capabilities_and_log_refresh", 8_000L, true, () -> {
             com.fishbowl.app.diagnostics.TranscodeLogTracker.scanIfDue(appCtx, !isScreenInteractive());
             com.fishbowl.app.core.HardwareAccelerationPolicy.probeRuntimeCapabilities(appCtx);
+            if (JellyfinEncodingConfig.needsHwReverify(appCtx)) {
+                com.fishbowl.app.core.HardwareAccelerationPolicy.SelfCheckResult check =
+                        com.fishbowl.app.core.HardwareAccelerationPolicy.runMediaCodecSelfCheck(appCtx);
+                JellyfinEncodingConfig.clearNeedsHwReverify(appCtx);
+                String mode = JellyfinEncodingConfig.getShiftMode(appCtx);
+                if (check.hasAnyVerified()
+                        && (JellyfinEncodingConfig.SHIFT_HW.equals(mode)
+                        || JellyfinEncodingConfig.SHIFT_AUTO.equals(mode))) {
+                    JellyfinEncodingConfig.setShiftModeWithVerified(appCtx, mode, check);
+                    Log.i(TAG, "Auto re-verified MediaCodec after runtime change: " + check.summary);
+                } else {
+                    Log.w(TAG, "MediaCodec re-verify stayed on software: " + check.summary);
+                }
+            }
         }));
         tasks.add(new com.fishbowl.app.core.DeferredStartupScheduler.Task(
                 "deferred_auto_scan", 15_000L, true, () -> {
@@ -1063,6 +1077,9 @@ public class JellyfinServerService extends Service implements JellyfinController
                         ram.getAvailBytes(), lowMemory, android.os.SystemClock.elapsedRealtime());
                 int activeTranscodes = (controller != null && controller.getTranscodeStatus() != null)
                         ? controller.getTranscodeStatus().activeSessionCount : 0;
+                if (activeTranscodes > 0 && JellyfinEncodingConfig.isActiveEngineHw(getApplicationContext())) {
+                    com.fishbowl.app.diagnostics.TranscodeLogTracker.scanIfDue(getApplicationContext(), false);
+                }
                 JellyfinEncodingConfig.evaluateAutoShift(getApplicationContext(), activeTranscodes,
                         thermal, ram.getTotalBytes(), ram.getAvailBytes(), lowMemory, System.currentTimeMillis());
                 boolean suppressed = HostMaintenance.underPressure();
