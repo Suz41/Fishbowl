@@ -7,6 +7,21 @@ on:
       - 'patches/**'
       - 'scripts/**'
   workflow_dispatch:
+    inputs:
+      component:
+        description: 'Which job(s) to run (both, managed, native)'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - managed
+          - native
+      ready_to_run:
+        description: 'Enable PublishReadyToRun for managed publish (experimental)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -17,6 +32,7 @@ concurrency:
 
 jobs:
   managed:
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.component != 'native'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -47,7 +63,11 @@ jobs:
           stage="$RUNNER_TEMP/managed-integration"
           mkdir -p "$stage/usr/lib/jellyfin" "$stage/source" "$stage/evidence"
           # The native runtime is Android/Bionic, supplied separately. Do not ship Linux host binaries.
-          dotnet publish Jellyfin.Server/Jellyfin.Server.csproj --configuration Release --runtime linux-bionic-arm64 --no-self-contained -p:UseAppHost=false -p:DebugType=None --output "$stage/usr/lib/jellyfin"
+          r2r_args=()
+          if [[ "${{ inputs.ready_to_run }}" == "true" ]]; then
+            r2r_args=(-p:PublishReadyToRun=true -p:PublishReadyToRunComposite=false)
+          fi
+          dotnet publish Jellyfin.Server/Jellyfin.Server.csproj --configuration Release --runtime linux-bionic-arm64 --no-self-contained -p:UseAppHost=false -p:DebugType=None "${r2r_args[@]}" --output "$stage/usr/lib/jellyfin"
           find "$stage/usr/lib/jellyfin" -type f \( -name '*.so' -o -name '*.so.*' \) -print -delete
           test -s "$stage/usr/lib/jellyfin/jellyfin.dll"
           (cd "$stage/usr/lib/jellyfin"; sha256sum MediaBrowser.Controller.dll | cut -d' ' -f1 > .fishbowl-mediacodec-backend)
@@ -71,6 +91,7 @@ jobs:
           path: ${{ runner.temp }}/jellyfin-test/
           if-no-files-found: ignore
   native:
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.component != 'managed'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

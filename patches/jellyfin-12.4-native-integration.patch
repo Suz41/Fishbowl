@@ -649,3 +649,680 @@ index a751baf..55005f6 100644
          public void SetMediaEncoderVersion(EncoderValidator validator)
          {
              _ffmpegVersion = validator.GetFFmpegVersion();
+diff --git a/Emby.Server.Implementations/Plugins/PluginManager.cs b/Emby.Server.Implementations/Plugins/PluginManager.cs
+index f7ad9b9..6a6d803 100644
+--- a/Emby.Server.Implementations/Plugins/PluginManager.cs
++++ b/Emby.Server.Implementations/Plugins/PluginManager.cs
+@@ -1,5 +1,6 @@
+ using System;
+ using System.Collections.Generic;
++using System.Diagnostics;
+ using System.Globalization;
+ using System.IO;
+ using System.Linq;
+@@ -81,7 +82,9 @@ namespace Emby.Server.Implementations.Plugins
+             _config = config;
+             _appHost = appHost;
+             _minimumVersion = new Version(0, 0, 0, 1);
++            var _profT0 = Stopwatch.GetTimestamp();
+             _plugins = Directory.Exists(_pluginsPath) ? DiscoverPlugins().ToList() : new List<LocalPlugin>();
++            _logger.LogInformation("[FISHBOWL-PROF] PluginManager.DiscoverPlugins: {Count} plugins in {Ms:F1}ms", _plugins.Count, Stopwatch.GetElapsedTime(_profT0).TotalMilliseconds);
+ 
+             _assemblyLoadContexts = new List<AssemblyLoadContext>();
+         }
+@@ -127,17 +130,27 @@ namespace Emby.Server.Implementations.Plugins
+                     continue;
+                 }
+ 
++                var pluginStart = Stopwatch.GetTimestamp();
++                var allocStart = GC.GetAllocatedBytesForCurrentThread();
+                 var assemblyLoadContext = new PluginLoadContext(plugin.Path);
+                 _assemblyLoadContexts.Add(assemblyLoadContext);
+ 
+                 var assemblies = new List<Assembly>(plugin.DllFiles.Count);
+                 var loadedAll = true;
++                double loadPathMs = 0;
+ 
+                 foreach (var file in plugin.DllFiles)
+                 {
+                     try
+                     {
++                        var lt0 = Stopwatch.GetTimestamp();
+                         assemblies.Add(assemblyLoadContext.LoadFromAssemblyPath(file));
++                        var lms = Stopwatch.GetElapsedTime(lt0).TotalMilliseconds;
++                        loadPathMs += lms;
++                        if (lms >= 5.0)
++                        {
++                            _logger.LogInformation("[FISHBOWL-PROF] PluginDLL.Load {Plugin}: {Dll} load={Ms:F1}ms", plugin.Name, Path.GetFileName(file), lms);
++                        }
+                     }
+                     catch (FileLoadException ex)
+                     {
+@@ -162,12 +175,23 @@ namespace Emby.Server.Implementations.Plugins
+                     continue;
+                 }
+ 
++                double getTypesMs = 0;
++                int totalTypes = 0;
++                var yieldedAssemblies = new List<Assembly>(assemblies.Count);
+                 foreach (var assembly in assemblies)
+                 {
+                     try
+                     {
+                         // Load all required types to verify that the plugin will load
+-                        assembly.GetTypes();
++                        var gt0 = Stopwatch.GetTimestamp();
++                        var types = assembly.GetTypes();
++                        var gms = Stopwatch.GetElapsedTime(gt0).TotalMilliseconds;
++                        getTypesMs += gms;
++                        totalTypes += types.Length;
++                        if (gms >= 5.0 || types.Length >= 100)
++                        {
++                            _logger.LogInformation("[FISHBOWL-PROF] PluginDLL.GetTypes {Plugin}: {Dll} getTypes={Ms:F1}ms types={Types}", plugin.Name, Path.GetFileName(assembly.Location), gms, types.Length);
++                        }
+                     }
+                     catch (SystemException ex) when (ex is TypeLoadException or ReflectionTypeLoadException) // Undocumented exception
+                     {
+@@ -185,6 +209,24 @@ namespace Emby.Server.Implementations.Plugins
+                     }
+ 
+                     _logger.LogInformation("Loaded assembly {Assembly} from {Path}", assembly.FullName, assembly.Location);
++                    yieldedAssemblies.Add(assembly);
++                }
++
++                var allocKB = (GC.GetAllocatedBytesForCurrentThread() - allocStart) / 1024.0;
++                _logger.LogInformation(
++                    "[FISHBOWL-PROF] PluginLoad {Plugin} v{Version}: dlls={Dlls} loadPath={LoadMs:F1}ms getTypes={GetTypesMs:F1}ms total={TotalMs:F1}ms types={Types} allocKB={AllocKB:F1} heapMB={HeapMB:F1}",
++                    plugin.Name,
++                    plugin.Version,
++                    plugin.DllFiles.Count,
++                    loadPathMs,
++                    getTypesMs,
++                    Stopwatch.GetElapsedTime(pluginStart).TotalMilliseconds,
++                    totalTypes,
++                    allocKB,
++                    GC.GetTotalMemory(false) / (1024.0 * 1024.0));
++
++                foreach (var assembly in yieldedAssemblies)
++                {
+                     yield return assembly;
+                 }
+             }
+@@ -205,6 +247,7 @@ namespace Emby.Server.Implementations.Plugins
+         /// <param name="serviceCollection">A <see cref="ServiceCollection"/> instance.</param>
+         public void RegisterServices(IServiceCollection serviceCollection)
+         {
++            var regTotalT0 = Stopwatch.GetTimestamp();
+             foreach (var pluginServiceRegistrator in _appHost.GetExportTypes<IPluginServiceRegistrator>())
+             {
+                 var plugin = GetPluginByAssembly(pluginServiceRegistrator.Assembly);
+@@ -222,8 +265,10 @@ namespace Emby.Server.Implementations.Plugins
+ 
+                 try
+                 {
++                    var rt0 = Stopwatch.GetTimestamp();
+                     var instance = (IPluginServiceRegistrator?)Activator.CreateInstance(pluginServiceRegistrator);
+                     instance?.RegisterServices(serviceCollection, _appHost);
++                    _logger.LogInformation("[FISHBOWL-PROF] PluginRegisterServices {Plugin}: {Type} {Ms:F1}ms", plugin.Name, pluginServiceRegistrator.Name, Stopwatch.GetElapsedTime(rt0).TotalMilliseconds);
+                 }
+ #pragma warning disable CA1031 // Do not catch general exception types
+                 catch (Exception ex)
+@@ -236,6 +281,8 @@ namespace Emby.Server.Implementations.Plugins
+                     }
+                 }
+             }
++
++            _logger.LogInformation("[FISHBOWL-PROF] PluginManager.RegisterServices.Total: {Ms:F1}ms", Stopwatch.GetElapsedTime(regTotalT0).TotalMilliseconds);
+         }
+ 
+         /// <summary>
+@@ -601,8 +648,11 @@ namespace Emby.Server.Implementations.Plugins
+             try
+             {
+                 _logger.LogDebug("Creating instance of {Type}", type);
++                var ct0 = Stopwatch.GetTimestamp();
+                 // _appHost.ServiceProvider is already assigned when we create the plugins
+                 var instance = (IPlugin)ActivatorUtilities.CreateInstance(_appHost.ServiceProvider!, type);
++                var ctorMs = Stopwatch.GetElapsedTime(ct0).TotalMilliseconds;
++                var savedManifest = false;
+                 if (plugin is null)
+                 {
+                     // Create a dummy record for the providers.
+@@ -649,10 +699,11 @@ namespace Emby.Server.Implementations.Plugins
+ 
+                     if (changed)
+                     {
+-                        SaveManifest(manifest, plugin.Path);
++                        savedManifest = SaveManifest(manifest, plugin.Path);
+                     }
+                 }
+ 
++                _logger.LogInformation("[FISHBOWL-PROF] PluginCtor {PluginName} v{PluginVersion}: {Ms:F1}ms saveManifest={Saved}", plugin.Name, plugin.Version, ctorMs, savedManifest);
+                 _logger.LogInformation("Loaded plugin: {PluginName} {PluginVersion}", plugin.Name, plugin.Version);
+ 
+                 return instance;
+@@ -817,6 +868,7 @@ namespace Emby.Server.Implementations.Plugins
+                 {
+                     lastName = string.Empty;
+ 
++                    var dt0 = Stopwatch.GetTimestamp();
+                     if (!TryGetPluginDlls(entry, out var allowedDlls))
+                     {
+                         _logger.LogError("One or more assembly paths was invalid. Marking plugin {Plugin} as \"Malfunctioned\".", entry.Name);
+@@ -824,6 +876,7 @@ namespace Emby.Server.Implementations.Plugins
+                         continue;
+                     }
+ 
++                    _logger.LogInformation("[FISHBOWL-PROF] PluginDllDiscovery {Plugin}: dlls={Count} {Ms:F1}ms", entry.Name, allowedDlls.Count, Stopwatch.GetElapsedTime(dt0).TotalMilliseconds);
+                     entry.DllFiles = allowedDlls;
+ 
+                     // Only clean up older versions when this version will actually be loaded.
+diff --git a/Emby.Server.Implementations/ApplicationHost.cs b/Emby.Server.Implementations/ApplicationHost.cs
+index 1a54565..def67d3 100644
+--- a/Emby.Server.Implementations/ApplicationHost.cs
++++ b/Emby.Server.Implementations/ApplicationHost.cs
+@@ -417,22 +417,28 @@ namespace Emby.Server.Implementations
+         /// <returns><see cref="Task" />.</returns>
+         public Task RunStartupTasksAsync()
+         {
++            var t0 = Stopwatch.GetTimestamp();
+             Logger.LogInformation("Running startup tasks");
+ 
+             EnsureStartupWizardIntegrity();
+ 
++            var tasksT0 = Stopwatch.GetTimestamp();
+             Resolve<ITaskManager>().AddTasks(GetExports<IScheduledTask>(false));
++            var tasksMs = Stopwatch.GetElapsedTime(tasksT0).TotalMilliseconds;
+ 
+             ConfigurationManager.ConfigurationUpdated += OnConfigurationUpdated;
+             ConfigurationManager.NamedConfigurationUpdated += OnConfigurationUpdated;
+ 
++            var ffT0 = Stopwatch.GetTimestamp();
+             var ffmpegValid = Resolve<IMediaEncoder>().SetFFmpegPath();
++            var ffMs = Stopwatch.GetElapsedTime(ffT0).TotalMilliseconds;
+ 
+             if (!ffmpegValid)
+             {
+                 throw new FfmpegException("Failed to find valid ffmpeg");
+             }
+ 
++            Logger.LogInformation("[FISHBOWL-PROF] RunStartupTasks: addTasks={TasksMs:F1}ms setFFmpeg={FfMs:F1}ms total={TotalMs:F1}ms", tasksMs, ffMs, Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+             Logger.LogInformation("ServerId: {ServerId}", SystemId);
+             Logger.LogInformation("Core startup complete");
+             CoreStartupHasCompleted = true;
+@@ -461,11 +467,17 @@ namespace Emby.Server.Implementations
+         /// <inheritdoc/>
+         public void Init(IServiceCollection serviceCollection)
+         {
++            var t0 = Stopwatch.GetTimestamp();
+             DiscoverTypes();
++            var discoverMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+ 
++            var cfgT0 = Stopwatch.GetTimestamp();
+             ConfigurationManager.AddParts(GetExports<IConfigurationFactory>());
++            var cfgMs = Stopwatch.GetElapsedTime(cfgT0).TotalMilliseconds;
+ 
++            var netT0 = Stopwatch.GetTimestamp();
+             NetManager = new NetworkManager(ConfigurationManager, _startupConfig, LoggerFactory.CreateLogger<NetworkManager>());
++            var netMs = Stopwatch.GetElapsedTime(netT0).TotalMilliseconds;
+ 
+             // Initialize runtime stat collection
+             if (ConfigurationManager.Configuration.EnableMetrics)
+@@ -487,9 +499,22 @@ namespace Emby.Server.Implementations
+             CertificatePath = networkConfiguration.CertificatePath;
+             Certificate = GetCertificate(CertificatePath, networkConfiguration.CertificatePassword);
+ 
++            var regT0 = Stopwatch.GetTimestamp();
+             RegisterServices(serviceCollection);
++            var regMs = Stopwatch.GetElapsedTime(regT0).TotalMilliseconds;
+ 
++            var pRegT0 = Stopwatch.GetTimestamp();
+             _pluginManager.RegisterServices(serviceCollection);
++            var pRegMs = Stopwatch.GetElapsedTime(pRegT0).TotalMilliseconds;
++
++            Logger.LogInformation(
++                "[FISHBOWL-PROF] AppHost.Init: discoverTypes={DiscoverMs:F1}ms cfgParts={CfgMs:F1}ms netMgr={NetMs:F1}ms regSvc={RegMs:F1}ms pluginRegSvc={PRegMs:F1}ms total={TotalMs:F1}ms",
++                discoverMs,
++                cfgMs,
++                netMs,
++                regMs,
++                pRegMs,
++                Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+         }
+ 
+         /// <summary>
+@@ -644,12 +669,25 @@ namespace Emby.Server.Implementations
+         /// <returns>A task representing the service initialization operation.</returns>
+         public async Task InitializeServices(IConfiguration startupConfig)
+         {
++            var t0 = Stopwatch.GetTimestamp();
+             var localizationManager = (LocalizationManager)Resolve<ILocalizationManager>();
+             await localizationManager.LoadAll().ConfigureAwait(false);
++            var locMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+ 
++            var stT0 = Stopwatch.GetTimestamp();
+             SetStaticProperties();
++            var stMs = Stopwatch.GetElapsedTime(stT0).TotalMilliseconds;
+ 
++            var fpT0 = Stopwatch.GetTimestamp();
+             FindParts();
++            var fpMs = Stopwatch.GetElapsedTime(fpT0).TotalMilliseconds;
++
++            Logger.LogInformation(
++                "[FISHBOWL-PROF] AppHost.InitializeServices: localization={LocMs:F1}ms staticProps={StMs:F1}ms findParts={FpMs:F1}ms total={TotalMs:F1}ms",
++                locMs,
++                stMs,
++                fpMs,
++                Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+         }
+ 
+         private X509Certificate2 GetCertificate(string path, string password)
+@@ -725,15 +763,20 @@ namespace Emby.Server.Implementations
+                 ConfigurationManager.SaveConfiguration();
+             }
+ 
++            var t0 = Stopwatch.GetTimestamp();
+             _pluginManager.CreatePlugins();
++            var cpMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+ 
++            var lT0 = Stopwatch.GetTimestamp();
+             Resolve<ILibraryManager>().AddParts(
+                 GetExports<IResolverIgnoreRule>(),
+                 GetExports<IItemResolver>(),
+                 GetExports<IIntroProvider>(),
+                 GetExports<IBaseItemComparer>(),
+                 GetExports<ILibraryPostScanTask>());
++            var lMs = Stopwatch.GetElapsedTime(lT0).TotalMilliseconds;
+ 
++            var pT0 = Stopwatch.GetTimestamp();
+             Resolve<IProviderManager>().AddParts(
+                 GetExports<IImageProvider>(),
+                 GetExports<IMetadataService>(),
+@@ -741,11 +784,24 @@ namespace Emby.Server.Implementations
+                 GetExports<IMetadataSaver>(),
+                 GetExports<IExternalId>(),
+                 GetExports<IExternalUrlProvider>());
++            var pMs = Stopwatch.GetElapsedTime(pT0).TotalMilliseconds;
+ 
++            var mT0 = Stopwatch.GetTimestamp();
+             Resolve<IMediaSourceManager>().AddParts(GetExports<IMediaSourceProvider>());
++            var mMs = Stopwatch.GetElapsedTime(mT0).TotalMilliseconds;
+ 
++            var sT0 = Stopwatch.GetTimestamp();
+             Resolve<ISimilarItemsManager>().AddParts(GetExports<ISimilarItemsProvider>());
+             Resolve<ISearchManager>().AddParts(GetExports<ISearchProvider>());
++            var sMs = Stopwatch.GetElapsedTime(sT0).TotalMilliseconds;
++
++            Logger.LogInformation(
++                "[FISHBOWL-PROF] FindParts: createPlugins={CpMs:F1}ms library={LMs:F1}ms providers={PMs:F1}ms mediaSrc={MMs:F1}ms similarSearch={SMs:F1}ms",
++                cpMs,
++                lMs,
++                pMs,
++                mMs,
++                sMs);
+         }
+ 
+         /// <summary>
+@@ -754,15 +810,20 @@ namespace Emby.Server.Implementations
+         protected void DiscoverTypes()
+         {
+             Logger.LogInformation("Loading assemblies");
+-
++            var t0 = Stopwatch.GetTimestamp();
+             _allConcreteTypes = GetTypes(GetComposablePartAssemblies()).ToArray();
++            Logger.LogInformation("[FISHBOWL-PROF] DiscoverTypes.Total: concreteTypes={Count} {Ms:F1}ms", _allConcreteTypes.Length, Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+         }
+ 
+         private IEnumerable<Type> GetTypes(IEnumerable<Assembly> assemblies)
+         {
++            int assCount = 0;
++            double totalExportMs = 0;
+             foreach (var ass in assemblies)
+             {
++                assCount++;
+                 Type[] exportedTypes;
++                var at0 = Stopwatch.GetTimestamp();
+                 try
+                 {
+                     exportedTypes = ass.GetExportedTypes();
+@@ -780,6 +841,13 @@ namespace Emby.Server.Implementations
+                     continue;
+                 }
+ 
++                var ams = Stopwatch.GetElapsedTime(at0).TotalMilliseconds;
++                totalExportMs += ams;
++                if (ams >= 5.0 || exportedTypes.Length >= 100)
++                {
++                    Logger.LogInformation("[FISHBOWL-PROF] ExportedTypes: {Assembly} ms={Ms:F1} exported={Count}", ass.GetName().Name, ams, exportedTypes.Length);
++                }
++
+                 foreach (Type type in exportedTypes)
+                 {
+                     if (type.IsClass && !type.IsAbstract && !type.IsInterface && !type.IsGenericType)
+@@ -788,6 +856,8 @@ namespace Emby.Server.Implementations
+                     }
+                 }
+             }
++
++            Logger.LogInformation("[FISHBOWL-PROF] ExportedTypes.Summary: assemblies={Count} getExportedTypesMs={Ms:F1}ms", assCount, totalExportMs);
+         }
+ 
+         /// <summary>
+diff --git a/Jellyfin.Server/Migrations/JellyfinMigrationService.cs b/Jellyfin.Server/Migrations/JellyfinMigrationService.cs
+index 21ffab8..20d292f 100644
+--- a/Jellyfin.Server/Migrations/JellyfinMigrationService.cs
++++ b/Jellyfin.Server/Migrations/JellyfinMigrationService.cs
+@@ -1,5 +1,6 @@
+ using System;
+ using System.Collections.Generic;
++using System.Diagnostics;
+ using System.Globalization;
+ using System.IO;
+ using System.Linq;
+@@ -59,6 +60,7 @@ internal class JellyfinMigrationService
+         _backupService = backupService;
+         _jellyfinDatabaseProvider = jellyfinDatabaseProvider;
+         _applicationPaths = applicationPaths;
++        var _ctorT0 = Stopwatch.GetTimestamp();
+ #pragma warning disable CS0618 // Type or member is obsolete
+         Migrations = [.. typeof(IMigrationRoutine).Assembly.GetTypes().Where(e => typeof(IMigrationRoutine).IsAssignableFrom(e) || typeof(IAsyncMigrationRoutine).IsAssignableFrom(e))
+             .Select(e => (Type: e, Metadata: e.GetCustomAttribute<JellyfinMigrationAttribute>(), Backup: e.GetCustomAttributes<JellyfinMigrationBackupAttribute>()))
+@@ -81,6 +83,10 @@ internal class JellyfinMigrationService
+                 return stage;
+             })];
+ #pragma warning restore CS0618 // Type or member is obsolete
++        _loggerFactory.CreateLogger<JellyfinMigrationService>().LogInformation(
++            "[FISHBOWL-PROF] MigrationService.Ctor: stages={Stages} {Ms:F1}ms",
++            Migrations.Count,
++            Stopwatch.GetElapsedTime(_ctorT0).TotalMilliseconds);
+     }
+ 
+     private interface IInternalMigration
+@@ -197,8 +203,11 @@ internal class JellyfinMigrationService
+     /// </summary>
+     private async Task EnsureExistingDatabaseAsync(IApplicationPaths appPaths, ILogger logger)
+     {
++        var _t0 = Stopwatch.GetTimestamp();
+         string? problem = null;
+         var dbContext = await _dbContextFactory.CreateDbContextAsync().ConfigureAwait(false);
++        double createCtxMs = Stopwatch.GetElapsedTime(_t0).TotalMilliseconds;
++        int appliedCount = -1;
+         await using (dbContext.ConfigureAwait(false))
+         {
+             var databaseCreator = dbContext.Database.GetService<IDatabaseCreator>() as IRelationalDatabaseCreator
+@@ -216,13 +225,23 @@ internal class JellyfinMigrationService
+                 {
+                     problem = "the database has no migration history";
+                 }
+-                else if ((await historyRepository.GetAppliedMigrationsAsync().ConfigureAwait(false)).Count == 0)
++                else
+                 {
+-                    problem = "the migration history of the database is empty";
++                    appliedCount = (await historyRepository.GetAppliedMigrationsAsync().ConfigureAwait(false)).Count;
++                    if (appliedCount == 0)
++                    {
++                        problem = "the migration history of the database is empty";
++                    }
+                 }
+             }
+         }
+ 
++        logger.LogInformation(
++            "[FISHBOWL-PROF] EnsureExistingDatabase: createCtx={CtxMs:F1}ms applied={Applied} total={TotalMs:F1}ms",
++            createCtxMs,
++            appliedCount,
++            Stopwatch.GetElapsedTime(_t0).TotalMilliseconds);
++
+         if (problem is null)
+         {
+             return;
+@@ -247,6 +266,7 @@ internal class JellyfinMigrationService
+     /// <returns>A value indicating whether at least one migration has been applied.</returns>
+     public async Task<bool> MigrateStepAsync(JellyfinMigrationStageTypes stage, IServiceProvider serviceProvider)
+     {
++        var _t0 = Stopwatch.GetTimestamp();
+         var logger = _startupLogger.With(_loggerFactory.CreateLogger<JellyfinMigrationService>()).BeginGroup($"Migrate stage {stage}.");
+         ICollection<CodeMigration> migrationStage = (Migrations.FirstOrDefault(e => e.Stage == stage) as ICollection<CodeMigration>) ?? [];
+ 
+@@ -281,6 +301,12 @@ internal class JellyfinMigrationService
+                 (string Key, IInternalMigration Migration)[] pendingMigrations = [.. pendingCodeMigrations, .. pendingDatabaseMigrations];
+                 if (pendingMigrations.Length == 0)
+                 {
++                    logger.LogInformation(
++                        "[FISHBOWL-PROF] MigrateStep {Stage}: applied={Applied} completed={Completed} {Ms:F1}ms",
++                        stage,
++                        appliedMigrations.Count,
++                        completedMigrations,
++                        Stopwatch.GetElapsedTime(_t0).TotalMilliseconds);
+                     break;
+                 }
+ 
+@@ -416,6 +442,7 @@ internal class JellyfinMigrationService
+ 
+     public async Task PrepareSystemForMigration(ILogger logger)
+     {
++        var _t0 = Stopwatch.GetTimestamp();
+         logger.LogInformation("Prepare system for possible migrations");
+         JellyfinMigrationBackupAttribute backupInstruction;
+         IReadOnlyList<HistoryRow> appliedMigrations;
+@@ -431,6 +458,8 @@ internal class JellyfinMigrationService
+             };
+         }
+ 
++        logger.LogInformation("[FISHBOWL-PROF] PrepareSystemForMigration.DbCheck: applied={Applied} jfDbBackup={Backup} {Ms:F1}ms", appliedMigrations.Count, backupInstruction.JellyfinDb, Stopwatch.GetElapsedTime(_t0).TotalMilliseconds);
++
+         backupInstruction = Migrations.SelectMany(e => e)
+            .Where(e => appliedMigrations.All(f => f.MigrationId != e.BuildCodeMigrationId()))
+            .Select(e => e.BackupRequirements)
+diff --git a/Jellyfin.Server/Program.cs b/Jellyfin.Server/Program.cs
+index 29c7d51..7fe87d1 100644
+--- a/Jellyfin.Server/Program.cs
++++ b/Jellyfin.Server/Program.cs
+@@ -101,9 +101,12 @@ namespace Jellyfin.Server
+             // Create an instance of the application configuration to use for application startup
+             IConfiguration startupConfig = CreateAppConfiguration(options, appPaths);
+             StartupHelpers.InitializeLoggingFramework(startupConfig, appPaths);
++            var _setupT0 = Stopwatch.GetTimestamp();
+             _setupServer = new SetupServer(static () => _jellyfinHost?.Services?.GetService<INetworkManager>(), appPaths, static () => _appHost, _loggerFactory, startupConfig);
+             await _setupServer.RunAsync().ConfigureAwait(false);
++            var _setupRunMs = Stopwatch.GetElapsedTime(_setupT0).TotalMilliseconds;
+             _logger = _loggerFactory.CreateLogger("Main");
++            _logger.LogInformation("[FISHBOWL-PROF] SetupServer.RunAsync: {Ms:F1}ms (sinceStart={Elapsed:F1}ms)", _setupRunMs, Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds);
+             StartupLogger.Logger = new StartupLogger(_logger);
+ 
+             // Use the logging framework for uncaught exceptions instead of std error
+@@ -140,7 +143,9 @@ namespace Jellyfin.Server
+             StartupHelpers.PerformStaticInitialization();
+ 
+             SetupServer.ReportActivity(StartupActivity.Initializing);
++            var _preMigT0 = Stopwatch.GetTimestamp();
+             await ApplyStartupMigrationAsync(appPaths, startupConfig, options).ConfigureAwait(false);
++            _logger.LogInformation("[FISHBOWL-PROF] ApplyStartupMigrationAsync.Total: {Ms:F1}ms", Stopwatch.GetElapsedTime(_preMigT0).TotalMilliseconds);
+ 
+             do
+             {
+@@ -167,14 +172,17 @@ namespace Jellyfin.Server
+ 
+         private static async Task StartServer(IServerApplicationPaths appPaths, StartupOptions options, IConfiguration startupConfig)
+         {
++            var _ctorT0 = Stopwatch.GetTimestamp();
+             using CoreAppHost appHost = new CoreAppHost(
+                             appPaths,
+                             _loggerFactory,
+                             options,
+                             startupConfig);
++            _logger.LogInformation("[FISHBOWL-PROF] CoreAppHost.Ctor: {Ms:F1}ms", Stopwatch.GetElapsedTime(_ctorT0).TotalMilliseconds);
+             var configurationCompleted = false;
+             try
+             {
++                var _buildT0 = Stopwatch.GetTimestamp();
+                 _jellyfinHost = Host.CreateDefaultBuilder()
+                     .UseConsoleLifetime()
+                     .ConfigureServices(services => appHost.Init(services))
+@@ -189,8 +197,13 @@ namespace Jellyfin.Server
+                     })
+                     .ConfigureAppConfiguration(config => config.ConfigureAppConfiguration(options, appPaths, startupConfig))
+                     .UseSerilog()
+-                    .ConfigureServices(e => e.RegisterStartupLogger())
++                    .ConfigureServices(e =>
++                    {
++                        e.RegisterStartupLogger();
++                        WrapHostedServicesForProfiling(e);
++                    })
+                     .Build();
++                _logger.LogInformation("[FISHBOWL-PROF] Host.Build: {Ms:F1}ms", Stopwatch.GetElapsedTime(_buildT0).TotalMilliseconds);
+ 
+                 /*
+                  * Initialize the transcode path marker so we avoid starting Jellyfin in a broken state.
+@@ -228,11 +241,15 @@ namespace Jellyfin.Server
+                 try
+                 {
+                     configurationCompleted = true;
++                    var _stopT0 = Stopwatch.GetTimestamp();
+                     await _setupServer!.StopAsync().ConfigureAwait(false);
++                    _logger.LogInformation("[FISHBOWL-PROF] SetupServer.StopAsync: {Ms:F1}ms", Stopwatch.GetElapsedTime(_stopT0).TotalMilliseconds);
+ 
+                     if (options.StartupMode is null or Configuration.StartupMode.MediaServer)
+                     {
++                        var _startHostT0 = Stopwatch.GetTimestamp();
+                         await _jellyfinHost.StartAsync().ConfigureAwait(false);
++                        _logger.LogInformation("[FISHBOWL-PROF] Host.StartAsync: {Ms:F1}ms", Stopwatch.GetElapsedTime(_startHostT0).TotalMilliseconds);
+ 
+                         if (!OperatingSystem.IsWindows() && startupConfig.UseUnixSocket())
+                         {
+@@ -411,5 +428,135 @@ namespace Jellyfin.Server
+             var provider = services.GetRequiredService<IJellyfinDatabaseProvider>();
+             provider.DbContextFactory = factory;
+         }
++
++        private static void WrapHostedServicesForProfiling(IServiceCollection services)
++        {
++            for (int i = 0; i < services.Count; i++)
++            {
++                var desc = services[i];
++                if (desc.ServiceType != typeof(IHostedService) || desc.IsKeyedService)
++                {
++                    continue;
++                }
++
++                if (desc.ImplementationType == typeof(ProfilingHostedService))
++                {
++                    continue;
++                }
++
++                var captured = desc;
++                services[i] = new ServiceDescriptor(
++                    typeof(IHostedService),
++                    sp =>
++                    {
++                        IHostedService inner;
++                        bool ownsInner;
++                        if (captured.ImplementationInstance is IHostedService inst)
++                        {
++                            inner = inst;
++                            ownsInner = false;
++                        }
++                        else if (captured.ImplementationFactory is not null)
++                        {
++                            inner = (IHostedService)captured.ImplementationFactory(sp);
++                            ownsInner = true;
++                        }
++                        else
++                        {
++                            inner = (IHostedService)ActivatorUtilities.CreateInstance(sp, captured.ImplementationType!);
++                            ownsInner = true;
++                        }
++
++                        return new ProfilingHostedService(inner, ownsInner, _logger);
++                    },
++                    desc.Lifetime);
++            }
++        }
++
++        private sealed class ProfilingHostedService : IHostedLifecycleService, IDisposable, IAsyncDisposable
++        {
++            private readonly IHostedService _inner;
++            private readonly bool _ownsInner;
++            private readonly ILogger _log;
++            private readonly string _name;
++
++            public ProfilingHostedService(IHostedService inner, bool ownsInner, ILogger log)
++            {
++                _inner = inner;
++                _ownsInner = ownsInner;
++                _log = log;
++                _name = inner.GetType().FullName ?? inner.GetType().Name;
++            }
++
++            public async Task StartingAsync(CancellationToken cancellationToken)
++            {
++                if (_inner is IHostedLifecycleService lc)
++                {
++                    var t0 = Stopwatch.GetTimestamp();
++                    await lc.StartingAsync(cancellationToken).ConfigureAwait(false);
++                    var ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
++                    if (ms >= 5.0)
++                    {
++                        _log.LogInformation("[FISHBOWL-PROF] HostedService {Name}: StartingAsync={Ms:F1}ms", _name, ms);
++                    }
++                }
++            }
++
++            public async Task StartAsync(CancellationToken cancellationToken)
++            {
++                var t0 = Stopwatch.GetTimestamp();
++                await _inner.StartAsync(cancellationToken).ConfigureAwait(false);
++                _log.LogInformation("[FISHBOWL-PROF] HostedService {Name}: StartAsync={Ms:F1}ms", _name, Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
++            }
++
++            public async Task StartedAsync(CancellationToken cancellationToken)
++            {
++                if (_inner is IHostedLifecycleService lc)
++                {
++                    var t0 = Stopwatch.GetTimestamp();
++                    await lc.StartedAsync(cancellationToken).ConfigureAwait(false);
++                    var ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
++                    if (ms >= 5.0)
++                    {
++                        _log.LogInformation("[FISHBOWL-PROF] HostedService {Name}: StartedAsync={Ms:F1}ms", _name, ms);
++                    }
++                }
++            }
++
++            public Task StoppingAsync(CancellationToken cancellationToken)
++                => _inner is IHostedLifecycleService lc ? lc.StoppingAsync(cancellationToken) : Task.CompletedTask;
++
++            public Task StopAsync(CancellationToken cancellationToken)
++                => _inner.StopAsync(cancellationToken);
++
++            public Task StoppedAsync(CancellationToken cancellationToken)
++                => _inner is IHostedLifecycleService lc ? lc.StoppedAsync(cancellationToken) : Task.CompletedTask;
++
++            public void Dispose()
++            {
++                if (_ownsInner && _inner is IDisposable d)
++                {
++                    d.Dispose();
++                }
++            }
++
++            public ValueTask DisposeAsync()
++            {
++                if (_ownsInner)
++                {
++                    if (_inner is IAsyncDisposable ad)
++                    {
++                        return ad.DisposeAsync();
++                    }
++
++                    if (_inner is IDisposable d)
++                    {
++                        d.Dispose();
++                    }
++                }
++
++                return ValueTask.CompletedTask;
++            }
++        }
+     }
+ }
