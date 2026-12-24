@@ -1565,7 +1565,7 @@ index 21ffab8..488d7f8 100644
          {
              return;
 diff --git a/Jellyfin.Server/Program.cs b/Jellyfin.Server/Program.cs
-index 29c7d51..82ab3e7 100644
+index 29c7d51..6309805 100644
 --- a/Jellyfin.Server/Program.cs
 +++ b/Jellyfin.Server/Program.cs
 @@ -101,9 +101,20 @@ namespace Jellyfin.Server
@@ -1656,7 +1656,45 @@ index 29c7d51..82ab3e7 100644
                  }
              }
              finally
-@@ -405,6 +425,46 @@ namespace Jellyfin.Server
+@@ -311,6 +331,7 @@ namespace Jellyfin.Server
+         /// <returns>A task.</returns>
+         public static async Task ApplyStartupMigrationAsync(ServerApplicationPaths appPaths, IConfiguration startupConfig, StartupOptions startupOptions)
+         {
++            var t0 = Stopwatch.GetTimestamp();
+             _migrationLogger = StartupLogger.Logger.BeginGroup<JellyfinMigrationService>($"Migration Service");
+             var startupConfigurationManager = new ServerConfigurationManager(appPaths, _loggerFactory, new MyXmlSerializer());
+             startupConfigurationManager.AddParts([new DatabaseConfigurationFactory()]);
+@@ -322,12 +343,29 @@ namespace Jellyfin.Server
+                 .RegisterStartupLogger();
+ 
+             var startupService = migrationStartupServiceProvider.BuildServiceProvider();
++            var buildMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+ 
++            var prepT0 = Stopwatch.GetTimestamp();
+             PrepareDatabaseProvider(startupService);
++            var prepMs = Stopwatch.GetElapsedTime(prepT0).TotalMilliseconds;
+ 
++            var ctorT0 = Stopwatch.GetTimestamp();
+             var jellyfinMigrationService = ActivatorUtilities.CreateInstance<JellyfinMigrationService>(startupService);
++            var ctorMs = Stopwatch.GetElapsedTime(ctorT0).TotalMilliseconds;
++
++            var chkT0 = Stopwatch.GetTimestamp();
+             await jellyfinMigrationService.CheckFirstTimeRunOrMigration(appPaths, startupOptions).ConfigureAwait(false);
++            var chkMs = Stopwatch.GetElapsedTime(chkT0).TotalMilliseconds;
++
++            var preT0 = Stopwatch.GetTimestamp();
+             _optimizeDatabaseAfterMigration |= await jellyfinMigrationService.MigrateStepAsync(Migrations.Stages.JellyfinMigrationStageTypes.PreInitialisation, startupService).ConfigureAwait(false);
++            _logger.LogInformation(
++                "[FISHBOWL-PROF] ApplyStartupMigrationSplit: build={BuildMs:F1}ms prepDb={PrepMs:F1}ms ctor={CtorMs:F1}ms check={ChkMs:F1}ms preInit={PreMs:F1}ms",
++                buildMs,
++                prepMs,
++                ctorMs,
++                chkMs,
++                Stopwatch.GetElapsedTime(preT0).TotalMilliseconds);
+         }
+ 
+         /// <summary>
+@@ -405,6 +443,46 @@ namespace Jellyfin.Server
                  .AddInMemoryCollection(commandLineOpts.ConvertToConfig());
          }
  
@@ -1703,6 +1741,75 @@ index 29c7d51..82ab3e7 100644
          private static void PrepareDatabaseProvider(IServiceProvider services)
          {
              var factory = services.GetRequiredService<IDbContextFactory<JellyfinDbContext>>();
+diff --git a/Jellyfin.Server/Startup.cs b/Jellyfin.Server/Startup.cs
+index 560a419..af825b0 100644
+--- a/Jellyfin.Server/Startup.cs
++++ b/Jellyfin.Server/Startup.cs
+@@ -1,4 +1,5 @@
+ using System;
++using System.Diagnostics;
+ using System.Globalization;
+ using System.IO;
+ using System.Net;
+@@ -31,6 +32,7 @@ using Microsoft.Extensions.Configuration;
+ using Microsoft.Extensions.DependencyInjection;
+ using Microsoft.Extensions.FileProviders;
+ using Microsoft.Extensions.Hosting;
++using Microsoft.Extensions.Logging;
+ using Microsoft.Extensions.Primitives;
+ using Prometheus;
+ 
+@@ -170,12 +172,14 @@ namespace Jellyfin.Server
+             IWebHostEnvironment env,
+             IConfiguration appConfig)
+         {
++            var cfgT0 = Stopwatch.GetTimestamp();
+             app.UseBaseUrlRedirection();
+ 
+             // Wrap rest of configuration so everything only listens on BaseUrl.
+             var config = _serverConfigurationManager.GetNetworkConfiguration();
+             app.Map(config.BaseUrl, mainApp =>
+             {
++                var sw = Stopwatch.GetTimestamp();
+                 if (env.IsDevelopment())
+                 {
+                     mainApp.UseDeveloperExceptionPage();
+@@ -228,9 +232,12 @@ namespace Jellyfin.Server
+                     mainApp.UseRobotsRedirection();
+                 }
+ 
++                var preAuthMs = Stopwatch.GetElapsedTime(sw).TotalMilliseconds;
++                var authT0 = Stopwatch.GetTimestamp();
+                 mainApp.UseStaticFiles();
+                 mainApp.UseAuthentication();
+                 mainApp.UseJellyfinApiSwagger(_serverConfigurationManager);
++                var swaggerMs = Stopwatch.GetElapsedTime(authT0).TotalMilliseconds;
+                 mainApp.UseQueryStringDecoding();
+                 mainApp.UseRouting();
+                 mainApp.UseAuthorization();
+@@ -245,6 +252,7 @@ namespace Jellyfin.Server
+                     mainApp.UseHttpMetrics();
+                 }
+ 
++                var epT0 = Stopwatch.GetTimestamp();
+                 mainApp.UseEndpoints(endpoints =>
+                 {
+                     endpoints.MapControllers();
+@@ -255,6 +263,14 @@ namespace Jellyfin.Server
+ 
+                     endpoints.MapHealthChecks("/health");
+                 });
++                var epMs = Stopwatch.GetElapsedTime(epT0).TotalMilliseconds;
++                var startupLf = app.ApplicationServices.GetService<Microsoft.Extensions.Logging.ILoggerFactory>();
++                startupLf?.CreateLogger<Startup>().LogInformation(
++                    "[FISHBOWL-PROF] Startup.Configure: preAuth={PreAuthMs:F1}ms authSwagger={SwaggerMs:F1}ms endpoints={EpMs:F1}ms total={TotalMs:F1}ms",
++                    preAuthMs,
++                    swaggerMs,
++                    epMs,
++                    Stopwatch.GetElapsedTime(cfgT0).TotalMilliseconds);
+             });
+         }
+     }
 diff --git a/src/Jellyfin.LiveTv/Recordings/RecordingsHost.cs b/src/Jellyfin.LiveTv/Recordings/RecordingsHost.cs
 index f4daa09..13cccd1 100644
 --- a/src/Jellyfin.LiveTv/Recordings/RecordingsHost.cs
