@@ -80,53 +80,54 @@ public final class NativeRuntimeCandidate {
         return false;
     }
 
-    private static final class CachedMatch {
-        final long markerModified;
-        final long markerLength;
+    private static final class CachedBinaryDigest {
         final long binaryModified;
         final long binaryLength;
-        final boolean matched;
+        final String sha256Hex;
 
-        CachedMatch(long markerModified, long markerLength, long binaryModified, long binaryLength, boolean matched) {
-            this.markerModified = markerModified;
-            this.markerLength = markerLength;
+        CachedBinaryDigest(long binaryModified, long binaryLength, String sha256Hex) {
             this.binaryModified = binaryModified;
             this.binaryLength = binaryLength;
-            this.matched = matched;
+            this.sha256Hex = sha256Hex;
         }
     }
 
-    private static final java.util.concurrent.ConcurrentHashMap<String, CachedMatch> MATCH_CACHE =
+    private static final java.util.concurrent.ConcurrentHashMap<String, CachedBinaryDigest> BINARY_DIGEST_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     static void clearCacheForTesting() {
-        MATCH_CACHE.clear();
+        BINARY_DIGEST_CACHE.clear();
     }
 
     private static boolean matches(File marker, File binary) {
         if (!marker.isFile() || marker.length() > 128 || !binary.isFile()) {
-            MATCH_CACHE.remove(marker.getAbsolutePath());
+            if (binary != null) {
+                BINARY_DIGEST_CACHE.remove(binary.getAbsolutePath());
+            }
             return false;
         }
-        String cacheKey = marker.getAbsolutePath();
-        long mMod = marker.lastModified();
-        long mLen = marker.length();
+        // Always read the tiny marker digest directly so same-tick, same-length marker overwrites
+        // on 1-second ext4/tmpfs mtime ticks can never return a stale cached result.
+        String expected;
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream(marker), StandardCharsets.US_ASCII))) {
+            expected = reader.readLine();
+        } catch (Exception ignored) {
+            return false;
+        }
+        if (expected == null || !expected.matches("[0-9a-f]{64}")) {
+            return false;
+        }
+
+        String cacheKey = binary.getAbsolutePath();
         long bMod = binary.lastModified();
         long bLen = binary.length();
-        CachedMatch cached = MATCH_CACHE.get(cacheKey);
-        if (cached != null && cached.markerModified == mMod && cached.markerLength == mLen
-                && cached.binaryModified == bMod && cached.binaryLength == bLen) {
-            return cached.matched;
+        CachedBinaryDigest cached = BINARY_DIGEST_CACHE.get(cacheKey);
+        if (cached != null && cached.binaryModified == bMod && cached.binaryLength == bLen) {
+            return expected.equals(cached.sha256Hex);
         }
-        boolean matched = false;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                new FileInputStream(marker), StandardCharsets.US_ASCII));
-             FileInputStream input = new FileInputStream(binary)) {
-            String expected = reader.readLine();
-            if (expected == null || !expected.matches("[0-9a-f]{64}")) {
-                MATCH_CACHE.put(cacheKey, new CachedMatch(mMod, mLen, bMod, bLen, false));
-                return false;
-            }
+
+        try (FileInputStream input = new FileInputStream(binary)) {
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
             byte[] bytes = new byte[32768];
             int n;
@@ -139,11 +140,11 @@ public final class NativeRuntimeCandidate {
                 int value = b & 0xff;
                 actual.append(hex[value >>> 4]).append(hex[value & 15]);
             }
-            matched = expected.contentEquals(actual);
+            String actualHex = actual.toString();
+            BINARY_DIGEST_CACHE.put(cacheKey, new CachedBinaryDigest(bMod, bLen, actualHex));
+            return expected.equals(actualHex);
         } catch (Exception ignored) {
             return false;
         }
-        MATCH_CACHE.put(cacheKey, new CachedMatch(mMod, mLen, bMod, bLen, matched));
-        return matched;
     }
 }

@@ -10,25 +10,29 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.io.RandomAccessFile
+import java.nio.channels.FileLock
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Atomic, staged Jellyfin runtime installer and updater with journaled rollback.
- *
- * Extracts into `filesDir/usr.staging.<id>`, verifies ELF/binary layout & patches in staging,
- * then swaps `usr` <-> `usr.old.<id>` cleanly on the same filesystem without destroying user data.
- * Supports both single solid TAR.XZ/TAR.GZ streams and independent split component archives
- * (sequential or bounded parallel extraction over disjoint directory subtrees).
+ * Atomic, staged Jellyfin runtime installer and updater with journaled rollback,
+ * cross-process transaction locking, adaptive RAM/thermal extraction parallelism,
+ * and optional two-phase `PENDING_VERIFICATION` preservation until strict server readiness.
  */
 object StagedInstall {
     private const val TAG = "StagedInstall"
     private const val CLEAN_MIN_REQUIRED_BYTES = 600L * 1024L * 1024L
     private const val UPGRADE_MIN_REQUIRED_BYTES = 850L * 1024L * 1024L
     private const val INITIALIZED_MARKER_FILE = ".jellyfin_initialized_v12.4.0"
+    private const val LOW_RAM_THRESHOLD_BYTES = 512L * 1024L * 1024L
+    private const val MODERATE_RAM_THRESHOLD_BYTES = 900L * 1024L * 1024L
+
+    private val transactionActive = AtomicBoolean(false)
 
     fun interface ProgressCallback {
         fun onProgress(statusMessage: String, percent: Int)
@@ -48,8 +52,34 @@ object StagedInstall {
     data class InstallOutcome(
         val success: Boolean,
         val errorMessage: String? = null,
-        val manifest: RuntimeManifest? = null
+        val manifest: RuntimeManifest? = null,
+        val pendingVerification: Boolean = false
     )
+
+    /**
+     * Selects safe extraction worker count from available memory, thermal status, and CPU cores.
+     * - Severe/critical thermal (`>= 3`) or `< 512 MiB` free RAM -> `1` worker (minimal memory/heat).
+     * - Moderate thermal (`2`) or `< 900 MiB` free RAM -> at most `2` workers.
+     * - Cool/light thermal with healthy RAM -> up to `preferredMax` (bounded by cores & components).
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun selectExtractionWorkers(
+        componentCount: Int,
+        cpuCores: Int,
+        availableRamBytes: Long,
+        thermalStatus: Int,
+        preferredMax: Int = 3
+    ): Int {
+        if (componentCount <= 1 || cpuCores <= 1 || preferredMax <= 1) return 1
+        if (thermalStatus >= 3) return 1
+        if (availableRamBytes in 0L until LOW_RAM_THRESHOLD_BYTES) return 1
+        var maxWorkers = preferredMax.coerceIn(1, minOf(4, componentCount, cpuCores))
+        if (thermalStatus == 2 || availableRamBytes in 0L until MODERATE_RAM_THRESHOLD_BYTES) {
+            maxWorkers = minOf(maxWorkers, 2)
+        }
+        return maxOf(1, maxWorkers)
+    }
 
     /**
      * Returns available bytes, or `-1L` if the filesystem could not be queried at all.
@@ -70,6 +100,9 @@ object StagedInstall {
         val z = (63 - java.lang.Long.numberOfLeadingZeros(bytes)) / 10
         return String.format(Locale.US, "%.1f %cB", bytes.toDouble() / (1L shl (z * 10)), " KMGTPE"[z])
     }
+
+    @JvmStatic
+    fun isTransactionActive(): Boolean = transactionActive.get()
 
     /**
      * Installs from an arbitrary compressed TAR stream (`.tar.xz` or `.tar.gz`), staging, verifying,
@@ -93,7 +126,8 @@ object StagedInstall {
         compressedTotalBytes: Long = -1L,
         preverifiedSha256: String? = null,
         isCancelled: (() -> Boolean)? = null,
-        requireFullOfflineLayout: Boolean = false
+        requireFullOfflineLayout: Boolean = false,
+        keepBackupUntilReadinessVerified: Boolean = false
     ): InstallOutcome {
         if (context != null) {
             AppPaths.init(context)
@@ -146,6 +180,7 @@ object StagedInstall {
                 manifest = manifest,
                 runProcessSmokeCheck = runProcessSmokeCheck,
                 requireFullOfflineLayout = requireFullOfflineLayout,
+                keepBackupUntilReadinessVerified = keepBackupUntilReadinessVerified,
                 posixOps = posixOps,
                 postProcessor = postProcessor,
                 callback = callback,
@@ -153,6 +188,8 @@ object StagedInstall {
             )
         } catch (t: Throwable) {
             abortTransaction(tx, t, callback)
+        } finally {
+            releaseTransactionLock(tx)
         }
     }
 
@@ -177,7 +214,8 @@ object StagedInstall {
         posixOps: Archives.PosixOps = Archives.DefaultPosixOps,
         postProcessor: StagePostProcessor? = null,
         callback: ProgressCallback? = null,
-        isCancelled: (() -> Boolean)? = null
+        isCancelled: (() -> Boolean)? = null,
+        keepBackupUntilReadinessVerified: Boolean = false
     ): InstallOutcome {
         require(components.isNotEmpty()) { "Component archive list must not be empty" }
         if (context != null) {
@@ -304,6 +342,7 @@ object StagedInstall {
                 manifest = manifest,
                 runProcessSmokeCheck = runProcessSmokeCheck,
                 requireFullOfflineLayout = requireFullOfflineLayout,
+                keepBackupUntilReadinessVerified = keepBackupUntilReadinessVerified,
                 posixOps = posixOps,
                 postProcessor = postProcessor,
                 callback = callback,
@@ -311,6 +350,8 @@ object StagedInstall {
             )
         } catch (t: Throwable) {
             abortTransaction(tx, t, callback)
+        } finally {
+            releaseTransactionLock(tx)
         }
     }
 
@@ -319,8 +360,11 @@ object StagedInstall {
         val livePrefix: File,
         val stageDir: File,
         val backupDir: File,
+        val manifestBackupFile: File,
         val journalEntry: InstallJournal.Entry,
-        val startNs: Long
+        val startNs: Long,
+        val lockRaf: RandomAccessFile?,
+        val fileLock: FileLock?
     )
 
     private val lastBeginError = ThreadLocal<String?>()
@@ -332,9 +376,38 @@ object StagedInstall {
         callback: ProgressCallback?
     ): InstallTx? {
         lastBeginError.set(null)
-        if (!filesDir.exists() && !filesDir.mkdirs()) {
+        if (!filesDir.exists() && !filesDir.mkdirs() && !filesDir.isDirectory) {
             lastBeginError.set("Cannot create app files directory: ${filesDir.absolutePath}")
             return null
+        }
+
+        if (!transactionActive.compareAndSet(false, true)) {
+            val err = "Another runtime installation is already in progress."
+            lastBeginError.set(err)
+            callback?.onProgress(err, 0)
+            return null
+        }
+
+        var lockRaf: RandomAccessFile? = null
+        var fileLock: FileLock? = null
+        try {
+            val lockFile = InstallJournal.getLockFile(filesDir)
+            lockRaf = RandomAccessFile(lockFile, "rw")
+            fileLock = lockRaf.channel.tryLock()
+            if (fileLock == null) {
+                runCatching { lockRaf.close() }
+                transactionActive.set(false)
+                val err = "Another runtime installation transaction holds the install lock."
+                lastBeginError.set(err)
+                callback?.onProgress(err, 0)
+                return null
+            }
+        } catch (t: Throwable) {
+            runCatching { lockRaf?.close() }
+            // Do not fail on restricted filesystems that throw on fcntl lock; in-process guard remains active.
+            Log.w(TAG, "File lock unavailable, relying on in-process guard: ${t.message}")
+            lockRaf = null
+            fileLock = null
         }
 
         val tStart = System.nanoTime()
@@ -348,22 +421,33 @@ object StagedInstall {
             val err = "Insufficient internal storage: ${formatSize(available)} free, but at least ${formatSize(requiredFree)} is required."
             lastBeginError.set(err)
             callback?.onProgress(err, 0)
+            runCatching { fileLock?.release() }
+            runCatching { lockRaf?.close() }
+            transactionActive.set(false)
             return null
         }
 
         val txId = System.currentTimeMillis().toString()
         val stageDir = File(filesDir, "usr.staging.$txId")
         val backupDir = File(filesDir, "usr.old.$txId")
+        val manifestBackup = File(filesDir, ".fishbowl_manifest.bak.$txId")
         val entry = InstallJournal.Entry(
             phase = InstallJournal.Phase.STAGING,
             stagingPath = stageDir.absolutePath,
             livePath = livePrefix.absolutePath,
             backupPath = backupDir.absolutePath,
             targetVersion = runtimeVersion,
-            timestampMs = System.currentTimeMillis()
+            timestampMs = System.currentTimeMillis(),
+            previousManifestPath = manifestBackup.absolutePath
         )
         InstallJournal.write(entry, filesDir)
-        return InstallTx(filesDir, livePrefix, stageDir, backupDir, entry, tStart)
+        return InstallTx(filesDir, livePrefix, stageDir, backupDir, manifestBackup, entry, tStart, lockRaf, fileLock)
+    }
+
+    private fun releaseTransactionLock(tx: InstallTx) {
+        runCatching { tx.fileLock?.release() }
+        runCatching { tx.lockRaf?.close() }
+        transactionActive.set(false)
     }
 
     private fun finishTransaction(
@@ -373,6 +457,7 @@ object StagedInstall {
         manifest: RuntimeManifest,
         runProcessSmokeCheck: Boolean,
         requireFullOfflineLayout: Boolean,
+        keepBackupUntilReadinessVerified: Boolean,
         posixOps: Archives.PosixOps,
         postProcessor: StagePostProcessor?,
         callback: ProgressCallback?,
@@ -441,9 +526,20 @@ object StagedInstall {
 
         callback?.onProgress("Committing staged runtime...", 95)
         val tSwap0 = System.nanoTime()
-        InstallJournal.write(tx.journalEntry.copy(phase = InstallJournal.Phase.SWAPPING), tx.filesDir)
 
         val hadExistingPrefix = tx.livePrefix.exists()
+        val hadHealthyBackup = hadExistingPrefix && InstallJournal.isPrefixHealthy(tx.livePrefix)
+        if (hadHealthyBackup) {
+            val currentManifestFile = RuntimePackageStore.getManifestFile()
+            if (currentManifestFile.isFile) {
+                runCatching {
+                    InstallJournal.writeAtomically(tx.manifestBackupFile, currentManifestFile.readText(Charsets.UTF_8))
+                }
+            }
+        }
+
+        InstallJournal.write(tx.journalEntry.copy(phase = InstallJournal.Phase.SWAPPING), tx.filesDir)
+
         if (hadExistingPrefix) {
             if (tx.backupDir.exists()) {
                 InstallJournal.deleteRecursively(tx.backupDir)
@@ -452,6 +548,7 @@ object StagedInstall {
                 val err = "Failed to move active runtime to temporary backup before swap"
                 Log.e(TAG, err)
                 InstallJournal.deleteRecursively(tx.stageDir)
+                runCatching { tx.manifestBackupFile.delete() }
                 InstallJournal.clear(tx.filesDir)
                 callback?.onProgress(err, 0)
                 return InstallOutcome(false, err)
@@ -464,7 +561,9 @@ object StagedInstall {
                 tx.backupDir.renameTo(tx.livePrefix)
             }
             InstallJournal.deleteRecursively(tx.stageDir)
+            runCatching { tx.manifestBackupFile.delete() }
             InstallJournal.write(tx.journalEntry.copy(phase = InstallJournal.Phase.ROLLED_BACK), tx.filesDir)
+            InstallJournal.clear(tx.filesDir)
             val err = "Atomic runtime swap failed; previous installation restored."
             callback?.onProgress(err, 0)
             return InstallOutcome(false, err)
@@ -476,7 +575,9 @@ object StagedInstall {
             if (hadExistingPrefix && tx.backupDir.exists()) {
                 tx.backupDir.renameTo(tx.livePrefix)
             }
+            runCatching { tx.manifestBackupFile.delete() }
             InstallJournal.write(tx.journalEntry.copy(phase = InstallJournal.Phase.ROLLED_BACK), tx.filesDir)
+            InstallJournal.clear(tx.filesDir)
             val err = "Runtime swap validation failed; rolled back safely."
             callback?.onProgress(err, 0)
             return InstallOutcome(false, err)
@@ -486,21 +587,36 @@ object StagedInstall {
         RuntimePackageStore.writeInstalledManifest(manifest)
         runCatching { File(tx.filesDir, INITIALIZED_MARKER_FILE).createNewFile() }
 
-        InstallJournal.write(tx.journalEntry.copy(phase = InstallJournal.Phase.COMMITTED), tx.filesDir)
-        val tClean0 = System.nanoTime()
-        if (tx.backupDir.exists()) {
-            InstallJournal.deleteRecursively(tx.backupDir)
+        val deferCleanup = keepBackupUntilReadinessVerified && hadHealthyBackup && tx.backupDir.exists()
+        var cleanupMs = 0L
+        if (deferCleanup) {
+            // Preserve usr.old.* and manifest backup until Jellyfin passes strict 4-endpoint readiness checks.
+            InstallJournal.write(
+                tx.journalEntry.copy(phase = InstallJournal.Phase.PENDING_VERIFICATION, timestampMs = System.currentTimeMillis()),
+                tx.filesDir
+            )
+            Log.i(TAG, "Preserving previous runtime ${tx.backupDir.name} until strict server readiness checks pass.")
+        } else {
+            InstallJournal.write(tx.journalEntry.copy(phase = InstallJournal.Phase.COMMITTED), tx.filesDir)
+            val tClean0 = System.nanoTime()
+            if (tx.backupDir.exists()) {
+                InstallJournal.deleteRecursively(tx.backupDir)
+            }
+            runCatching { tx.manifestBackupFile.delete() }
+            InstallJournal.clear(tx.filesDir)
+            cleanupMs = (System.nanoTime() - tClean0) / 1_000_000L
         }
-        InstallJournal.clear(tx.filesDir)
-        val cleanupMs = (System.nanoTime() - tClean0) / 1_000_000L
-        val totalMs = (System.nanoTime() - tx.startNs) / 1_000_000L
 
+        val totalMs = (System.nanoTime() - tx.startNs) / 1_000_000L
         Log.i(
             TAG,
-            "[INSTALL_BENCH] layout=${manifest.layout} total=${totalMs}ms extract=${extractMs}ms prep=${prepMs}ms patch=${patchMs}ms elf=${elfMs}ms smoke=${smokeMs}ms swap=${swapMs}ms cleanOld=${cleanupMs}ms"
+            "[INSTALL_BENCH] layout=${manifest.layout} pendingVerify=$deferCleanup total=${totalMs}ms extract=${extractMs}ms prep=${prepMs}ms patch=${patchMs}ms elf=${elfMs}ms smoke=${smokeMs}ms swap=${swapMs}ms cleanOld=${cleanupMs}ms"
         )
-        callback?.onProgress("Runtime installation complete!", 100)
-        return InstallOutcome(true, null, manifest)
+        callback?.onProgress(
+            if (deferCleanup) "Runtime staged; awaiting server readiness verification..." else "Runtime installation complete!",
+            100
+        )
+        return InstallOutcome(true, null, manifest, pendingVerification = deferCleanup)
     }
 
     private fun abortTransaction(tx: InstallTx, t: Throwable, callback: ProgressCallback?): InstallOutcome {
@@ -510,6 +626,7 @@ object StagedInstall {
         if (!tx.livePrefix.exists() && tx.backupDir.exists()) {
             tx.backupDir.renameTo(tx.livePrefix)
         }
+        runCatching { tx.manifestBackupFile.delete() }
         InstallJournal.clear(tx.filesDir)
         val err = "Bootstrap extraction failed: ${cause.message ?: cause.javaClass.simpleName}"
         callback?.onProgress(err, 0)
@@ -555,7 +672,8 @@ object StagedInstall {
         postProcessor: StagePostProcessor? = null,
         callback: ProgressCallback? = null,
         preverifiedSha256: String? = null,
-        isCancelled: (() -> Boolean)? = null
+        isCancelled: (() -> Boolean)? = null,
+        keepBackupUntilReadinessVerified: Boolean = false
     ): InstallOutcome {
         return installFromStream(
             context = context,
@@ -572,7 +690,8 @@ object StagedInstall {
             callback = callback,
             compressedTotalBytes = archiveFile.length(),
             preverifiedSha256 = preverifiedSha256,
-            isCancelled = isCancelled
+            isCancelled = isCancelled,
+            keepBackupUntilReadinessVerified = keepBackupUntilReadinessVerified
         )
     }
 

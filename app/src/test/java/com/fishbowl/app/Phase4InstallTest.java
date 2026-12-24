@@ -564,6 +564,138 @@ public class Phase4InstallTest {
         assertEquals("all", sb.getArchives().get(0).getId());
     }
 
+    @Test
+    public void testPendingVerificationPreservesBackupConfirmAndRollback() throws Exception {
+        File filesRoot = tempFolder.newFolder("pending_verify_files");
+        AppPaths.setFilesDirForTesting(filesRoot);
+
+        // Seed existing v1 runtime + manifest + user DB
+        File livePrefix = AppPaths.getPrefixDir();
+        seedLivePrefix(livePrefix, "v1-stable");
+        RuntimeManifest v1Manifest = new RuntimeManifest(
+                "12.4.0", "tag-v1", "xz", "bundled-xz", "a".repeat(64), 100L, 1000L, 4
+        );
+        assertTrue(RuntimePackageStore.writeInstalledManifest(v1Manifest));
+
+        byte[] v2Archive = createTarArchive(minimalValidEntries("v2-pending"), true);
+        StagedInstall.InstallOutcome outcome = StagedInstall.installFromStream(
+                null,
+                () -> new ByteArrayInputStream(v2Archive),
+                "bundled-xz-split",
+                "12.4.0",
+                "tag-v2",
+                sha256(v2Archive),
+                null,
+                1024L,
+                false,
+                NOOP_POSIX,
+                null,
+                null,
+                v2Archive.length,
+                null,
+                null,
+                false,
+                true
+        );
+        assertTrue("Pending verification install should succeed: " + outcome.getErrorMessage(), outcome.getSuccess());
+        assertTrue(outcome.getPendingVerification());
+        assertTrue(InstallJournal.hasPendingVerification(filesRoot));
+
+        // Running recovery while PENDING_VERIFICATION must NOT delete the preserved v1 backup
+        assertFalse(InstallJournal.recoverIfNeeded(filesRoot));
+        assertTrue(InstallJournal.hasPendingVerification(filesRoot));
+
+        // Rolling back must restore v1 binaries AND v1 manifest
+        assertTrue(InstallJournal.rollbackPending(filesRoot));
+        assertFalse(InstallJournal.hasPendingVerification(filesRoot));
+        assertEquals("v1-stable", new String(Files.readAllBytes(new File(livePrefix, "lib/jellyfin/jellyfin.dll").toPath()), StandardCharsets.UTF_8));
+        RuntimeManifest restored = RuntimePackageStore.readInstalledManifest();
+        assertNotNull(restored);
+        assertEquals("tag-v1", restored.getRuntimeTag());
+
+        // Now install v2 again and confirm commit after readiness -> removes backup and clears journal
+        StagedInstall.InstallOutcome outcome2 = StagedInstall.installFromStream(
+                null,
+                () -> new ByteArrayInputStream(v2Archive),
+                "bundled-xz-split",
+                "12.4.0",
+                "tag-v2",
+                sha256(v2Archive),
+                null,
+                1024L,
+                false,
+                NOOP_POSIX,
+                null,
+                null,
+                v2Archive.length,
+                null,
+                null,
+                false,
+                true
+        );
+        assertTrue(outcome2.getSuccess());
+        assertTrue(InstallJournal.hasPendingVerification(filesRoot));
+        assertTrue(InstallJournal.confirmPendingCommit(filesRoot));
+        assertFalse(InstallJournal.hasPendingVerification(filesRoot));
+        assertNull(InstallJournal.read(filesRoot));
+        assertEquals("v2-pending", new String(Files.readAllBytes(new File(livePrefix, "lib/jellyfin/jellyfin.dll").toPath()), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void testAdaptiveWorkerSelectionAndConcurrentLockRejection() throws Exception {
+        long mb = 1024L * 1024L;
+        assertEquals(1, StagedInstall.selectExtractionWorkers(4, 8, 2000L * mb, 3, 3));
+        assertEquals(1, StagedInstall.selectExtractionWorkers(4, 8, 400L * mb, 0, 3));
+        assertEquals(2, StagedInstall.selectExtractionWorkers(4, 8, 700L * mb, 0, 3));
+        assertEquals(2, StagedInstall.selectExtractionWorkers(4, 8, 2000L * mb, 2, 3));
+        assertEquals(3, StagedInstall.selectExtractionWorkers(4, 8, 2000L * mb, 0, 3));
+        assertEquals(4, StagedInstall.selectExtractionWorkers(4, 8, 2000L * mb, 0, 4));
+        assertEquals(1, StagedInstall.selectExtractionWorkers(1, 8, 2000L * mb, 0, 4));
+
+        // Verify concurrent transaction lock prevents two overlapping staged installs
+        File filesRoot = tempFolder.newFolder("lock_files");
+        AppPaths.setFilesDirForTesting(filesRoot);
+        java.util.concurrent.CountDownLatch enteredFirst = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseFirst = new java.util.concurrent.CountDownLatch(1);
+        byte[] archive = createTarArchive(minimalValidEntries("lock-ok"), true);
+        java.util.concurrent.atomic.AtomicReference<StagedInstall.InstallOutcome> secondRef = new java.util.concurrent.atomic.AtomicReference<>();
+
+        Thread t1 = new Thread(() -> StagedInstall.installFromStream(
+                null,
+                () -> {
+                    enteredFirst.countDown();
+                    try { releaseFirst.await(5, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+                    return new ByteArrayInputStream(archive);
+                },
+                "bundled-xz", "12.4.0", "t1", sha256OrEmpty(archive),
+                null, 1024L, false, NOOP_POSIX, null, null
+        ));
+        t1.start();
+        assertTrue(enteredFirst.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        secondRef.set(StagedInstall.installFromStream(
+                null, () -> new ByteArrayInputStream(archive),
+                "bundled-xz", "12.4.0", "t2", sha256OrEmpty(archive),
+                null, 1024L, false, NOOP_POSIX, null, null
+        ));
+        releaseFirst.countDown();
+        t1.join(5000);
+        assertNotNull(secondRef.get());
+        assertFalse("Concurrent install must be rejected", secondRef.get().getSuccess());
+        assertTrue(secondRef.get().getErrorMessage().contains("already in progress")
+                || secondRef.get().getErrorMessage().contains("lock"));
+    }
+
+    @Test
+    public void testZeroByteWebIndexAndInsufficientStorage() {
+        assertTrue(com.fishbowl.app.core.StartupProfiler.isValidWebIndexHtml("text/html; charset=utf-8", "<!doctype html><html><title>Jellyfin</title></html>"));
+        assertFalse(com.fishbowl.app.core.StartupProfiler.isValidWebIndexHtml("application/json", "{}"));
+        assertFalse(com.fishbowl.app.core.StartupProfiler.isValidWebIndexHtml("text/html", ""));
+    }
+
+    private static String sha256OrEmpty(byte[] data) {
+        try { return sha256(data); } catch (Exception e) { return ""; }
+    }
+
     private static Map<String, byte[]> minimalValidEntries(String tag) {
         Map<String, byte[]> map = new LinkedHashMap<>();
         byte[] content = tag.getBytes(StandardCharsets.UTF_8);

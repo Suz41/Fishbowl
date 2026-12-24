@@ -40,6 +40,14 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
+      - name: Cache Robolectric Android SDK JARs
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-m2-${{ runner.os }}-${{ hashFiles('gradle.properties', 'app/build.gradle') }}
+          restore-keys: |
+            robolectric-m2-${{ runner.os }}-
+
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
@@ -89,7 +97,24 @@ jobs:
         run: ./gradlew :app:compileDebugKotlin :app:compileDebugJavaWithJavac
 
       - name: Run Unit Tests
-        run: ./gradlew testDebugUnitTest
+        run: |
+          set -e
+          for attempt in 1 2 3; do
+            if [ "$attempt" -eq 1 ]; then
+              if ./gradlew testDebugUnitTest --no-daemon; then
+                exit 0
+              fi
+            else
+              echo "Unit test attempt $attempt using Google Maven Central mirror for Robolectric JARs..."
+              if ./gradlew testDebugUnitTest --no-daemon -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2/; then
+                exit 0
+              fi
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 5))
+            fi
+          done
+          exit 1
 
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug

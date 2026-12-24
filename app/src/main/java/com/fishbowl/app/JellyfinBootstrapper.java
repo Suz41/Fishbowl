@@ -33,6 +33,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import android.app.ActivityManager;
+import android.os.Build;
 import android.os.PowerManager;
 import kotlin.Pair;
 
@@ -376,6 +378,58 @@ public class JellyfinBootstrapper {
         return performStagedInstallFromBundledAssets(context, callback, false);
     }
 
+    public static boolean confirmPendingRuntimeVerified(Context context) {
+        if (context != null) AppPaths.init(context);
+        File filesDir = AppPaths.getFilesDir();
+        if (!InstallJournal.hasPendingVerification(filesDir)) return false;
+        return InstallJournal.confirmPendingCommit(filesDir);
+    }
+
+    public static boolean rollbackPendingRuntimeIfAvailable(Context context) {
+        if (context != null) AppPaths.init(context);
+        File filesDir = AppPaths.getFilesDir();
+        if (!InstallJournal.hasPendingVerification(filesDir)) return false;
+        synchronized (EXTRACT_LOCK) {
+            boolean restored = InstallJournal.rollbackPending(filesDir);
+            if (restored) {
+                isInitializedCached = null;
+                symlinksVerified = false;
+                Log.w(TAG, "Rolled back pending runtime upgrade to previous working runtime.");
+            }
+            return restored;
+        }
+    }
+
+    private static int resolveAdaptiveWorkers(Context context, int componentCount) {
+        int cpuCores = Math.max(1, Runtime.getRuntime().availableProcessors());
+        long availRamBytes = -1L;
+        int thermalStatus = 0;
+        if (context != null) {
+            try {
+                ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                    am.getMemoryInfo(mi);
+                    availRamBytes = mi.availMem;
+                }
+            } catch (Throwable ignored) {}
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        thermalStatus = pm.getCurrentThermalStatus();
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        int workers = StagedInstall.selectExtractionWorkers(
+                componentCount, cpuCores, availRamBytes, thermalStatus, DEFAULT_COMPONENT_EXTRACT_WORKERS);
+        Log.i(TAG, "Adaptive extraction workers=" + workers + " (cores=" + cpuCores
+                + ", availRamMB=" + (availRamBytes >= 0 ? (availRamBytes / (1024L * 1024L)) : -1)
+                + ", thermal=" + thermalStatus + ")");
+        return workers;
+    }
+
     private static boolean performStagedInstallFromBundledAssets(Context context, ProgressCallback callback, boolean forceReplace) {
         PowerManager pm = context != null ? (PowerManager) context.getSystemService(Context.POWER_SERVICE) : null;
         PowerManager.WakeLock wakeLock = null;
@@ -423,7 +477,7 @@ public class JellyfinBootstrapper {
                             }
                     ));
                 }
-                int workers = Math.max(1, Math.min(DEFAULT_COMPONENT_EXTRACT_WORKERS, Runtime.getRuntime().availableProcessors()));
+                int workers = resolveAdaptiveWorkers(context, bundle.getArchives().size());
                 installedLayoutLabel = "split-components/" + workers + "w";
                 if (callback != null) {
                     callback.onProgress("Unpacking offline runtime (" + bundle.getArchives().size() + " components)...", 8);
@@ -445,7 +499,8 @@ public class JellyfinBootstrapper {
                         Archives.DefaultPosixOps.INSTANCE,
                         stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
                         callback != null ? callback::onProgress : null,
-                        () -> installCancelled.get()
+                        () -> installCancelled.get(),
+                        true
                 );
             } else {
                 Pair<ArchiveFormat, List<String>> bundled = Archives.findBundledRuntimeParts(context);
@@ -493,7 +548,8 @@ public class JellyfinBootstrapper {
                         compressedBytes,
                         null,
                         () -> installCancelled.get(),
-                        fullLayoutCheck
+                        fullLayoutCheck,
+                        true
                 );
             }
 

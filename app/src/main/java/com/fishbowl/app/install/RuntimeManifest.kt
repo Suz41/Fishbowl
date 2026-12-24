@@ -9,7 +9,7 @@ import java.io.File
 /**
  * Metadata describing an installed or remotely available Jellyfin runtime archive.
  */
-data class RuntimeManifest(
+data class RuntimeManifest @JvmOverloads constructor(
     val version: String,
     val runtimeTag: String,
     val archiveFormat: String,
@@ -261,14 +261,7 @@ object RuntimePackageStore {
     fun writeInstalledManifest(manifest: RuntimeManifest): Boolean {
         return try {
             val file = getManifestFile()
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "$MANIFEST_FILE_NAME.tmp")
-            tmp.writeText(manifest.toJson().toString(2), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(manifest.toJson().toString(2), Charsets.UTF_8)
-                tmp.delete()
-            }
-            true
+            InstallJournal.writeAtomically(file, manifest.toJson().toString(2))
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to write runtime manifest: ${t.message}", t)
             false

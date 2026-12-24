@@ -61,7 +61,21 @@ Measured on `ubuntu-24.04` (CI run `51602732194`) from the exact same pruned `us
 | **`split-parallel-3` (3w, selected)** | **`115,772,320` B (`110.41 MiB`)** | **`4`** | **`2,290.2 ms` (`2.35x`)** | **`5.80s / 0.86s`** | **`13,376 KiB`** |
 | `split-parallel-4` (4w) | `115,772,320` B (`110.41 MiB`) | `4` | `2,369.4 ms` | `5.90s / 0.85s` | `13,388 KiB` |
 
-Selected **`split-components` (3 parallel workers)** because it costs only `+12,340` B (`+0.01%`) versus `single-solid`, saves `12,645,496` B (`-9.8%`) versus the legacy bundle, cuts extraction time by `2.35x` on CI, fits every archive cleanly under GitHub's `50 MiB` warning limit without chunking, and unlocks independent future component updates (for example, `runtime-jellyfin.tar.xz` is only `13.1 MiB`):
+- Selected **`split-components` (`3` parallel workers)** because it costs only `+12,340` B (`+0.01%`) versus `single-solid`, saves `12,645,496` B (`-9.8%`) versus the legacy bundle, cuts extraction time by **`2.35x` on CI** and **`2.36x` on SM6450 ART**, fits every archive cleanly under GitHub's `50 MiB` warning limit without chunking, and unlocks independent future component updates (for example, `runtime-jellyfin.tar.xz` is only `13.1 MiB`):
+
+### On-Device SM6450 ART Benchmark (`org.tukaani:xz:1.12` + `commons-compress:1.28.0`)
+
+Measured directly on `10BE6M0LZ0000CK` (`SM6450`, Android 16 / API 36) via standalone `app_process` (`BenchExtract.dex`) extracting the exact `3,636`-entry archives:
+
+| Mode | Workers | Wall Time | User / Sys CPU | Peak RSS (`VmHWM`) | Thermal Before -> After | Battery Temp |
+|---|---:|---:|---:|---:|---|---:|
+| `single-solid` | `1` | `25,279 ms` (`25.28s`) | `23.32s / 1.26s` | `140,976 KiB` (`137.7 MiB`) | `2 -> 2` | `36.0 C -> 36.0 C` |
+| `split-components` | `1` | `24,967 ms` (`24.97s`) | `22.98s / 1.25s` | `136,640 KiB` (`133.4 MiB`) | `2 -> 2` | `36.0 C -> 36.0 C` |
+| `split-components` | `2` | `12,829 ms` (`12.83s`, `1.97x`) | `22.92s / 1.13s` | `143,912 KiB` (`140.5 MiB`) | `2 -> 2` | `36.0 C -> 36.0 C` |
+| **`split-components` (max default)** | **`3`** | **`10,724 ms` (`10.72s`, `2.36x`)** | `25.53s / 0.98s` | **`146,640 KiB` (`143.2 MiB`)** | `2 -> 3` | `36.0 C -> 36.0 C` |
+| `split-components` | `4` | `11,734 ms` (`11.73s`, `2.15x`) | `26.20s / 1.21s` | `153,296 KiB` (`149.7 MiB`) | `3 -> 3` | `36.0 C -> 36.0 C` |
+
+Because `split-3w` beat `split-4w` with `6.5 MiB` lower peak RSS while `split-2w` held `Thermal Status: 2 -> 2` and `split-1w` minimized peak RSS (`133.4 MiB`), `StagedInstall.selectExtractionWorkers(...)` selects `3w` when cool/healthy, `2w` at `Thermal Status == 2` or `< 900 MiB` free RAM, and `1w` at `Thermal Status >= 3` or `< 512 MiB` free RAM.
 
 | Archive | Compressed Bytes | Uncompressed Bytes | Entries | SHA-256 |
 |---|---:|---:|---:|---|
@@ -72,13 +86,14 @@ Selected **`split-components` (3 parallel workers)** because it costs only `+12,
 
 ## 6. Installer & Verification Hardening
 
-1. `RuntimeManifest.kt`: updated defaults to `10.0.16-2`, `8.1.3-2`, `3.55.0`, `3.5.10`, `12.4.0` web, `minAndroidApi=24`, and added `BundledRuntimeBundle` JSON parsing (backward-compatible with legacy manifests).
+1. `RuntimeManifest.kt`: updated defaults to `10.0.16-2`, `8.1.3-2`, `3.55.0`, `3.5.10`, `12.4.0` web, `minAndroidApi=24`, added `@JvmOverloads` for Java interop, `BundledRuntimeBundle` JSON parsing, and `fsync` manifest writes via `InstallJournal.writeAtomically`.
 2. `Archives.kt`: added `readBundledRuntimeBundle(context)` and fixed thread-safe `destDir.mkdirs()` handling for parallel extraction.
-3. `StagedInstall.kt`: added `installFromComponents(...)` with descending-size scheduling across 3 workers, per-component SHA-256 verification, full offline layout check (`13` required files), pre-created staging directory, storage preflight fix rejecting genuinely `0`-byte free disks (`available in 0 until requiredFree`), and shared atomic commit/rollback pipeline.
-4. `InstallJournal`: added journal-less backup recovery (`usr.old.*`) when the journal file itself is missing or corrupt and live `usr` is unhealthy.
-5. `JellyfinBootstrapper.java`: prefers `runtime-bundle-manifest.json` (`split-components`, 3 workers), preserves legacy single-archive fallback and optional `RuntimeUpdater` online updates, and keeps existing installations untouched across APK upgrades.
-6. `InstalledRuntimeInfo.java`, `TranscodingDiagnostics.java`, `SetupScreen.kt`, `AboutScreen.kt`: added `.fishbowl-openssl-*` marker detection and removed hardcoded `7.1.4-Jellyfin` UI/diagnostic strings.
-7. `.github/workflows/build.yml` & `scripts/build-android-integration.sh`: updated CI integrity check to verify `runtime-bundle-manifest.json` and every part's SHA-256; wired `prune-runtime-artifacts.py` into fresh native builds.
+3. `StagedInstall.kt`: added `installFromComponents(...)` with descending-size scheduling, per-component SHA-256 verification, full offline layout check (`13` required files), pre-created staging directory, storage preflight fix rejecting genuinely `0`-byte free disks (`available in 0 until requiredFree`), concurrent transaction lock (`AtomicBoolean` + cross-process `FileChannel.tryLock()` on `.fishbowl_install.lock`), RAM/thermal adaptive `selectExtractionWorkers(...)`, and two-phase `keepBackupUntilReadinessVerified` preserving `usr.old.*` + `.fishbowl_manifest.bak.*` until strict readiness passes.
+4. `InstallJournal`: added `Phase.PENDING_VERIFICATION`, `previousManifestPath`, `writeAtomically` with `fd.sync()`, `hasPendingVerification`, `confirmPendingCommit`, `rollbackPending`, and journal-less backup recovery (`usr.old.*`) when the journal file itself is missing or corrupt.
+5. `JellyfinBootstrapper.java` & `JellyfinController.java`: prefers `runtime-bundle-manifest.json` (`split-components`, adaptive `3w/2w/1w`), preserves legacy single-archive fallback and optional `RuntimeUpdater` online updates, checks all **4** strict readiness endpoints (`/health` `Healthy`, `/System/Info/Public` JSON, `/Users/Public` JSON array, `/web/index.html` HTML `200`), confirms pending commits only after strict readiness passes, and automatically rolls back pending upgrades on startup failure.
+6. `NativeRuntimeCandidate.java`: fixed same-tick, same-length marker cache invalidation bug (root cause of prior CI run `51545627593` failure at `NativeRuntimeCandidateTest.java:44`) by reading the 65-byte marker text on every call while caching only the expensive multi-MB binary SHA-256 digest.
+7. `InstalledRuntimeInfo.java`, `TranscodingDiagnostics.java`, `SetupScreen.kt`, `AboutScreen.kt`: added `.fishbowl-openssl-*` marker detection and removed hardcoded `7.1.4-Jellyfin` UI/diagnostic strings.
+8. `.github/workflows/build.yml` & `scripts/build-android-integration.sh`: updated CI integrity check to verify `runtime-bundle-manifest.json` and every part's SHA-256, cached `~/.m2/repository/org/robolectric`, added 3-attempt retry with Google Maven Central mirror fallback (zero skipped tests), and wired `prune-runtime-artifacts.py` into fresh native builds.
 
 ## 7. Before-and-After Comparison (`SM6450`, Android 16 / API 36)
 
@@ -94,7 +109,7 @@ Selected **`split-components` (3 parallel workers)** because it costs only `+12,
 | Cold cached startup (SM6450, Status 2, 35 C, 7 cores) | `9.32s` core baseline (`d3d2c290`) | **`7.25s` core** (`FAST_PATH_SKIP_DI=154.1ms`, `setFFmpeg=31.9ms`, `hit=0/6` post-swap) |
 | Warm cached startup (SM6450, Status 2, 35 C, 8 cores) | `7.37s` core (`76befb99`) | **`7.21s` core** (`FAST_PATH_SKIP_DI=134.7ms`, `PluginCache=6/6` `62.2ms`, `setFFmpeg=34.3ms`, `DeferredRecordingsHost=18.0ms`) |
 | Idle Jellyfin RAM (fresh boot) | `216–259 MiB` PSS | `216,231 KiB` PSS + `2,952 KiB` SwapPSS (airplane first boot); `233,606 KiB` PSS, `0` Swap (warm cached) |
-| CPU usage during extraction | Not measured on device | CI Ubuntu: `5.80s` user / `0.86s` sys across 3 workers (`NOT TESTED` separately on device) |
+| CPU usage during extraction | Not measured on device | SM6450 ART: `23.32s/1.26s` (`single`), `22.92s/1.13s` (`split-2w`), `25.53s/0.98s` (`split-3w`), `26.20s/1.21s` (`split-4w`) |
 
 ## 8. Validation Matrix
 
@@ -102,19 +117,22 @@ Selected **`split-components` (3 parallel workers)** because it costs only `+12,
 |---|---|---|
 | Fresh APK install in airplane mode (`airplane_mode_on=1`) | **PASS** | `10BE6M0LZ0000CK`: streamed all 4 `.tar.xz` archives offline in `18.82s` (`19.79s` total), `3,636` entries |
 | Runtime extraction without internet | **PASS** | `StagedInstall` + `ElfCheck` + smoke checks passed offline (`patch=0ms`, `elf=12ms`, `smoke=931ms`, `swap=1ms`) |
-| First-run Jellyfin setup and local playback | **PASS (setup/API) / NOT TESTED (TV playback)** | Auto-backup recovery restored `suz` offline and served `200/200/200/200`; live TV playback and empty wizard without local backup were not run in this pass |
-| Interrupted installation and recovery | **PASS (unit tests)** | `Phase4InstallTest`: `testJournalRecoveryRestoresInterruptedSwap`, `testCorruptJournalStillRestoresBackupWhenLiveMissing`, `testExtractionCancellationAbortsSafelyWithoutCorruptingPrefix` |
+| SM6450 `single-solid` vs `split` `1/2/3/4`w benchmark | **PASS** | `single 25.28s`, `split-1w 24.97s`, `split-2w 12.83s`, `split-3w 10.72s`, `split-4w 11.73s` (`VmHWM 133.4–149.7 MiB`) |
+| First-run Jellyfin setup and local playback | **PASS (setup/API) / NOT TESTED (TV playback)** | Auto-backup recovery restored `suz` offline and served `200/200/200/200`; live TV playback and empty wizard without local backup were not run |
+| Interrupted installation, process death & recovery | **PASS (unit tests)** | `Phase4InstallTest`: `testJournalRecoveryRestoresInterruptedSwap`, `testCorruptJournalStillRestoresBackupWhenLiveMissing`, `testExtractionCancellationAbortsSafelyWithoutCorruptingPrefix`; live `SIGKILL` on phone not executed |
+| Concurrent install transaction locking | **PASS (unit test)** | `Phase4InstallTest`: `testAdaptiveWorkerSelectionAndConcurrentLockRejection` |
 | Insufficient storage handling | **PASS (unit check + preflight code)** | `StagedInstall.beginTransaction` rejects `available in 0 until requiredFree`; destructive device disk-fill test not performed |
 | Corrupted runtime archive rejection | **PASS (unit tests)** | `Phase4InstallTest`: `testZipSlipAndShaMismatchRejectedCleanly`, `testSplitComponentParallelExtractionIntegrityAndCorruptionRejection` |
+| Two-phase `PENDING_VERIFICATION` confirm & rollback | **PASS (unit tests)** | `Phase4InstallTest`: `testPendingVerificationPreservesBackupConfirmAndRollback` (preserves `usr.old.*` + restores previous manifest) |
 | Existing installation upgrade without data loss | **PASS** | `adb install -r` over active app preserved `jellyfin.db` (`6,557,696` B), `11` subtitle dirs, `5` attachment dirs, and booted `200/200/200/200` |
-| Runtime rollback compatibility | **PASS (unit tests)** | Failed swap and post-swap verification restore `usr.old.*` without touching `files/home` DB |
+| Runtime pruning audit (native libs, `etc`, `usr/bin`, plugins) | **PASS** | `255` `.so*` intact (`libSkiaSharp`, `libHarfBuzzSharp`, `libOpenCL`, `libe_sqlite3`, `libssl.so.3`, `libcrypto.so.3`, `libicudata/i18n/uc`, `libfontconfig`, `libfreetype`, `libharfbuzz`, `libfribidi`, `libass`, `libexpat.so.1`, `libxml2.so.16`, `libz.so.1`, `libMonoPosixHelper`); `6/6` plugin cache hits; `0` `.a`, `0` Python |
 | Actual installed dependency versions | **PASS** | Verified live: Jellyfin `12.4.0`, `.NET`/`ASP.NET 10.0.16`, `FFmpeg/FFprobe 8.1.3-Jellyfin-Fishbowl-8.1.3-2`, `SQLite 3.55.0`, `OpenSSL 3.5.10`, `jellyfin-web 12.4.0` |
-| All four readiness endpoints | **PASS** | `/System/Info/Public`, `/health`, `/Users/Public`, `/web/index.html` all `200` on fresh offline, cold cached, and warm cached starts |
-| Direct Play and software transcoding | **PASS (SW encode) / NOT TESTED (live Direct Play)** | `libx264` 720p30 SW encode verified (`7453.99 kb/s`) from fresh offline `files/usr`; live movie Direct Play session not run in this pass |
+| All four readiness endpoints | **PASS** | `/System/Info/Public`, `/health`, `/Users/Public`, `/web/index.html` all `200` and enforced inside `JellyfinController.probeClientReadinessStatus()` |
+| Direct Play and software transcoding | **PASS (SW encode) / NOT TESTED (live Direct Play)** | `libx264` 720p30 SW encode verified (`7453.99 kb/s`) from fresh offline `files/usr`; live movie Direct Play session not run |
 | Existing hardware acceleration integration | **PASS (FFmpeg MediaCodec probe/encode)** | `hwaccel types: ["opencl", "mediacodec"]`, `h264_mediacodec` 720p30 `1.37x` (`42 fps`), `hevc_mediacodec` 720p30 `2.3x`; opt-in gating preserved |
-| Unit tests (local) | **PASS** | `41` suites, `321` tests, `0` failures, `0` errors, `0` skipped |
-| Android Lint (local) | **PASS (zero new errors)** | `86` errors (`84` pre-existing `NewApi`, `1` `PropertyEscape`, `1` `MissingSuperCall`); `0` errors in modified installer/bootstrap/about files |
-| Debug & Release-Validation APK builds | **PASS** | Debug `159,284,807` B (`7a508660...`), Release-Validation `138,785,262` B (`f61b8525...`) |
-| GitHub Actions CI (`4acca074`) | **PASS (Linter + Bundle) / FAIL (transient Robolectric fetch in Build Bot)** | `Linter Bot 51602732135` PASS, `Bundle 51602732194` PASS, `Build Bot 51602732305` hit Maven Central `HttpURLConnection` error; re-verified on final push |
+| MediaCodec same-tick SHA-256 marker fix | **PASS** | `NativeRuntimeCandidateTest.matchCacheInvalidatesOnBinaryOrMarkerChangeAndRemoval` includes same-tick same-length overwrite check |
+| Unit tests (local) | **PASS** | `41` suites, `324` tests, `0` failures, `0` errors, `0` skipped |
+| Android Lint (local) | **PASS (zero new errors)** | `86` errors (`84` pre-existing `NewApi`, `1` `PropertyEscape`, `1` `MissingSuperCall`) |
+| Debug & Release-Validation APK builds | **PASS (CI + local Debug)** | Final Debug `159,284,807` B (`73f8d161...`); Release-Validation `138,785,262` B (`f61b8525...`, verified on `6341b3a0` CI `51607778538`; local R8 cancelled after stalling >6m30s at `-Xmx2048M`) |
+| GitHub Actions CI (`6341b3a0`) | **PASS** | `Build Bot 51607778538` PASS (`6m9s`), `Linter Bot 51607778474` PASS (`2m1s`), `Bundle 51602732194` PASS (`4m21s`) |
 | Pocketfin comparison | **BLOCKED / N/A** | Public search found only `CidVonHighwind/pocketfin` (PSP client), not an Android Jellyfin server |
-| SM6450 `single-solid` vs `split-seq` ART extraction | **NOT TESTED** | Compared on `ubuntu-24.04` CI; `split-parallel-3` measured directly on SM6450 |

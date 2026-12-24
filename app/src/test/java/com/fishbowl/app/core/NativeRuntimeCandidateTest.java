@@ -146,5 +146,16 @@ public class NativeRuntimeCandidateTest {
         // Deleting marker invalidates immediately.
         assertTrue(marker.delete());
         assertFalse(NativeRuntimeCandidate.hasMediaCodecBackend(prefix));
+
+        // Same-tick, same-length marker overwrite must invalidate immediately too.
+        byte[] wrongDigest = ("0".repeat(64) + "\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] rightDigest = (sha256Hex(sameLen) + "\n").getBytes(StandardCharsets.US_ASCII);
+        assertEquals(wrongDigest.length, rightDigest.length);
+        Files.write(marker.toPath(), wrongDigest);
+        long sameTick = marker.lastModified();
+        assertFalse(NativeRuntimeCandidate.hasMediaCodecBackend(prefix));
+        Files.write(marker.toPath(), rightDigest);
+        marker.setLastModified(sameTick);
+        assertTrue(NativeRuntimeCandidate.hasMediaCodecBackend(prefix));
     }
 }

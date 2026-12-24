@@ -141,6 +141,18 @@ public final class StartupProfiler {
         return trimmed.startsWith("[") && trimmed.endsWith("]");
     }
 
+    public static boolean isValidWebIndexHtml(String contentType, String body) {
+        if (contentType != null) {
+            String ct = contentType.toLowerCase(Locale.ROOT);
+            if (!ct.isEmpty() && !ct.contains("text/html") && !ct.contains("application/xhtml")) {
+                return false;
+            }
+        }
+        if (body == null || body.isEmpty()) return false;
+        String lower = body.toLowerCase(Locale.ROOT);
+        return lower.contains("jellyfin") || lower.contains("<html") || lower.contains("<!doctype html");
+    }
+
     public static Stats computeStats(List<Double> values) {
         if (values == null || values.isEmpty()) return null;
         List<Double> sorted = new ArrayList<>();

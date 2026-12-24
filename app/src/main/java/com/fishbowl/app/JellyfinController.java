@@ -1624,22 +1624,34 @@ public class JellyfinController {
                         lastError = "JELLYFIN FAILED TO START (exit " + exitCode + ")";
                         setStateLocked(State.FAILED);
                     }
+                    if (JellyfinBootstrapper.rollbackPendingRuntimeIfAvailable(ctx)) {
+                        appendLogLocked("Rolled back failed runtime update to previous working runtime.");
+                        lastError = "NEW RUNTIME FAILED (exit " + exitCode + ") — rolled back to previous working runtime.";
+                    }
                     recordStartupFailure(ctx, "process_exit_" + exitCode);
                     recordKillEvent(ctx, "Startup Sequence Process Exit", exitCode, 0);
                     dispatchRecovery = true;
                 } else if (ready && currentState == State.STARTING) {
                     // 2. Genuine Client Readiness Confirmation:
-                    // /health == Healthy + /System/Info/Public JSON + /Users/Public JSON array.
+                    // /health == Healthy + /System/Info/Public JSON + /Users/Public JSON array + /web/index.html 200 HTML.
                     long readyNano = System.nanoTime();
                     lastSuccessfulHealthCheckMs = System.currentTimeMillis();
                     autoRestartCount.set(0); // successful start resets crash counter
                     startupProfiler.markReady(readyNano);
                     if (activeTrace != null) activeTrace.genuineReadyNano = readyNano;
-                    appendLogLocked("Health=Healthy, PublicInfo & Users/Public -> HTTP 200 JSON - server is RUNNING (READY)");
+                    appendLogLocked("Health=Healthy, PublicInfo, Users/Public & Web UI -> HTTP 200 - server is RUNNING (READY)");
                     setStateLocked(State.RUNNING);
                     // §3/§12: Stop polling once healthy — zero steady-state polling overhead
                     cancelHealthCheckLocked();
                     recordStartupBenchmark(memoryLabel, readyNano);
+                    final Context verifyCtx = ctx;
+                    new Thread(() -> {
+                        if (JellyfinBootstrapper.confirmPendingRuntimeVerified(verifyCtx)) {
+                            synchronized (JellyfinController.this) {
+                                appendLogLocked("Pending runtime upgrade verified & committed; previous backup removed.");
+                            }
+                        }
+                    }, "RuntimeCommitConfirm").start();
                     return;
                 } else if (currentState == State.STARTING) {
                     StartupStage previousStage = currentStage;
@@ -1656,12 +1668,16 @@ public class JellyfinController {
 
                         // Bounded Health Response Deadline: Port listening but HTTP readiness unresponsive
                         if (sincePort > HEALTH_RESPONSE_DEADLINE_MS && !logProgressing) {
-                            appendLogLocked("HEALTH TIMEOUT: Port 8096 listening but /health, /System/Info/Public, and /Users/Public not ready for "
+                            appendLogLocked("HEALTH TIMEOUT: Port 8096 listening but /health, /System/Info/Public, /Users/Public, and /web/index.html not ready for "
                                     + (sincePort / 1000) + "s. No active log writes. Server hung.");
                             cancelHealthCheckLocked();
                             process.destroyForcibly();
                             jellyfinProcess = null;
                             lastError = "SERVER UNRESPONSIVE (Health check timed out after " + (sincePort / 1000) + "s)";
+                            if (JellyfinBootstrapper.rollbackPendingRuntimeIfAvailable(ctx)) {
+                                appendLogLocked("Rolled back unresponsive runtime update to previous working runtime.");
+                                lastError = "NEW RUNTIME UNRESPONSIVE — rolled back to previous working runtime.";
+                            }
                             setStateLocked(State.FAILED);
                             recordStartupFailure(ctx, "health_timeout");
                             recordKillEvent(ctx, "HTTP Readiness Timeout (Hung Server)", -1, sincePort / 1000);
@@ -1683,6 +1699,10 @@ public class JellyfinController {
                             process.destroyForcibly();
                             jellyfinProcess = null;
                             lastError = "STARTUP TIMEOUT (Process did not open port within 90s)";
+                            if (JellyfinBootstrapper.rollbackPendingRuntimeIfAvailable(ctx)) {
+                                appendLogLocked("Rolled back timed-out runtime update to previous working runtime.");
+                                lastError = "NEW RUNTIME TIMED OUT — rolled back to previous working runtime.";
+                            }
                             setStateLocked(State.FAILED);
                             recordStartupFailure(ctx, "startup_timeout");
                             recordKillEvent(ctx, "Startup Timeout (Port 8096 not opened)", -1, sinceLaunch / 1000);
@@ -1996,6 +2016,12 @@ public class JellyfinController {
         if (users.code < 0) return -1;
         if (users.code != 200) return users.code;
         if (!StartupProfiler.isValidUsersPublicJson(users.contentType, users.body)) {
+            return 202;
+        }
+        HttpResponse web = httpGetShort("http://127.0.0.1:8096/web/index.html", 1000, 1200);
+        if (web.code < 0) return -1;
+        if (web.code != 200) return web.code;
+        if (!StartupProfiler.isValidWebIndexHtml(web.contentType, web.body)) {
             return 202;
         }
         return 200;
