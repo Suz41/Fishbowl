@@ -23,9 +23,9 @@ on:
         default: false
         type: boolean
       ef_compiled_model:
-        description: 'Generate and enable EF Core compiled model for JellyfinDbContext (experimental)'
+        description: 'Generate and enable EF Core compiled model for JellyfinDbContext'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -58,8 +58,8 @@ jobs:
           git -C "$jf" apply --check "$GITHUB_WORKSPACE/patches/jellyfin-12.4-native-integration.patch"
           git -C "$jf" apply "$GITHUB_WORKSPACE/patches/jellyfin-12.4-native-integration.patch"
           git -C "$jf" diff --check
-      - name: Generate EF Core compiled model (experimental)
-        if: ${{ inputs.ef_compiled_model }}
+      - name: Generate EF Core compiled model
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.ef_compiled_model != false }}
         run: |
           cd "$RUNNER_TEMP/jellyfin"
           dotnet tool install --global dotnet-ef --version 10.0.14 || dotnet tool install --global dotnet-ef --version 10.0.*

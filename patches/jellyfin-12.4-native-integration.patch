@@ -1516,7 +1516,7 @@ index 1a54565..52b35c7 100644
                  try
                  {
 diff --git a/Jellyfin.Server/Migrations/JellyfinMigrationService.cs b/Jellyfin.Server/Migrations/JellyfinMigrationService.cs
-index 21ffab8..488d7f8 100644
+index 21ffab8..32ee562 100644
 --- a/Jellyfin.Server/Migrations/JellyfinMigrationService.cs
 +++ b/Jellyfin.Server/Migrations/JellyfinMigrationService.cs
 @@ -1,5 +1,6 @@
@@ -1526,7 +1526,36 @@ index 21ffab8..488d7f8 100644
  using System.Globalization;
  using System.IO;
  using System.Linq;
-@@ -197,8 +198,11 @@ internal class JellyfinMigrationService
+@@ -28,6 +29,7 @@ namespace Jellyfin.Server.Migrations;
+ internal class JellyfinMigrationService
+ {
+     private const string DbFilename = "library.db";
++    private static readonly Lazy<HashSet<MigrationStage>> CachedMigrations = new(DiscoverMigrations);
+     private readonly IDbContextFactory<JellyfinDbContext> _dbContextFactory;
+     private readonly ILoggerFactory _loggerFactory;
+     private readonly IStartupLogger _startupLogger;
+@@ -59,8 +61,19 @@ internal class JellyfinMigrationService
+         _backupService = backupService;
+         _jellyfinDatabaseProvider = jellyfinDatabaseProvider;
+         _applicationPaths = applicationPaths;
++        Migrations = CachedMigrations.Value;
++    }
++
++    internal static IReadOnlyList<string> GetCodeMigrationIds(JellyfinMigrationStageTypes stage)
++    {
++        var found = CachedMigrations.Value.FirstOrDefault(e => e.Stage == stage);
++        return found is null ? [] : found.Select(e => e.BuildCodeMigrationId()).ToArray();
++    }
++
++    private static HashSet<MigrationStage> DiscoverMigrations()
++    {
+ #pragma warning disable CS0618 // Type or member is obsolete
+-        Migrations = [.. typeof(IMigrationRoutine).Assembly.GetTypes().Where(e => typeof(IMigrationRoutine).IsAssignableFrom(e) || typeof(IAsyncMigrationRoutine).IsAssignableFrom(e))
++        return [.. typeof(IMigrationRoutine).Assembly.GetTypes().Where(e => typeof(IMigrationRoutine).IsAssignableFrom(e) || typeof(IAsyncMigrationRoutine).IsAssignableFrom(e))
+             .Select(e => (Type: e, Metadata: e.GetCustomAttribute<JellyfinMigrationAttribute>(), Backup: e.GetCustomAttributes<JellyfinMigrationBackupAttribute>()))
+             .Where(e => e.Metadata is not null)
+             .GroupBy(e => e.Metadata!.Stage)
+@@ -197,8 +210,11 @@ internal class JellyfinMigrationService
      /// </summary>
      private async Task EnsureExistingDatabaseAsync(IApplicationPaths appPaths, ILogger logger)
      {
@@ -1538,7 +1567,7 @@ index 21ffab8..488d7f8 100644
          await using (dbContext.ConfigureAwait(false))
          {
              var databaseCreator = dbContext.Database.GetService<IDatabaseCreator>() as IRelationalDatabaseCreator
-@@ -216,13 +220,23 @@ internal class JellyfinMigrationService
+@@ -216,13 +232,23 @@ internal class JellyfinMigrationService
                  {
                      problem = "the database has no migration history";
                  }
@@ -1565,10 +1594,18 @@ index 21ffab8..488d7f8 100644
          {
              return;
 diff --git a/Jellyfin.Server/Program.cs b/Jellyfin.Server/Program.cs
-index 29c7d51..6309805 100644
+index 29c7d51..358180c 100644
 --- a/Jellyfin.Server/Program.cs
 +++ b/Jellyfin.Server/Program.cs
-@@ -101,9 +101,20 @@ namespace Jellyfin.Server
+@@ -25,6 +25,7 @@ using MediaBrowser.Common.Configuration;
+ using MediaBrowser.Common.Net;
+ using MediaBrowser.Controller;
+ using Microsoft.AspNetCore.Hosting;
++using Microsoft.Data.Sqlite;
+ using Microsoft.EntityFrameworkCore;
+ using Microsoft.Extensions.Configuration;
+ using Microsoft.Extensions.DependencyInjection;
+@@ -101,9 +102,20 @@ namespace Jellyfin.Server
              // Create an instance of the application configuration to use for application startup
              IConfiguration startupConfig = CreateAppConfiguration(options, appPaths);
              StartupHelpers.InitializeLoggingFramework(startupConfig, appPaths);
@@ -1591,13 +1628,21 @@ index 29c7d51..6309805 100644
              StartupLogger.Logger = new StartupLogger(_logger);
  
              // Use the logging framework for uncaught exceptions instead of std error
-@@ -140,13 +151,15 @@ namespace Jellyfin.Server
+@@ -140,13 +152,22 @@ namespace Jellyfin.Server
              StartupHelpers.PerformStaticInitialization();
  
              SetupServer.ReportActivity(StartupActivity.Initializing);
+-            await ApplyStartupMigrationAsync(appPaths, startupConfig, options).ConfigureAwait(false);
 +            var preMigT0 = Stopwatch.GetTimestamp();
-             await ApplyStartupMigrationAsync(appPaths, startupConfig, options).ConfigureAwait(false);
-+            _logger.LogInformation("[FISHBOWL-PROF] ApplyStartupMigrationAsync.Total: {Ms:F1}ms", Stopwatch.GetElapsedTime(preMigT0).TotalMilliseconds);
++            if (TryVerifyPreInitFast(appPaths, options))
++            {
++                _logger.LogInformation("[FISHBOWL-PROF] ApplyStartupMigrationAsync: FAST_PATH_SKIP_DI {Ms:F1}ms", Stopwatch.GetElapsedTime(preMigT0).TotalMilliseconds);
++            }
++            else
++            {
++                await ApplyStartupMigrationAsync(appPaths, startupConfig, options).ConfigureAwait(false);
++                _logger.LogInformation("[FISHBOWL-PROF] ApplyStartupMigrationAsync.Total: {Ms:F1}ms", Stopwatch.GetElapsedTime(preMigT0).TotalMilliseconds);
++            }
  
              do
              {
@@ -1608,7 +1653,7 @@ index 29c7d51..6309805 100644
                  {
                      _startTimestamp = Stopwatch.GetTimestamp();
                      try
-@@ -162,7 +175,7 @@ namespace Jellyfin.Server
+@@ -162,7 +183,7 @@ namespace Jellyfin.Server
                  }
              } while (_restartOnShutdown);
  
@@ -1617,7 +1662,7 @@ index 29c7d51..6309805 100644
          }
  
          private static async Task StartServer(IServerApplicationPaths appPaths, StartupOptions options, IConfiguration startupConfig)
-@@ -228,11 +241,18 @@ namespace Jellyfin.Server
+@@ -228,11 +249,18 @@ namespace Jellyfin.Server
                  try
                  {
                      configurationCompleted = true;
@@ -1637,7 +1682,7 @@ index 29c7d51..6309805 100644
  
                          if (!OperatingSystem.IsWindows() && startupConfig.UseUnixSocket())
                          {
-@@ -271,15 +291,15 @@ namespace Jellyfin.Server
+@@ -271,15 +299,15 @@ namespace Jellyfin.Server
              {
                  _restartOnShutdown = false;
                  _logger.LogCritical(ex, "Error while starting server");
@@ -1656,7 +1701,7 @@ index 29c7d51..6309805 100644
                  }
              }
              finally
-@@ -311,6 +331,7 @@ namespace Jellyfin.Server
+@@ -311,6 +339,7 @@ namespace Jellyfin.Server
          /// <returns>A task.</returns>
          public static async Task ApplyStartupMigrationAsync(ServerApplicationPaths appPaths, IConfiguration startupConfig, StartupOptions startupOptions)
          {
@@ -1664,7 +1709,7 @@ index 29c7d51..6309805 100644
              _migrationLogger = StartupLogger.Logger.BeginGroup<JellyfinMigrationService>($"Migration Service");
              var startupConfigurationManager = new ServerConfigurationManager(appPaths, _loggerFactory, new MyXmlSerializer());
              startupConfigurationManager.AddParts([new DatabaseConfigurationFactory()]);
-@@ -322,12 +343,29 @@ namespace Jellyfin.Server
+@@ -322,12 +351,29 @@ namespace Jellyfin.Server
                  .RegisterStartupLogger();
  
              var startupService = migrationStartupServiceProvider.BuildServiceProvider();
@@ -1694,10 +1739,113 @@ index 29c7d51..6309805 100644
          }
  
          /// <summary>
-@@ -405,6 +443,46 @@ namespace Jellyfin.Server
+@@ -405,6 +451,131 @@ namespace Jellyfin.Server
                  .AddInMemoryCollection(commandLineOpts.ConvertToConfig());
          }
  
++        private static bool TryVerifyPreInitFast(IApplicationPaths appPaths, StartupOptions options)
++        {
++            if (string.Equals(Environment.GetEnvironmentVariable("FISHBOWL_FORCE_STARTUP_MIGRATION_DI"), "1", StringComparison.Ordinal))
++            {
++                return false;
++            }
++
++            if (options.StartupMode is not (null or Configuration.StartupMode.MediaServer)
++                || !string.IsNullOrWhiteSpace(options.RestoreArchive))
++            {
++                return false;
++            }
++
++            if (File.Exists(Path.Join(appPaths.ConfigurationDirectoryPath, "migrations.xml")))
++            {
++                return false;
++            }
++
++            var dbPath = Path.Combine(appPaths.DataPath, "jellyfin.db");
++            if (!File.Exists(dbPath) || new FileInfo(dbPath).Length == 0 || !IsStartupWizardCompletedFast(appPaths.SystemConfigurationFilePath))
++            {
++                return false;
++            }
++
++            try
++            {
++                var connStr = new SqliteConnectionStringBuilder
++                {
++                    DataSource = dbPath,
++                    Mode = SqliteOpenMode.ReadOnly,
++                    Pooling = false
++                }.ToString();
++                using var conn = new SqliteConnection(connStr);
++                conn.Open();
++
++                var expectedSqlite = Environment.GetEnvironmentVariable("FISHBOWL_SQLITE_EXPECTED_VERSION");
++                if (!string.IsNullOrEmpty(expectedSqlite)
++                    && !string.Equals(conn.ServerVersion, expectedSqlite, StringComparison.Ordinal))
++                {
++                    return false;
++                }
++
++                var applied = new HashSet<string>(StringComparer.Ordinal);
++                using (var cmd = conn.CreateCommand())
++                {
++                    cmd.CommandText = "SELECT MigrationId FROM __EFMigrationsHistory";
++                    using var reader = cmd.ExecuteReader();
++                    while (reader.Read())
++                    {
++                        if (!reader.IsDBNull(0))
++                        {
++                            applied.Add(reader.GetString(0));
++                        }
++                    }
++                }
++
++                if (applied.Count == 0)
++                {
++                    return false;
++                }
++
++                foreach (var preId in JellyfinMigrationService.GetCodeMigrationIds(Migrations.Stages.JellyfinMigrationStageTypes.PreInitialisation))
++                {
++                    if (!applied.Contains(preId))
++                    {
++                        return false;
++                    }
++                }
++
++                return true;
++            }
++            catch (SqliteException)
++            {
++                return false;
++            }
++            catch (IOException)
++            {
++                return false;
++            }
++        }
++
++        private static bool IsStartupWizardCompletedFast(string systemConfigPath)
++        {
++            if (!File.Exists(systemConfigPath))
++            {
++                return false;
++            }
++
++            try
++            {
++                var content = File.ReadAllText(systemConfigPath);
++                return content.Contains("<IsStartupWizardCompleted>true</IsStartupWizardCompleted>", StringComparison.OrdinalIgnoreCase);
++            }
++            catch (IOException)
++            {
++                return false;
++            }
++            catch (UnauthorizedAccessException)
++            {
++                return false;
++            }
++        }
++
 +        private static bool ShouldSkipSetupServer(StartupOptions options, IApplicationPaths appPaths)
 +        {
 +            if (string.Equals(Environment.GetEnvironmentVariable("FISHBOWL_FORCE_SETUP_SERVER"), "1", StringComparison.Ordinal))
@@ -1717,25 +1865,7 @@ index 29c7d51..6309805 100644
 +                return false;
 +            }
 +
-+            var sysPath = appPaths.SystemConfigurationFilePath;
-+            if (!File.Exists(sysPath))
-+            {
-+                return false;
-+            }
-+
-+            try
-+            {
-+                var content = File.ReadAllText(sysPath);
-+                return content.Contains("<IsStartupWizardCompleted>true</IsStartupWizardCompleted>", StringComparison.OrdinalIgnoreCase);
-+            }
-+            catch (IOException)
-+            {
-+                return false;
-+            }
-+            catch (UnauthorizedAccessException)
-+            {
-+                return false;
-+            }
++            return IsStartupWizardCompletedFast(appPaths.SystemConfigurationFilePath);
 +        }
 +
          private static void PrepareDatabaseProvider(IServiceProvider services)
