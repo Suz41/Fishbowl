@@ -457,10 +457,111 @@ public class Phase4InstallTest {
                 .put("version", "12.4.0").put("runtimeTag", "t").put("archiveFormat", "xz")
                 .put("sourceType", "bundled-xz").put("archiveSha256", "abc"));
         assertEquals("arm64-v8a", m.getAbi());
-        assertEquals(21, m.getMinAndroidApi());
+        assertEquals(24, m.getMinAndroidApi());
         assertEquals(28, m.getTargetAndroidApi());
-        assertEquals("10.0.12", m.getDotnetVersion());
-        assertEquals("7.1.4-Jellyfin", m.getFfmpegVersion());
+        assertEquals("10.0.16-2", m.getDotnetVersion());
+        assertEquals("8.1.3-2", m.getFfmpegVersion());
+        assertEquals("3.55.0", m.getSqliteVersion());
+        assertEquals("3.5.10", m.getOpensslVersion());
+        assertEquals("12.4.0", m.getJellyfinWebVersion());
+    }
+
+    @Test
+    public void testSplitComponentParallelExtractionIntegrityAndCorruptionRejection() throws Exception {
+        File filesRoot = tempFolder.newFolder("split_files");
+        AppPaths.setFilesDirForTesting(filesRoot);
+        seedLivePrefix(AppPaths.getPrefixDir(), "v1-safe");
+
+        Map<String, byte[]> compNative = new LinkedHashMap<>();
+        compNative.put("lib/dotnet/dotnet", "dotnet-10.0.16-2".getBytes(StandardCharsets.UTF_8));
+        compNative.put("lib/libe_sqlite3.so", "sqlite-3.55.0".getBytes(StandardCharsets.UTF_8));
+        compNative.put("lib/libssl.so.3", "openssl-3.5.10".getBytes(StandardCharsets.UTF_8));
+        compNative.put("lib/libcrypto.so.3", "crypto-3.5.10".getBytes(StandardCharsets.UTF_8));
+        compNative.put("etc/tls/cert.pem", "ca-bundle".getBytes(StandardCharsets.UTF_8));
+        compNative.put("opt/jellyfin/bin/ffmpeg", "ffmpeg-8.1.3-2".getBytes(StandardCharsets.UTF_8));
+        compNative.put("opt/jellyfin/bin/ffprobe", "ffprobe-8.1.3-2".getBytes(StandardCharsets.UTF_8));
+
+        Map<String, byte[]> compJf = new LinkedHashMap<>();
+        compJf.put("lib/jellyfin/jellyfin.dll", "jf-12.4.0".getBytes(StandardCharsets.UTF_8));
+        compJf.put("lib/jellyfin/Jellyfin.Database.Providers.Sqlite.dll", "ef-compiled".getBytes(StandardCharsets.UTF_8));
+        compJf.put("lib/jellyfin/Emby.Server.Implementations.dll", "plugin-cache".getBytes(StandardCharsets.UTF_8));
+        compJf.put("lib/jellyfin/Jellyfin.LiveTv.dll", "deferred-rec".getBytes(StandardCharsets.UTF_8));
+        compJf.put("lib/jellyfin/MediaBrowser.MediaEncoding.dll", "ffmpeg-cache".getBytes(StandardCharsets.UTF_8));
+
+        Map<String, byte[]> compWeb = new LinkedHashMap<>();
+        compWeb.put("lib/jellyfin/jellyfin-web/index.html", "<html>12.4.0</html>".getBytes(StandardCharsets.UTF_8));
+
+        byte[] zNat = createTarArchive(compNative, true);
+        byte[] zJf = createTarArchive(compJf, true);
+        byte[] zWeb = createTarArchive(compWeb, true);
+
+        // 1. Corrupt SHA on one component must abort cleanly and keep live prefix intact
+        List<StagedInstall.ComponentSource> badSources = Arrays.asList(
+                new StagedInstall.ComponentSource("native", sha256(zNat), zNat.length, () -> new ByteArrayInputStream(zNat)),
+                new StagedInstall.ComponentSource("jellyfin", "0000000000000000000000000000000000000000000000000000000000000000", zJf.length, () -> new ByteArrayInputStream(zJf)),
+                new StagedInstall.ComponentSource("web", sha256(zWeb), zWeb.length, () -> new ByteArrayInputStream(zWeb))
+        );
+        StagedInstall.InstallOutcome bad = StagedInstall.installFromComponents(
+                null, badSources, "bundled-xz-split", "12.4.0", "tag-bad",
+                "deadbeef", zNat.length + zJf.length + zWeb.length, 3,
+                1024L, false, true, NOOP_POSIX, null, null, null
+        );
+        assertFalse(bad.getSuccess());
+        assertEquals("v1-safe", new String(Files.readAllBytes(new File(AppPaths.getPrefixDir(), "lib/jellyfin/jellyfin.dll").toPath()), StandardCharsets.UTF_8));
+
+        // 2. Valid parallel extraction (3 workers) swaps atomically and verifies full offline layout
+        List<StagedInstall.ComponentSource> goodSources = Arrays.asList(
+                new StagedInstall.ComponentSource("native", sha256(zNat), zNat.length, () -> new ByteArrayInputStream(zNat)),
+                new StagedInstall.ComponentSource("jellyfin", sha256(zJf), zJf.length, () -> new ByteArrayInputStream(zJf)),
+                new StagedInstall.ComponentSource("web", sha256(zWeb), zWeb.length, () -> new ByteArrayInputStream(zWeb))
+        );
+        StagedInstall.InstallOutcome ok = StagedInstall.installFromComponents(
+                null, goodSources, "bundled-xz-split", "12.4.0", RuntimeManifest.CURRENT_RUNTIME_TAG,
+                sha256(zNat), zNat.length + zJf.length + zWeb.length, 3,
+                1024L, false, true, NOOP_POSIX, null, null, null
+        );
+        assertTrue("Parallel component install failed: " + ok.getErrorMessage(), ok.getSuccess());
+        assertEquals("jf-12.4.0", new String(Files.readAllBytes(new File(AppPaths.getPrefixDir(), "lib/jellyfin/jellyfin.dll").toPath()), StandardCharsets.UTF_8));
+        assertEquals("<html>12.4.0</html>", new String(Files.readAllBytes(new File(AppPaths.getPrefixDir(), "lib/jellyfin/jellyfin-web/index.html").toPath()), StandardCharsets.UTF_8));
+        RuntimeManifest installed = RuntimePackageStore.readInstalledManifest();
+        assertNotNull(installed);
+        assertEquals("split-components", installed.getLayout());
+        assertEquals("10.0.16-2", installed.getDotnetVersion());
+        assertEquals("8.1.3-2", installed.getFfmpegVersion());
+    }
+
+    @Test
+    public void testCorruptJournalStillRestoresBackupWhenLiveMissing() throws Exception {
+        File filesRoot = tempFolder.newFolder("corrupt_journal_files");
+        AppPaths.setFilesDirForTesting(filesRoot);
+
+        File backupDir = new File(filesRoot, "usr.old.777");
+        seedLivePrefix(backupDir, "backup-alive");
+        Files.write(InstallJournal.getJournalFile(filesRoot).toPath(), "{not-valid-json".getBytes(StandardCharsets.UTF_8));
+
+        assertFalse(AppPaths.getPrefixDir().exists());
+        assertTrue(InstallJournal.recoverIfNeeded(filesRoot));
+        assertEquals("backup-alive", new String(Files.readAllBytes(new File(AppPaths.getPrefixDir(), "lib/jellyfin/jellyfin.dll").toPath()), StandardCharsets.UTF_8));
+        assertFalse(backupDir.exists());
+    }
+
+    @Test
+    public void testBundleManifestJsonParsingSupportsSplitAndSingle() {
+        String splitJson = "{\"schemaVersion\":2,\"layout\":\"split-components\",\"version\":\"12.4.0\","
+                + "\"runtimeTag\":\"rt\",\"totalCompressedBytes\":1000,\"totalUncompressedBytes\":3000,\"entryCount\":10,"
+                + "\"archives\":[{\"id\":\"native\",\"archiveSha256\":\"" + "a".repeat(64) + "\",\"compressedBytes\":600,"
+                + "\"uncompressedBytes\":2000,\"entryCount\":6,\"parts\":[{\"name\":\"runtime-native.tar.xz\",\"bytes\":600,\"sha256\":\"" + "b".repeat(64) + "\"}]}]}";
+        com.fishbowl.app.install.BundledRuntimeBundle b = com.fishbowl.app.install.BundledRuntimeBundle.fromJson(splitJson);
+        assertEquals("split-components", b.getLayout());
+        assertEquals(1, b.getArchives().size());
+        assertEquals("runtime-native.tar.xz", b.getArchives().get(0).getParts().get(0).getName());
+
+        String singleJson = "{\"schemaVersion\":2,\"layout\":\"single-solid\",\"version\":\"12.4.0\","
+                + "\"runtimeTag\":\"rt\",\"totalCompressedBytes\":500,\"archiveSha256\":\"" + "c".repeat(64) + "\","
+                + "\"parts\":[{\"name\":\"jellyfin-bootstrap.tar.xz.part_aa.xz\",\"bytes\":500,\"sha256\":\"" + "d".repeat(64) + "\"}]}";
+        com.fishbowl.app.install.BundledRuntimeBundle sb = com.fishbowl.app.install.BundledRuntimeBundle.fromJson(singleJson);
+        assertEquals("single-solid", sb.getLayout());
+        assertEquals("all", sb.getArchives().get(0).getId());
     }
 
     private static Map<String, byte[]> minimalValidEntries(String tag) {

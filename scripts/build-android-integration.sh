@@ -133,6 +133,8 @@ python3 "$HERE/verify-android-elf.py" --readelf "$TC/bin/llvm-readelf" --executa
 python3 "$HERE/prune-system-shadow-links.py" --readelf "$TC/bin/llvm-readelf" --usr "$OUT/usr" --evidence "$OUT/evidence/removed-system-shadow-symlinks.txt"
 # Remove unused compile-time static archives (e.g. 675 MB libcoreclr_static.a) that bloat runtime footprint.
 find "$OUT/usr" -type f -name '*.a' -print -delete > "$OUT/evidence/removed-static-archives.txt"
+# Remove verified build-time headers, pkgconfig/cmake metadata, docs/examples, Python residue, and unused dev CLI tools.
+python3 "$HERE/prune-runtime-artifacts.py" --usr "$OUT/usr" --readelf "$TC/bin/llvm-readelf" --evidence "$OUT/evidence/pruned-artifacts.txt"
 # Prove FFmpeg loaded the intended SSL ABI at link time (not Android runtime performance).
 "$TC/bin/llvm-readelf" -d "$OUT_PREFIX/lib/libavformat.so" | tee "$OUT/evidence/ffmpeg-ssl-linkage.txt"
 grep -q 'libssl.so.3' "$OUT/evidence/ffmpeg-ssl-linkage.txt"

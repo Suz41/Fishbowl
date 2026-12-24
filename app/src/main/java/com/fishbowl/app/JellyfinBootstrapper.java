@@ -8,12 +8,17 @@ import android.util.Log;
 import com.fishbowl.app.core.AppPaths;
 import com.fishbowl.app.install.ArchiveFormat;
 import com.fishbowl.app.install.Archives;
+import com.fishbowl.app.install.BundledArchivePart;
+import com.fishbowl.app.install.BundledComponentArchive;
+import com.fishbowl.app.install.BundledRuntimeBundle;
 import com.fishbowl.app.install.InstallJournal;
 import com.fishbowl.app.install.RemoteRuntimePackage;
 import com.fishbowl.app.install.RuntimeManifest;
 import com.fishbowl.app.install.RuntimePackageStore;
 import com.fishbowl.app.install.RuntimeUpdater;
 import com.fishbowl.app.install.StagedInstall;
+
+import java.util.ArrayList;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -37,6 +42,8 @@ public class JellyfinBootstrapper {
     private static final String INITIALIZED_MARKER_FILE = ".jellyfin_initialized_v12.4.0";
     private static final String LEGACY_V123_MARKER_FILE = ".jellyfin_initialized_v12.3.0";
     private static final String BUNDLED_XZ_SHA256_ASSET = "jellyfin-bootstrap.tar.xz.sha256";
+    // Extraction parallelism for disjoint split-component offline archives; tuned by benchmark.
+    private static final int DEFAULT_COMPONENT_EXTRACT_WORKERS = 3;
     private static volatile String lastError = null;
 
     public interface ProgressCallback {
@@ -388,51 +395,107 @@ public class JellyfinBootstrapper {
                 setLastError("Missing Android context for runtime installation");
                 return false;
             }
-            Pair<ArchiveFormat, List<String>> bundled = Archives.findBundledRuntimeParts(context);
-            if (bundled == null || bundled.getSecond().isEmpty()) {
-                String err = "Bundled runtime archive chunks not found in assets.";
-                setLastError(err);
-                if (callback != null) callback.onProgress(err, 0);
-                return false;
-            }
-            final ArchiveFormat format = bundled.getFirst();
-            final List<String> partFiles = bundled.getSecond();
-            final String expectedSha = (format == ArchiveFormat.XZ) ? readBundledAssetSha256(context) : null;
-            final long compressedBytes = computeBundledPartsLength(context, partFiles);
-            Log.i(TAG, "Streaming bundled " + format.name() + " runtime parts: " + partFiles + " (" + compressedBytes + " B)");
-
             File legacyCacheTar = new File(context.getCacheDir(), "jellyfin-bootstrap.tar.gz");
             if (legacyCacheTar.exists()) {
                 legacyCacheTar.delete();
             }
 
-            if (callback != null) {
-                callback.onProgress("Streaming bundled " + format.name() + " runtime...", 8);
-            }
+            BundledRuntimeBundle bundle = Archives.readBundledRuntimeBundle(context);
+            StagedInstall.InstallOutcome outcome;
+            String installedLayoutLabel;
+            if (bundle != null && "split-components".equals(bundle.getLayout())) {
+                List<StagedInstall.ComponentSource> sources = new ArrayList<>(bundle.getArchives().size());
+                for (BundledComponentArchive arch : bundle.getArchives()) {
+                    List<String> names = new ArrayList<>(arch.getParts().size());
+                    for (BundledArchivePart part : arch.getParts()) {
+                        names.add(part.getName());
+                    }
+                    sources.add(new StagedInstall.ComponentSource(
+                            arch.getId(),
+                            arch.getArchiveSha256(),
+                            arch.getCompressedBytes(),
+                            () -> {
+                                try {
+                                    return Archives.openAssetPartsStream(context, names);
+                                } catch (Exception e) {
+                                    throw new RuntimeException(e);
+                                }
+                            }
+                    ));
+                }
+                int workers = Math.max(1, Math.min(DEFAULT_COMPONENT_EXTRACT_WORKERS, Runtime.getRuntime().availableProcessors()));
+                installedLayoutLabel = "split-components/" + workers + "w";
+                if (callback != null) {
+                    callback.onProgress("Unpacking offline runtime (" + bundle.getArchives().size() + " components)...", 8);
+                }
+                Log.i(TAG, "Streaming bundled split-component offline runtime (" + bundle.getArchives().size()
+                        + " components, " + bundle.getTotalCompressedBytes() + " B, workers=" + workers + ")");
+                outcome = StagedInstall.installFromComponents(
+                        context,
+                        sources,
+                        "bundled-xz-split",
+                        bundle.getVersion(),
+                        bundle.getRuntimeTag(),
+                        bundle.combinedDigest(),
+                        bundle.getTotalCompressedBytes(),
+                        workers,
+                        null,
+                        true,
+                        true,
+                        Archives.DefaultPosixOps.INSTANCE,
+                        stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
+                        callback != null ? callback::onProgress : null,
+                        () -> installCancelled.get()
+                );
+            } else {
+                Pair<ArchiveFormat, List<String>> bundled = Archives.findBundledRuntimeParts(context);
+                if (bundled == null || bundled.getSecond().isEmpty()) {
+                    String err = "Bundled runtime archive chunks not found in assets.";
+                    setLastError(err);
+                    if (callback != null) callback.onProgress(err, 0);
+                    return false;
+                }
+                final ArchiveFormat format = bundled.getFirst();
+                final List<String> partFiles = bundled.getSecond();
+                final String expectedSha = (bundle != null && bundle.getArchives().size() == 1)
+                        ? bundle.getArchives().get(0).getArchiveSha256()
+                        : ((format == ArchiveFormat.XZ) ? readBundledAssetSha256(context) : null);
+                final long compressedBytes = computeBundledPartsLength(context, partFiles);
+                final String runtimeVer = bundle != null ? bundle.getVersion() : RuntimeManifest.CURRENT_RUNTIME_VERSION;
+                final String runtimeTag = bundle != null ? bundle.getRuntimeTag() : RuntimeManifest.CURRENT_RUNTIME_TAG;
+                final boolean fullLayoutCheck = bundle != null;
+                installedLayoutLabel = format.name();
+                Log.i(TAG, "Streaming bundled " + format.name() + " runtime parts: " + partFiles + " (" + compressedBytes + " B)");
 
-            StagedInstall.InstallOutcome outcome = StagedInstall.installFromStream(
-                    context,
-                    () -> {
-                        try {
-                            return Archives.openAssetPartsStream(context, partFiles);
-                        } catch (Exception e) {
-                            throw new RuntimeException(e);
-                        }
-                    },
-                    "bundled-" + format.getExtension(),
-                    RuntimeManifest.CURRENT_RUNTIME_VERSION,
-                    RuntimeManifest.CURRENT_RUNTIME_TAG,
-                    expectedSha,
-                    null,
-                    null,
-                    true,
-                    Archives.DefaultPosixOps.INSTANCE,
-                    stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
-                    callback != null ? callback::onProgress : null,
-                    compressedBytes,
-                    null,
-                    () -> installCancelled.get()
-            );
+                if (callback != null) {
+                    callback.onProgress("Streaming bundled " + format.name() + " runtime...", 8);
+                }
+
+                outcome = StagedInstall.installFromStream(
+                        context,
+                        () -> {
+                            try {
+                                return Archives.openAssetPartsStream(context, partFiles);
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        },
+                        "bundled-" + format.getExtension(),
+                        runtimeVer,
+                        runtimeTag,
+                        expectedSha,
+                        null,
+                        null,
+                        true,
+                        Archives.DefaultPosixOps.INSTANCE,
+                        stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
+                        callback != null ? callback::onProgress : null,
+                        compressedBytes,
+                        null,
+                        () -> installCancelled.get(),
+                        fullLayoutCheck
+                );
+            }
 
             if (!outcome.getSuccess()) {
                 String err = outcome.getErrorMessage() != null ? outcome.getErrorMessage() : "Staged runtime installation failed.";
@@ -445,7 +508,7 @@ public class JellyfinBootstrapper {
             symlinksVerified = false;
             installInProgress = false;
             ensureNetworkConfig(context);
-            Log.i(TAG, "Jellyfin staged environment committed successfully (" + format.name() + ", "
+            Log.i(TAG, "Jellyfin staged environment committed successfully (" + installedLayoutLabel + ", "
                     + (outcome.getManifest() != null ? outcome.getManifest().getEntryCount() : 0) + " entries)!");
             return true;
         } catch (Exception e) {

@@ -48,7 +48,7 @@ public final class TranscodingDiagnostics {
         public String speed = "N/A";
         public String fps = "N/A";
         public long durationMs = 0;
-        public String ffmpegVersion = "7.1.4-Jellyfin";
+        public String ffmpegVersion = com.fishbowl.app.install.RuntimeManifest.CURRENT_FFMPEG_VERSION;
         public String details = "";
         public String error = null;
     }
@@ -379,7 +379,7 @@ public final class TranscodingDiagnostics {
 
             if (finished && p.exitValue() == 0 && outputFile.exists() && outputFile.length() > 0) {
                 result.success = true;
-                result.ffmpegVersion = "7.1.4-Jellyfin";
+                result.ffmpegVersion = com.fishbowl.app.core.InstalledRuntimeInfo.detectFfmpegVersion(prefixDir);
                 for (String line : outputLog.split("\n")) {
                     if (line.contains("speed=") && line.contains("fps=")) {
                         int speedIdx = line.indexOf("speed=");

@@ -269,7 +269,11 @@ class AboutScreen(
                 JellyfinBootstrapper.getInstalledRuntimeManifest()?.let { manifest ->
                     val pkgInfo = buildString {
                         append(manifest.archiveFormat.uppercase(Locale.ROOT))
-                        append(" (").append(manifest.sourceType).append(")")
+                        append(" (").append(manifest.sourceType)
+                        if (manifest.layout.isNotBlank()) {
+                            append(" · ").append(manifest.layout)
+                        }
+                        append(")")
                         if (manifest.entryCount > 0) {
                             append(" · ").append(manifest.entryCount).append(" entries")
                         }

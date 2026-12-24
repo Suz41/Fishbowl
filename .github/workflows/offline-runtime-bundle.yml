@@ -73,7 +73,19 @@ jobs:
           EXPECTED_LEGACY=$(awk '{print tolower($1)}' app/src/main/assets/jellyfin-bootstrap.tar.xz.sha256)
           ACTUAL_LEGACY=$(cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | sha256sum | awk '{print tolower($1)}')
           test "$EXPECTED_LEGACY" = "$ACTUAL_LEGACY"
-          cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | tar -xJf - -C "$LEG"
+          cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | python3 -c '
+          import sys, tarfile, os
+          dest = sys.argv[1]
+          prefixes = ("lib/jellyfin/jellyfin-web", "etc/tls/cert.pem", "etc/fonts", "lib/libMonoPosixHelper.so")
+          with tarfile.open(fileobj=sys.stdin.buffer, mode="r|xz") as tf:
+              for m in tf:
+                  clean = m.name.lstrip("./")
+                  if not clean:
+                      continue
+                  if any(clean == p or clean.startswith(p + "/") for p in prefixes):
+                      m.name = clean
+                      tf.extract(m, path=dest, set_attrs=False)
+          ' "$LEG"
 
           # Start from verified native Android Bionic runtime (.NET/ASP.NET 10.0.16-2, FFmpeg 8.1.3-2, SQLite 3.55.0, OpenSSL 3.5.10)
           cp -a "$NAT/usr/." "$USR/"
@@ -155,6 +167,7 @@ jobs:
           echo "=== USR AFTER PRUNE ==="
           du -sb "$USR" | tee "$EV/size-after-prune.txt"
           du -sh "$USR"/* "$USR/lib/dotnet" "$USR/lib/jellyfin" "$USR/lib/jellyfin/jellyfin-web" | tee "$EV/component-sizes-raw.txt"
+          mkdir -p "$EV/native-evidence"
           cp -a "$NAT/evidence/." "$EV/native-evidence/"
 
           cat > "$EV/runtime-metadata.json" <<EOF

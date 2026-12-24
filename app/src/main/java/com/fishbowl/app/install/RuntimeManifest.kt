@@ -23,7 +23,12 @@ data class RuntimeManifest(
     val minAndroidApi: Int = MIN_ANDROID_API,
     val targetAndroidApi: Int = TARGET_ANDROID_API,
     val dotnetVersion: String = CURRENT_DOTNET_VERSION,
-    val ffmpegVersion: String = CURRENT_FFMPEG_VERSION
+    val ffmpegVersion: String = CURRENT_FFMPEG_VERSION,
+    val aspnetcoreVersion: String = CURRENT_ASPNETCORE_VERSION,
+    val sqliteVersion: String = CURRENT_SQLITE_VERSION,
+    val opensslVersion: String = CURRENT_OPENSSL_VERSION,
+    val jellyfinWebVersion: String = CURRENT_WEB_VERSION,
+    val layout: String = "single-solid"
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("version", version)
@@ -39,6 +44,11 @@ data class RuntimeManifest(
         put("targetAndroidApi", targetAndroidApi)
         put("dotnetVersion", dotnetVersion)
         put("ffmpegVersion", ffmpegVersion)
+        put("aspnetcoreVersion", aspnetcoreVersion)
+        put("sqliteVersion", sqliteVersion)
+        put("opensslVersion", opensslVersion)
+        put("jellyfinWebVersion", jellyfinWebVersion)
+        put("layout", layout)
         if (!downloadUrl.isNullOrBlank()) {
             put("downloadUrl", downloadUrl)
         }
@@ -60,16 +70,138 @@ data class RuntimeManifest(
             minAndroidApi = obj.optInt("minAndroidApi", MIN_ANDROID_API),
             targetAndroidApi = obj.optInt("targetAndroidApi", TARGET_ANDROID_API),
             dotnetVersion = obj.optString("dotnetVersion", CURRENT_DOTNET_VERSION),
-            ffmpegVersion = obj.optString("ffmpegVersion", CURRENT_FFMPEG_VERSION)
+            ffmpegVersion = obj.optString("ffmpegVersion", CURRENT_FFMPEG_VERSION),
+            aspnetcoreVersion = obj.optString("aspnetcoreVersion", CURRENT_ASPNETCORE_VERSION),
+            sqliteVersion = obj.optString("sqliteVersion", CURRENT_SQLITE_VERSION),
+            opensslVersion = obj.optString("opensslVersion", CURRENT_OPENSSL_VERSION),
+            jellyfinWebVersion = obj.optString("jellyfinWebVersion", CURRENT_WEB_VERSION),
+            layout = obj.optString("layout", "single-solid")
         )
 
         const val CURRENT_RUNTIME_VERSION: String = "12.4.0"
-        const val CURRENT_DOTNET_VERSION: String = "10.0.12"
-        const val CURRENT_FFMPEG_VERSION: String = "7.1.4-Jellyfin"
+        const val CURRENT_DOTNET_VERSION: String = "10.0.16-2"
+        const val CURRENT_ASPNETCORE_VERSION: String = "10.0.16-2"
+        const val CURRENT_FFMPEG_VERSION: String = "8.1.3-2"
+        const val CURRENT_SQLITE_VERSION: String = "3.55.0"
+        const val CURRENT_OPENSSL_VERSION: String = "3.5.10"
+        const val CURRENT_WEB_VERSION: String = "12.4.0"
         const val CURRENT_ABI: String = "arm64-v8a"
-        const val MIN_ANDROID_API: Int = 21
+        const val MIN_ANDROID_API: Int = 24
         const val TARGET_ANDROID_API: Int = 28
-        const val CURRENT_RUNTIME_TAG: String = "jellyfin-12.4.0-dotnet10.0.12-ffmpeg7.1.4-arm64"
+        const val CURRENT_RUNTIME_TAG: String =
+            "jellyfin-12.4.0-dotnet10.0.16-2-ffmpeg8.1.3-2-sqlite3.55.0-openssl3.5.10-arm64"
+    }
+}
+
+data class BundledArchivePart(
+    val name: String,
+    val bytes: Long,
+    val sha256: String
+)
+
+data class BundledComponentArchive(
+    val id: String,
+    val archiveSha256: String,
+    val compressedBytes: Long,
+    val uncompressedBytes: Long,
+    val entryCount: Int,
+    val parts: List<BundledArchivePart>
+)
+
+/**
+ * Descriptor parsed from `assets/runtime-bundle-manifest.json` for complete offline installs
+ * supporting either `single-solid` or independent `split-components` archives.
+ */
+data class BundledRuntimeBundle(
+    val schemaVersion: Int,
+    val layout: String,
+    val version: String,
+    val runtimeTag: String,
+    val abi: String,
+    val minAndroidApi: Int,
+    val targetAndroidApi: Int,
+    val totalCompressedBytes: Long,
+    val totalUncompressedBytes: Long,
+    val entryCount: Int,
+    val archives: List<BundledComponentArchive>
+) {
+    fun combinedDigest(): String {
+        if (archives.size == 1) return archives[0].archiveSha256
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        for (a in archives) {
+            md.update("${a.id}:${a.archiveSha256}\n".toByteArray(Charsets.UTF_8))
+        }
+        return md.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    companion object {
+        @JvmStatic
+        fun fromJson(rawJson: String): BundledRuntimeBundle {
+            val obj = JSONObject(rawJson)
+            val layout = obj.optString("layout", "single-solid")
+            val archives = ArrayList<BundledComponentArchive>()
+            val archivesArr = obj.optJSONArray("archives")
+            if (archivesArr != null && archivesArr.length() > 0) {
+                for (i in 0 until archivesArr.length()) {
+                    val item = archivesArr.getJSONObject(i)
+                    val parts = parseParts(item.optJSONArray("parts"))
+                    archives.add(
+                        BundledComponentArchive(
+                            id = item.getString("id"),
+                            archiveSha256 = Archives.normalizeHexDigest(item.getString("archiveSha256")),
+                            compressedBytes = item.optLong("compressedBytes", 0L),
+                            uncompressedBytes = item.optLong("uncompressedBytes", 0L),
+                            entryCount = item.optInt("entryCount", 0),
+                            parts = parts
+                        )
+                    )
+                }
+            } else {
+                val parts = parseParts(obj.optJSONArray("parts"))
+                if (parts.isNotEmpty()) {
+                    archives.add(
+                        BundledComponentArchive(
+                            id = "all",
+                            archiveSha256 = Archives.normalizeHexDigest(obj.getString("archiveSha256")),
+                            compressedBytes = obj.optLong("totalCompressedBytes", 0L),
+                            uncompressedBytes = obj.optLong("totalUncompressedBytes", 0L),
+                            entryCount = obj.optInt("entryCount", 0),
+                            parts = parts
+                        )
+                    )
+                }
+            }
+            require(archives.isNotEmpty()) { "runtime-bundle-manifest.json declares no archives" }
+            return BundledRuntimeBundle(
+                schemaVersion = obj.optInt("schemaVersion", 2),
+                layout = layout,
+                version = obj.optString("version", RuntimeManifest.CURRENT_RUNTIME_VERSION),
+                runtimeTag = obj.optString("runtimeTag", RuntimeManifest.CURRENT_RUNTIME_TAG),
+                abi = obj.optString("abi", RuntimeManifest.CURRENT_ABI),
+                minAndroidApi = obj.optInt("minAndroidApi", RuntimeManifest.MIN_ANDROID_API),
+                targetAndroidApi = obj.optInt("targetAndroidApi", RuntimeManifest.TARGET_ANDROID_API),
+                totalCompressedBytes = obj.optLong("totalCompressedBytes", 0L),
+                totalUncompressedBytes = obj.optLong("totalUncompressedBytes", 0L),
+                entryCount = obj.optInt("entryCount", 0),
+                archives = archives
+            )
+        }
+
+        private fun parseParts(arr: JSONArray?): List<BundledArchivePart> {
+            val out = ArrayList<BundledArchivePart>()
+            if (arr == null) return out
+            for (i in 0 until arr.length()) {
+                val p = arr.getJSONObject(i)
+                out.add(
+                    BundledArchivePart(
+                        name = p.getString("name"),
+                        bytes = p.optLong("bytes", 0L),
+                        sha256 = Archives.normalizeHexDigest(p.optString("sha256", ""))
+                    )
+                )
+            }
+            return out
+        }
     }
 }
 

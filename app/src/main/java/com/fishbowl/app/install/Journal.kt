@@ -95,13 +95,13 @@ object InstallJournal {
     fun recoverIfNeeded(filesDir: File = AppPaths.filesDir): Boolean {
         var recovered = false
         val entry = read(filesDir)
+        val liveDirDefault = File(filesDir, "usr")
         if (entry != null && entry.phase == Phase.SWAPPING) {
-            val liveDir = if (entry.livePath.isNotBlank()) File(entry.livePath) else File(filesDir, "usr")
+            val liveDir = if (entry.livePath.isNotBlank()) File(entry.livePath) else liveDirDefault
             val backupDir = if (entry.backupPath.isNotBlank()) File(entry.backupPath) else null
-            val liveCoreHealthy = File(liveDir, "lib/jellyfin/jellyfin.dll").exists() &&
-                File(liveDir, "lib/dotnet/dotnet").exists()
+            val liveCoreHealthy = isPrefixHealthy(liveDir)
 
-            if (!liveCoreHealthy && backupDir != null && backupDir.exists()) {
+            if (!liveCoreHealthy && backupDir != null && isPrefixHealthy(backupDir)) {
                 Log.w(TAG, "Recovering interrupted install: restoring backup ${backupDir.name} -> ${liveDir.name}")
                 if (liveDir.exists()) {
                     deleteRecursively(liveDir)
@@ -115,11 +115,25 @@ object InstallJournal {
             }
         }
 
-        // Remove leftover incomplete staging / backup directories when live prefix is healthy (or staging dead)
-        val liveDir = File(filesDir, "usr")
-        val liveHealthy = File(liveDir, "lib/jellyfin/jellyfin.dll").exists() &&
-            File(liveDir, "lib/dotnet/dotnet").exists()
         val siblings = filesDir.listFiles() ?: return recovered
+        // Even if the journal file itself was corrupt or lost mid-swap, restore a healthy backup if live prefix is missing/broken.
+        if (!isPrefixHealthy(liveDirDefault)) {
+            val backupCandidate = siblings
+                .filter { it.isDirectory && it.name.startsWith("usr.old.") && isPrefixHealthy(it) }
+                .maxByOrNull { it.lastModified() }
+            if (backupCandidate != null) {
+                Log.w(TAG, "Journal-less recovery: restoring healthy backup ${backupCandidate.name} -> usr")
+                if (liveDirDefault.exists()) {
+                    deleteRecursively(liveDirDefault)
+                }
+                if (backupCandidate.renameTo(liveDirDefault)) {
+                    recovered = true
+                }
+            }
+        }
+
+        // Remove leftover incomplete staging / backup directories when live prefix is healthy (or staging dead)
+        val liveHealthy = isPrefixHealthy(liveDirDefault)
         for (f in siblings) {
             val name = f.name
             if (name.startsWith("usr.staging.")) {
@@ -135,6 +149,9 @@ object InstallJournal {
         }
         return recovered
     }
+
+    private fun isPrefixHealthy(dir: File): Boolean =
+        File(dir, "lib/jellyfin/jellyfin.dll").isFile && File(dir, "lib/dotnet/dotnet").isFile
 
     @JvmStatic
     fun deleteRecursively(fileOrDir: File?): Boolean {

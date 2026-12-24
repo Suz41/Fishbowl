@@ -215,6 +215,17 @@ public final class InstalledRuntimeInfo {
                 return label;
             }
         }
+        File[] sslMarkers = libDir.listFiles((d, name) -> name.startsWith(".fishbowl-openssl-"));
+        if (sslMarkers != null && sslMarkers.length > 0) {
+            String best = null;
+            for (File marker : sslMarkers) {
+                String ver = marker.getName().substring(".fishbowl-openssl-".length());
+                if (SEMVER.matcher(ver).matches() && (best == null || compareNumericVersion(ver, best) > 0)) {
+                    best = ver;
+                }
+            }
+            if (best != null) return "OpenSSL " + best + " (verified)";
+        }
         if (new File(libDir, "libssl.so.4").exists()) return "OpenSSL 3 (libssl.so.4)";
         if (new File(libDir, "libssl.so.3").exists()) return "OpenSSL 3 (libssl.so.3)";
         return "OpenSSL 3 (native)";

@@ -51,6 +51,7 @@ object Archives {
 
     const val XZ_ASSET_PREFIX = "jellyfin-bootstrap.tar.xz.part_"
     const val GZ_ASSET_PREFIX = "jellyfin-bootstrap.tar.gz.part_"
+    const val BUNDLE_MANIFEST_ASSET = "runtime-bundle-manifest.json"
 
     fun interface ProgressListener {
         fun onProgress(extractedEntries: Int, bytesReadCompressed: Long, status: String)
@@ -142,6 +143,18 @@ object Archives {
     fun normalizeHexDigest(raw: String): String {
         val token = raw.trim().split(Regex("\\s+")).firstOrNull()?.trim().orEmpty()
         return token.removePrefix("sha256:").lowercase(Locale.ROOT)
+    }
+
+    @JvmStatic
+    fun readBundledRuntimeBundle(context: Context): BundledRuntimeBundle? {
+        return try {
+            context.assets.open(BUNDLE_MANIFEST_ASSET).use { input ->
+                val json = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                BundledRuntimeBundle.fromJson(json)
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     @JvmStatic

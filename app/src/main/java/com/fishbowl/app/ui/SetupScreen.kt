@@ -602,7 +602,7 @@ class SetupScreen(
         return when {
             pct >= 94 -> "Finalize runtime" to 5
             pct >= 85 -> "Check libraries and permissions" to 4
-            pct >= 55 -> "Unpack .NET 10 and FFmpeg 7.1.4" to 3
+            pct >= 55 -> "Unpack .NET 10 and FFmpeg 8.1.3" to 3
             pct >= 20 -> "Extract Jellyfin Core 12.4.0" to 2
             !msg.isNullOrBlank() -> msg to 1
             else -> "Verify runtime archive" to 1
