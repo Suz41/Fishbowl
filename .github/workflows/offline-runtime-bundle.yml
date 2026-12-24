@@ -1,5 +1,11 @@
 name: Offline runtime bundle & benchmark
 on:
+  push:
+    branches: [feature/offline-runtime-installation]
+    paths:
+      - '.github/workflows/offline-runtime-bundle.yml'
+      - 'scripts/prune-runtime-artifacts.py'
+      - 'scripts/package-offline-runtime.py'
   workflow_dispatch:
     inputs:
       native_run_id:
@@ -41,8 +47,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/in/native" "$RUNNER_TEMP/in/managed"
-          gh run download "${{ inputs.native_run_id }}" -n android-native-integration-arm64 -D "$RUNNER_TEMP/in/native"
-          gh run download "${{ inputs.managed_run_id }}" -n jellyfin-managed-integration -D "$RUNNER_TEMP/in/managed"
+          NATIVE_RUN="${{ inputs.native_run_id || '51342532627' }}"
+          MANAGED_RUN="${{ inputs.managed_run_id || '51543672943' }}"
+          gh run download "$NATIVE_RUN" -n android-native-integration-arm64 -D "$RUNNER_TEMP/in/native"
+          gh run download "$MANAGED_RUN" -n jellyfin-managed-integration -D "$RUNNER_TEMP/in/managed"
           (cd "$RUNNER_TEMP/in/native" && sha256sum -c native-integration-candidate.tar.gz.sha256)
           (cd "$RUNNER_TEMP/in/managed" && sha256sum -c jellyfin-managed-candidate.tar.gz.sha256)
 
@@ -154,9 +162,9 @@ jobs:
             "jellyfinVersion": "12.4.0",
             "runtimeTag": "jellyfin-12.4.0-dotnet10.0.16-2-ffmpeg8.1.3-2-sqlite3.55.0-openssl3.5.10-arm64",
             "components": {
-              "jellyfinServer": { "version": "12.4.0", "sourceCommit": "83d0d0e7f76e23e2e085c8ff67d28b772d35967d", "managedCiRun": "${{ inputs.managed_run_id }}", "efCompiledModel": true, "pluginDiscoveryCache": true, "lazyPluginDeps": true, "deferredInit": true, "setupServerSkip": true, "migrationFastPath": true, "ffmpegCapsCache": true, "splashscreenCache": true, "mediacodecBackend": true },
+              "jellyfinServer": { "version": "12.4.0", "sourceCommit": "83d0d0e7f76e23e2e085c8ff67d28b772d35967d", "managedCiRun": "${{ inputs.managed_run_id || '51543672943' }}", "efCompiledModel": true, "pluginDiscoveryCache": true, "lazyPluginDeps": true, "deferredInit": true, "setupServerSkip": true, "migrationFastPath": true, "ffmpegCapsCache": true, "splashscreenCache": true, "mediacodecBackend": true },
               "jellyfinWeb": { "version": "12.4.0", "source": "bundled-baseline-${EXPECTED_LEGACY}" },
-              "dotnetRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64", "nativeCiRun": "${{ inputs.native_run_id }}" },
+              "dotnetRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64", "nativeCiRun": "${{ inputs.native_run_id || '51342532627' }}" },
               "aspnetcoreRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64" },
               "ffmpeg": { "version": "8.1.3-2", "extraVersion": "Jellyfin-Fishbowl-8.1.3-2", "mediacodecCompiled": true, "v4l2m2mEnabled": false },
               "sqlite": { "version": "3.55.0", "library": "libe_sqlite3.so" },
@@ -172,7 +180,7 @@ jobs:
             --usr "$RUNNER_TEMP/bundle-work/usr" \
             --out "$RUNNER_TEMP/bundle-out" \
             --metadata-json "$RUNNER_TEMP/bundle-work/evidence/runtime-metadata.json" \
-            --xz-level "${{ inputs.xz_level }}"
+            --xz-level "${{ inputs.xz_level || '6' }}"
           cp -a "$RUNNER_TEMP/bundle-work/evidence" "$RUNNER_TEMP/bundle-out/evidence"
           ls -lh "$RUNNER_TEMP/bundle-out/single-solid" "$RUNNER_TEMP/bundle-out/split-components"
 
