@@ -45,13 +45,44 @@ jobs:
 
       - name: Verify Runtime Archive Integrity & Compatibility Manifest
         run: |
-          EXPECTED_SHA=$(awk '{print tolower($1)}' app/src/main/assets/jellyfin-bootstrap.tar.xz.sha256)
-          ACTUAL_SHA=$(cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | sha256sum | awk '{print tolower($1)}')
-          echo "Runtime archive SHA-256: expected=${EXPECTED_SHA} actual=${ACTUAL_SHA}"
-          test "$EXPECTED_SHA" = "$ACTUAL_SHA"
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+
+          assets = Path("app/src/main/assets")
+          manifest_path = assets / "runtime-bundle-manifest.json"
+          if manifest_path.is_file():
+              m = json.loads(manifest_path.read_text(encoding="utf-8"))
+              groups = m.get("archives") or [{"id": "all", "archiveSha256": m["archiveSha256"], "parts": m["parts"]}]
+              total = 0
+              for g in groups:
+                  gh = hashlib.sha256()
+                  for p in g["parts"]:
+                      fp = assets / p["name"]
+                      assert fp.is_file(), f"Missing runtime asset: {fp}"
+                      data = fp.read_bytes()
+                      assert len(data) == p["bytes"], f"Size mismatch for {fp}: {len(data)} != {p['bytes']}"
+                      ph = hashlib.sha256(data).hexdigest()
+                      assert ph == p["sha256"].lower(), f"Part SHA-256 mismatch for {fp}"
+                      gh.update(data)
+                      total += len(data)
+                  assert gh.hexdigest() == g["archiveSha256"].lower(), f"Archive SHA-256 mismatch for {g['id']}"
+              print(f"Verified runtime-bundle-manifest.json ({m['layout']}, {len(groups)} archives, {total} bytes)")
+          else:
+              expected = (assets / "jellyfin-bootstrap.tar.xz.sha256").read_text(encoding="utf-8").split()[0].lower()
+              h = hashlib.sha256()
+              for fp in sorted(assets.glob("jellyfin-bootstrap.tar.xz.part_*")):
+                  h.update(fp.read_bytes())
+              actual = h.hexdigest()
+              assert expected == actual, f"Runtime archive SHA-256 mismatch: {expected} != {actual}"
+              print(f"Verified legacy single archive SHA-256: {actual}")
+          PY
           python3 -m json.tool docs/runtime-compatibility-manifest.json > /dev/null
           if [ -f scripts/build-ffmpeg-mediacodec.sh ]; then
             bash -n scripts/build-ffmpeg-mediacodec.sh
+          fi
+          if [ -f scripts/build-android-integration.sh ]; then
+            bash -n scripts/build-android-integration.sh
           fi
 
       - name: Compile Kotlin & Java

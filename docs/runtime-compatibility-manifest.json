@@ -1,11 +1,12 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "app": {
     "packageId": "com.fishbowl.app",
     "versionName": "1.4.11-beta.1",
     "recommendedNextRcTag": "v1.4.11-rc.1",
     "versionCode": 101418,
     "minAndroidApi": 21,
+    "runtimeMinAndroidApi": 24,
     "targetAndroidApi": 28,
     "targetSdkConstraint": "targetSdkVersion stays 28 because Android 10+ W^X (noexec on app filesDir) blocks direct execution of extracted dotnet/ffmpeg binaries.",
     "compileSdk": 36,
@@ -13,41 +14,79 @@
     "supportedAbis": ["arm64-v8a"]
   },
   "runtime": {
-    "tag": "jellyfin-12.4.0-dotnet10.0.12-ffmpeg7.1.4-arm64",
+    "tag": "jellyfin-12.4.0-dotnet10.0.16-2-ffmpeg8.1.3-2-sqlite3.55.0-openssl3.5.10-arm64",
+    "offlineSelfContained": true,
+    "layout": "split-components",
     "archiveFormat": "tar.xz",
-    "parts": [
-      { "name": "jellyfin-bootstrap.tar.xz.part_aa.xz", "bytes": 52428800 },
-      { "name": "jellyfin-bootstrap.tar.xz.part_ab.xz", "bytes": 52428800 },
-      { "name": "jellyfin-bootstrap.tar.xz.part_ac.xz", "bytes": 23560216 }
+    "xzLevel": 6,
+    "bundleManifest": "app/src/main/assets/runtime-bundle-manifest.json",
+    "archives": [
+      { "id": "native", "name": "runtime-native.tar.xz", "bytes": 42381140, "uncompressedBytes": 157506380, "entryCount": 782, "sha256": "457a29fcdf1f41302809ddb5ba3391e6d5f51156956f1d3a6413095527332ed4" },
+      { "id": "dotnet", "name": "runtime-dotnet.tar.xz", "bytes": 27739904, "uncompressedBytes": 108012918, "entryCount": 342, "sha256": "d0f4c76bbf5aa775193d1373a0b5002f40d9cef4ebb0bdb5997270101c2e3338" },
+      { "id": "jellyfin", "name": "runtime-jellyfin.tar.xz", "bytes": 13684584, "uncompressedBytes": 50461320, "entryCount": 149, "sha256": "cf06bc0fc5ad935d0e287bdec1440ed579eb750959c00d4061a615dfa2ff911c" },
+      { "id": "web", "name": "runtime-web.tar.xz", "bytes": 31966692, "uncompressedBytes": 57737643, "entryCount": 2363, "sha256": "9630519f53f45a26a4beb50cb8ffa8448f30ac2f6fd14e0d52e5b3b6b92eea95" }
     ],
-    "totalCompressedBytes": 128417816,
-    "archiveSha256": "8b220fce8b4f9cf3ea9ea57c98b4ac3257b8fecfc9e9038703ef85c88af99499",
+    "totalCompressedBytes": 115772320,
+    "totalUncompressedBytes": 373718261,
+    "entryCount": 3636,
     "minFreeStorageBytesCleanInstall": 629145600,
     "minFreeStorageBytesUpgrade": 891289600,
     "components": {
       "jellyfinServer": {
         "version": "12.4.0",
+        "sourceCommit": "83d0d0e7f76e23e2e085c8ff67d28b772d35967d",
+        "managedCiRun": "51543672943",
+        "efCompiledModel": true,
+        "pluginDiscoveryCache": true,
+        "lazyPluginDeps": true,
+        "deferredInit": true,
+        "setupServerSkip": true,
+        "migrationFastPath": true,
+        "ffmpegCapsCache": true,
+        "splashscreenCache": true,
+        "mediacodecBackend": true,
         "license": "GPL-2.0",
         "source": "https://github.com/jellyfin/jellyfin"
       },
+      "jellyfinWeb": {
+        "version": "12.4.0",
+        "source": "bundled-baseline-8b220fce8b4f9cf3ea9ea57c98b4ac3257b8fecfc9e9038703ef85c88af99499"
+      },
       "dotnetRuntime": {
-        "version": "10.0.12",
+        "version": "10.0.16-2",
+        "rid": "linux-bionic-arm64",
+        "nativeCiRun": "51342532627",
         "license": "MIT",
         "source": "https://github.com/dotnet/runtime"
       },
+      "aspnetcoreRuntime": {
+        "version": "10.0.16-2",
+        "rid": "linux-bionic-arm64",
+        "license": "MIT",
+        "source": "https://github.com/dotnet/aspnetcore"
+      },
       "ffmpeg": {
-        "version": "7.1.4-Jellyfin",
+        "version": "8.1.3-2",
+        "extraVersion": "Jellyfin-Fishbowl-8.1.3-2",
         "license": "GPL-3.0+ (built with --enable-gpl --enable-version3)",
         "source": "https://github.com/jellyfin/jellyfin-ffmpeg",
-        "mediacodecCompiled": false,
+        "mediacodecCompiled": true,
         "v4l2m2mUsableOnAndroid": false,
         "softwareFallback": true
+      },
+      "sqlite": {
+        "version": "3.55.0",
+        "library": "libe_sqlite3.so"
+      },
+      "openssl": {
+        "version": "3.5.10",
+        "libraries": ["libssl.so.3", "libcrypto.so.3"]
       }
     }
   },
   "hardwareAcceleration": {
-    "jellyfinBackendStatus": "disabled_sw_only",
-    "gateReason": "Bundled FFmpeg lacks --enable-mediacodec and Jellyfin 12.4.0 lacks a mediacodec backend.",
-    "buildRecipe": "scripts/build-ffmpeg-mediacodec.sh"
+    "jellyfinBackendStatus": "compiled_opt_in_gated",
+    "defaultMode": "NONE (SW safe default; AUTO/HW opt-in gated to verified h264_mediacodec/hevc_mediacodec)",
+    "buildRecipe": "scripts/build-android-integration.sh"
   }
 }

@@ -189,6 +189,9 @@ object StagedInstall {
 
         val safeWorkers = workers.coerceIn(1, minOf(4, components.size))
         return try {
+            if (!tx.stageDir.exists() && !tx.stageDir.mkdirs() && !tx.stageDir.isDirectory) {
+                throw java.io.IOException("Failed to create staging directory: ${tx.stageDir.absolutePath}")
+            }
             callback?.onProgress("Extracting $sourceType components ($safeWorkers worker${if (safeWorkers > 1) "s" else ""})...", 15)
             val tExtract0 = System.nanoTime()
             val totalEntries = AtomicLong(0L)
@@ -241,17 +244,22 @@ object StagedInstall {
                 }
             }
 
+            val orderedComponents = if (safeWorkers > 1) {
+                components.sortedByDescending { it.compressedBytes }
+            } else {
+                components
+            }
             val formatExt = if (safeWorkers <= 1) {
                 var lastFormat = ArchiveFormat.XZ
-                for (comp in components) {
+                for (comp in orderedComponents) {
                     lastFormat = runComponent(comp).format
                 }
                 lastFormat.extension
             } else {
                 val pool = Executors.newFixedThreadPool(safeWorkers)
                 try {
-                    val futures = ArrayList<Future<ExtractionResult>>(components.size)
-                    for (comp in components) {
+                    val futures = ArrayList<Future<ExtractionResult>>(orderedComponents.size)
+                    for (comp in orderedComponents) {
                         futures.add(pool.submit<ExtractionResult> {
                             try {
                                 runComponent(comp)

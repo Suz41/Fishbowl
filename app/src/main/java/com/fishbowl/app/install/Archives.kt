@@ -232,7 +232,7 @@ object Archives {
         isCancelled: (() -> Boolean)? = null
     ): ExtractionResult {
         val destStartedEmpty = !destDir.exists() || (destDir.list()?.isEmpty() == true)
-        if (!destDir.exists() && !destDir.mkdirs()) {
+        if (!destDir.exists() && !destDir.mkdirs() && !destDir.isDirectory) {
             throw IOException("Failed to create destination directory: ${destDir.absolutePath}")
         }
         runCatching {
@@ -459,7 +459,9 @@ object Archives {
         val parent = file.parentFile ?: return
         val key = parent.path
         if (createdDirs.contains(key)) return
-        if (!parent.exists()) parent.mkdirs()
+        if (!parent.exists()) {
+            parent.mkdirs()
+        }
         if (createdDirs.add(key)) {
             runCatching {
                 parent.setWritable(true, true)

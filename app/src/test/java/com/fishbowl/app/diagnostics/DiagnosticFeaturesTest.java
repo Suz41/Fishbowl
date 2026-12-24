@@ -310,6 +310,8 @@ public class DiagnosticFeaturesTest {
             assertEquals("10.0.16", com.fishbowl.app.core.InstalledRuntimeInfo.detectDotnetVersion(prefix));
             assertEquals("3.55.0 (verified)", com.fishbowl.app.core.InstalledRuntimeInfo.detectSqliteVersion(prefix));
             assertEquals("OpenSSL 3 (libssl.so.4)", com.fishbowl.app.core.InstalledRuntimeInfo.detectOpenSslLabel(prefix));
+            assertTrue(new File(libDir, ".fishbowl-openssl-3.5.10").createNewFile());
+            assertEquals("OpenSSL 3.5.10 (verified)", com.fishbowl.app.core.InstalledRuntimeInfo.detectOpenSslLabel(prefix));
         } finally {
             deleteRec(prefix);
         }
