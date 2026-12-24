@@ -1,0 +1,200 @@
+name: Offline runtime bundle & benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      native_run_id:
+        description: 'Run ID of verified android-native-integration-arm64 artifact'
+        required: false
+        default: '51342532627'
+        type: string
+      managed_run_id:
+        description: 'Run ID of verified jellyfin-managed-integration artifact'
+        required: false
+        default: '51543672943'
+        type: string
+      xz_level:
+        description: 'XZ compression preset (6 recommended for 4 GB RAM devices)'
+        required: false
+        default: '6'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  assemble-and-benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xz-utils time llvm ca-certificates python3 tar gzip
+
+      - name: Download verified native & managed artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/in/native" "$RUNNER_TEMP/in/managed"
+          gh run download "${{ inputs.native_run_id }}" -n android-native-integration-arm64 -D "$RUNNER_TEMP/in/native"
+          gh run download "${{ inputs.managed_run_id }}" -n jellyfin-managed-integration -D "$RUNNER_TEMP/in/managed"
+          (cd "$RUNNER_TEMP/in/native" && sha256sum -c native-integration-candidate.tar.gz.sha256)
+          (cd "$RUNNER_TEMP/in/managed" && sha256sum -c jellyfin-managed-candidate.tar.gz.sha256)
+
+      - name: Assemble unified offline usr/ tree
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/prune-runtime-artifacts.py scripts/package-offline-runtime.py
+          WORK="$RUNNER_TEMP/bundle-work"
+          NAT="$WORK/native"
+          MGD="$WORK/managed"
+          LEG="$WORK/legacy"
+          USR="$WORK/usr"
+          EV="$WORK/evidence"
+          mkdir -p "$NAT" "$MGD" "$LEG" "$USR" "$EV"
+
+          tar -xzf "$RUNNER_TEMP/in/native/native-integration-candidate.tar.gz" -C "$NAT"
+          tar -xzf "$RUNNER_TEMP/in/managed/jellyfin-managed-candidate.tar.gz" -C "$MGD"
+
+          # Verify baseline offline archive before pulling jellyfin-web / fallback TLS / Mono helper
+          EXPECTED_LEGACY=$(awk '{print tolower($1)}' app/src/main/assets/jellyfin-bootstrap.tar.xz.sha256)
+          ACTUAL_LEGACY=$(cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | sha256sum | awk '{print tolower($1)}')
+          test "$EXPECTED_LEGACY" = "$ACTUAL_LEGACY"
+          cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | tar -xJf - -C "$LEG"
+
+          # Start from verified native Android Bionic runtime (.NET/ASP.NET 10.0.16-2, FFmpeg 8.1.3-2, SQLite 3.55.0, OpenSSL 3.5.10)
+          cp -a "$NAT/usr/." "$USR/"
+
+          # Replace lib/jellyfin with latest optimized managed overlay (preserving web separately)
+          rm -rf "$USR/lib/jellyfin"
+          mkdir -p "$USR/lib/jellyfin"
+          cp -a "$MGD/usr/lib/jellyfin/." "$USR/lib/jellyfin/"
+
+          # Fail closed if any expected optimized managed assembly is missing
+          for dll in jellyfin.dll Emby.Server.Implementations.dll Jellyfin.LiveTv.dll Jellyfin.Database.Providers.Sqlite.dll MediaBrowser.MediaEncoding.dll; do
+            test -s "$USR/lib/jellyfin/$dll"
+          done
+          test -s "$USR/lib/dotnet/shared/Microsoft.NETCore.App/10.0.16/libcoreclr.so"
+          test -s "$USR/lib/dotnet/shared/Microsoft.AspNetCore.App/10.0.16/Microsoft.AspNetCore.dll"
+          test -s "$USR/lib/libe_sqlite3.so"
+          test -s "$USR/lib/libssl.so.3"
+          test -s "$USR/lib/libcrypto.so.3"
+          test -s "$USR/opt/jellyfin/bin/ffmpeg"
+          test -s "$USR/opt/jellyfin/bin/ffprobe"
+
+          # Carry over verified Jellyfin Web 12.4.0 from legacy bundle
+          test -d "$LEG/lib/jellyfin/jellyfin-web"
+          cp -a "$LEG/lib/jellyfin/jellyfin-web" "$USR/lib/jellyfin/jellyfin-web"
+          test -f "$USR/lib/jellyfin/jellyfin-web/index.html"
+
+          # Ensure CA bundle (etc/tls/cert.pem) & fontconfig exist
+          mkdir -p "$USR/etc/tls"
+          if [ ! -s "$USR/etc/tls/cert.pem" ]; then
+            if [ -s "$LEG/etc/tls/cert.pem" ]; then
+              cp -a "$LEG/etc/tls/cert.pem" "$USR/etc/tls/cert.pem"
+            else
+              cp -a /etc/ssl/certs/ca-certificates.crt "$USR/etc/tls/cert.pem"
+            fi
+          fi
+          if [ ! -d "$USR/etc/fonts" ] && [ -d "$LEG/etc/fonts" ]; then
+            cp -a "$LEG/etc/fonts" "$USR/etc/fonts"
+          fi
+          if [ ! -f "$USR/lib/libMonoPosixHelper.so" ] && [ -f "$LEG/lib/libMonoPosixHelper.so" ]; then
+            cp -a "$LEG/lib/libMonoPosixHelper.so" "$USR/lib/libMonoPosixHelper.so"
+          fi
+
+          # Mark clean 12.4.0 build so first-run skips legacy 12.3.0 byte scanning
+          touch "$USR/lib/jellyfin/.version_12_4_0_patched"
+
+          # Record OpenSSL 3.5.10 digest marker alongside SQLite 3.55.0 & MediaCodec markers
+          (cd "$USR/lib" && sha256sum libssl.so.3 libcrypto.so.3 > .fishbowl-openssl-3.5.10)
+          test -s "$USR/lib/.fishbowl-sqlite-3.55.0"
+          test -s "$USR/lib/jellyfin/.fishbowl-mediacodec-backend"
+
+          # Prune build-time residue, verify no DT_NEEDED loss, remove system-shadow links, verify 16 KiB ELF alignment
+          READELF=$(command -v llvm-readelf || ls /usr/bin/llvm-readelf-* | sort -V | tail -n 1)
+          echo "Using readelf: $READELF"
+          echo "=== USR BEFORE PRUNE ==="
+          du -sb "$USR" | tee "$EV/size-before-prune.txt"
+          ls -la "$USR/share" 2>/dev/null || true
+
+          python3 scripts/prune-runtime-artifacts.py --usr "$USR" --readelf "$READELF" --evidence "$EV/pruned-artifacts.txt"
+          python3 scripts/prune-system-shadow-links.py --readelf "$READELF" --usr "$USR" --evidence "$EV/removed-system-shadow-symlinks.txt"
+
+          # Clean Android-portable bin/dotnet wrapper if present
+          mkdir -p "$USR/bin"
+          cat > "$USR/bin/dotnet" <<'WRAP'
+          #!/system/bin/sh
+          SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          PREFIX_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+          export DOTNET_ROOT="$PREFIX_DIR/lib/dotnet"
+          export LD_LIBRARY_PATH="$PREFIX_DIR/lib:$PREFIX_DIR/opt/jellyfin/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          exec "$PREFIX_DIR/lib/dotnet/dotnet" "$@"
+          WRAP
+          chmod 0755 "$USR/bin/dotnet"
+
+          # Strict ELF verification for core ARM64 Bionic executables and critical libs
+          python3 scripts/verify-android-elf.py --readelf "$READELF" --executable \
+            "$USR/opt/jellyfin/bin/ffmpeg" "$USR/opt/jellyfin/bin/ffprobe" "$USR/lib/dotnet/dotnet"
+          python3 scripts/verify-android-elf.py --readelf "$READELF" \
+            "$USR/lib/libe_sqlite3.so" "$USR/lib/libssl.so.3" "$USR/lib/libcrypto.so.3"
+
+          echo "=== USR AFTER PRUNE ==="
+          du -sb "$USR" | tee "$EV/size-after-prune.txt"
+          du -sh "$USR"/* "$USR/lib/dotnet" "$USR/lib/jellyfin" "$USR/lib/jellyfin/jellyfin-web" | tee "$EV/component-sizes-raw.txt"
+          cp -a "$NAT/evidence/." "$EV/native-evidence/"
+
+          cat > "$EV/runtime-metadata.json" <<EOF
+          {
+            "jellyfinVersion": "12.4.0",
+            "runtimeTag": "jellyfin-12.4.0-dotnet10.0.16-2-ffmpeg8.1.3-2-sqlite3.55.0-openssl3.5.10-arm64",
+            "components": {
+              "jellyfinServer": { "version": "12.4.0", "sourceCommit": "83d0d0e7f76e23e2e085c8ff67d28b772d35967d", "managedCiRun": "${{ inputs.managed_run_id }}", "efCompiledModel": true, "pluginDiscoveryCache": true, "lazyPluginDeps": true, "deferredInit": true, "setupServerSkip": true, "migrationFastPath": true, "ffmpegCapsCache": true, "splashscreenCache": true, "mediacodecBackend": true },
+              "jellyfinWeb": { "version": "12.4.0", "source": "bundled-baseline-${EXPECTED_LEGACY}" },
+              "dotnetRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64", "nativeCiRun": "${{ inputs.native_run_id }}" },
+              "aspnetcoreRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64" },
+              "ffmpeg": { "version": "8.1.3-2", "extraVersion": "Jellyfin-Fishbowl-8.1.3-2", "mediacodecCompiled": true, "v4l2m2mEnabled": false },
+              "sqlite": { "version": "3.55.0", "library": "libe_sqlite3.so" },
+              "openssl": { "version": "3.5.10", "libraries": ["libssl.so.3", "libcrypto.so.3"] }
+            }
+          }
+          EOF
+
+      - name: Package & benchmark single-solid vs split-components (seq & parallel)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bundle-out"
+          python3 scripts/package-offline-runtime.py \
+            --usr "$RUNNER_TEMP/bundle-work/usr" \
+            --out "$RUNNER_TEMP/bundle-out" \
+            --metadata-json "$RUNNER_TEMP/bundle-work/evidence/runtime-metadata.json" \
+            --xz-level "${{ inputs.xz_level }}"
+          cp -a "$RUNNER_TEMP/bundle-work/evidence" "$RUNNER_TEMP/bundle-out/evidence"
+          ls -lh "$RUNNER_TEMP/bundle-out/single-solid" "$RUNNER_TEMP/bundle-out/split-components"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-runtime-single-solid
+          path: ${{ runner.temp }}/bundle-out/single-solid/
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-runtime-split-components
+          path: ${{ runner.temp }}/bundle-out/split-components/
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-runtime-benchmarks-evidence
+          path: |
+            ${{ runner.temp }}/bundle-out/packaging-benchmarks.json
+            ${{ runner.temp }}/bundle-out/evidence/
+          if-no-files-found: error
+          retention-days: 7
