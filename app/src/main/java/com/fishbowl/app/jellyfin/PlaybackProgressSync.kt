@@ -170,24 +170,30 @@ object PlaybackProgressSync {
     @JvmOverloads
     fun restoreCrashSnapshotsIntoDbLocked(
         context: Context?,
-        dbFileOverride: File? = null
+        dbFileOverride: File? = null,
+        allowDuringStartingState: Boolean = false
     ): Int {
         val dir = context?.filesDir ?: return 0
         // Keep failed restores separate so an idle session poll cannot erase them.
         val pending = File(dir, "$CRASH_SNAPSHOT_FILE.pending")
-        val previous = restoreSnapshotFile(context, dbFileOverride, pending)
+        val previous = restoreSnapshotFile(context, dbFileOverride, pending, allowDuringStartingState)
         synchronized(CRASH_LOCK) {
             val active = File(dir, CRASH_SNAPSHOT_FILE)
             if (pending.exists() || !active.isFile || !active.renameTo(pending)) return previous
             lastCrashWrittenMap = emptyMap()
             lastCrashWriteMs = 0L
         }
-        return previous + restoreSnapshotFile(context, dbFileOverride, pending)
+        return previous + restoreSnapshotFile(context, dbFileOverride, pending, allowDuringStartingState)
     }
 
-    private fun restoreSnapshotFile(context: Context, dbFileOverride: File?, file: File): Int {
+    private fun restoreSnapshotFile(
+        context: Context,
+        dbFileOverride: File?,
+        file: File,
+        allowDuringStartingState: Boolean
+    ): Int {
         if (!file.isFile) return 0
-        if (JellyfinApiClient.isDatabaseWriteBlocked()) return 0
+        if (JellyfinApiClient.isDatabaseWriteBlocked(allowDuringStartingState)) return 0
 
         val snapshots = ArrayList<CrashPlaybackSnapshot>()
         synchronized(CRASH_LOCK) {
@@ -224,7 +230,7 @@ object PlaybackProgressSync {
 
         var restored = 0
         synchronized(DB_SYNC_LOCK) {
-            if (JellyfinApiClient.isDatabaseWriteBlocked()) return 0
+            if (JellyfinApiClient.isDatabaseWriteBlocked(allowDuringStartingState)) return 0
             var db: SQLiteDatabase? = null
             try {
                 db = SQLiteDatabase.openDatabase(
@@ -464,19 +470,20 @@ object PlaybackProgressSync {
     @JvmOverloads
     fun preserveAndRestorePlaybackInDbLocked(
         context: Context?,
-        dbFileOverride: File? = null
+        dbFileOverride: File? = null,
+        allowDuringStartingState: Boolean = false
     ): DbSyncSummary {
         val dbFile = dbFileOverride ?: JellyfinApiClient.resolveJellyfinDatabaseFile(context)
         if (!dbFile.exists() || !dbFile.isFile || dbFile.length() == 0L) {
             return DbSyncSummary()
         }
-        if (JellyfinApiClient.isDatabaseWriteBlocked()) {
+        if (JellyfinApiClient.isDatabaseWriteBlocked(allowDuringStartingState)) {
             Log.d(TAG, "Skipping direct UserData DB sync while Jellyfin process is active.")
             return DbSyncSummary()
         }
 
         synchronized(DB_SYNC_LOCK) {
-            if (JellyfinApiClient.isDatabaseWriteBlocked()) return DbSyncSummary()
+            if (JellyfinApiClient.isDatabaseWriteBlocked(allowDuringStartingState)) return DbSyncSummary()
             var db: SQLiteDatabase? = null
             try {
                 db = SQLiteDatabase.openDatabase(

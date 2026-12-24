@@ -383,9 +383,14 @@ public final class JellyfinEncodingConfig {
      * points to a font file (e.g. /system/fonts/Roboto-Regular.ttf) instead of a directory.
      * Preserves all other Jellyfin 12.4.0 XML tags intact.
      */
+    private static volatile String cachedVerifiedFontXmlSig = "";
+    private static volatile String cachedSystemFontDir = null;
+
     public static synchronized boolean repairFallbackFontIfNeeded() {
         File xmlFile = getEncodingXmlFile();
         if (!xmlFile.exists() || xmlFile.length() == 0) return false;
+        String sig = xmlFile.getAbsolutePath() + ":" + xmlFile.length() + ":" + xmlFile.lastModified();
+        if (sig.equals(cachedVerifiedFontXmlSig)) return false;
         try {
             StringBuilder sb = new StringBuilder();
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(xmlFile), StandardCharsets.UTF_8))) {
@@ -396,7 +401,10 @@ public final class JellyfinEncodingConfig {
             }
             String original = sb.toString();
             String updated = repairFallbackFontXml(original, detectSystemFallbackFont());
-            if (updated.equals(original)) return false;
+            if (updated.equals(original)) {
+                cachedVerifiedFontXmlSig = sig;
+                return false;
+            }
 
             File tempFile = new File(xmlFile.getParentFile(), "encoding.xml.tmp");
             try (FileOutputStream out = new FileOutputStream(tempFile)) {
@@ -406,6 +414,7 @@ public final class JellyfinEncodingConfig {
             if (xmlFile.exists()) xmlFile.delete();
             boolean ok = tempFile.renameTo(xmlFile);
             if (ok) {
+                cachedVerifiedFontXmlSig = xmlFile.getAbsolutePath() + ":" + xmlFile.length() + ":" + xmlFile.lastModified();
                 Log.i(TAG, "Repaired FallbackFontPath directory in encoding.xml.");
             } else if (tempFile.exists()) {
                 tempFile.delete();
@@ -629,7 +638,11 @@ public final class JellyfinEncodingConfig {
      * Jellyfin 12.4.0 expects for FallbackFontPath.
      */
     public static String detectSystemFallbackFont() {
-        return detectSystemFallbackFontDir(SYSTEM_FONT_DIRS);
+        String cached = cachedSystemFontDir;
+        if (cached != null) return cached;
+        String found = detectSystemFallbackFontDir(SYSTEM_FONT_DIRS);
+        cachedSystemFontDir = found;
+        return found;
     }
 
     static String detectSystemFallbackFontDir(String[] candidateDirs) {

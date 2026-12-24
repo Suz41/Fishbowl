@@ -76,7 +76,7 @@ public final class PerformanceSampler {
         return deltaTicks * 100_000.0 / clockTicks / deltaMs;
     }
 
-    static JSONObject readProcessMemory(int pid) {
+    public static JSONObject readProcessMemory(int pid) {
         JSONObject item = new JSONObject();
         if (pid <= 0) return item;
         try (BufferedReader reader = new BufferedReader(new FileReader("/proc/" + pid + "/smaps_rollup"))) {
@@ -135,7 +135,7 @@ public final class PerformanceSampler {
         }
     }
 
-    static JSONObject deviceState(Context context) {
+    public static JSONObject deviceState(Context context) {
         JSONObject item = new JSONObject();
         try {
             ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);

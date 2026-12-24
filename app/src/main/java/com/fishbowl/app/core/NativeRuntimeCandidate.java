@@ -80,13 +80,53 @@ public final class NativeRuntimeCandidate {
         return false;
     }
 
+    private static final class CachedMatch {
+        final long markerModified;
+        final long markerLength;
+        final long binaryModified;
+        final long binaryLength;
+        final boolean matched;
+
+        CachedMatch(long markerModified, long markerLength, long binaryModified, long binaryLength, boolean matched) {
+            this.markerModified = markerModified;
+            this.markerLength = markerLength;
+            this.binaryModified = binaryModified;
+            this.binaryLength = binaryLength;
+            this.matched = matched;
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, CachedMatch> MATCH_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void clearCacheForTesting() {
+        MATCH_CACHE.clear();
+    }
+
     private static boolean matches(File marker, File binary) {
-        if (!marker.isFile() || marker.length() > 128 || !binary.isFile()) return false;
+        if (!marker.isFile() || marker.length() > 128 || !binary.isFile()) {
+            MATCH_CACHE.remove(marker.getAbsolutePath());
+            return false;
+        }
+        String cacheKey = marker.getAbsolutePath();
+        long mMod = marker.lastModified();
+        long mLen = marker.length();
+        long bMod = binary.lastModified();
+        long bLen = binary.length();
+        CachedMatch cached = MATCH_CACHE.get(cacheKey);
+        if (cached != null && cached.markerModified == mMod && cached.markerLength == mLen
+                && cached.binaryModified == bMod && cached.binaryLength == bLen) {
+            return cached.matched;
+        }
+        boolean matched = false;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 new FileInputStream(marker), StandardCharsets.US_ASCII));
              FileInputStream input = new FileInputStream(binary)) {
             String expected = reader.readLine();
-            if (expected == null || !expected.matches("[0-9a-f]{64}")) return false;
+            if (expected == null || !expected.matches("[0-9a-f]{64}")) {
+                MATCH_CACHE.put(cacheKey, new CachedMatch(mMod, mLen, bMod, bLen, false));
+                return false;
+            }
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
             byte[] bytes = new byte[32768];
             int n;
@@ -99,9 +139,11 @@ public final class NativeRuntimeCandidate {
                 int value = b & 0xff;
                 actual.append(hex[value >>> 4]).append(hex[value & 15]);
             }
-            return expected.contentEquals(actual);
+            matched = expected.contentEquals(actual);
         } catch (Exception ignored) {
             return false;
         }
+        MATCH_CACHE.put(cacheKey, new CachedMatch(mMod, mLen, bMod, bLen, matched));
+        return matched;
     }
 }

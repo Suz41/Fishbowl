@@ -109,4 +109,42 @@ public class NativeRuntimeCandidateTest {
                 blocked, prefix, true, "vp9_mediacodec,av1_mediacodec", ""));
         assertNull(blocked.get("FISHBOWL_MEDIACODEC_VERIFIED"));
     }
+
+    @Test
+    public void matchCacheInvalidatesOnBinaryOrMarkerChangeAndRemoval() throws Exception {
+        NativeRuntimeCandidate.clearCacheForTesting();
+        File prefix = temp.newFolder("prefix_cache");
+        File jfDir = new File(prefix, "lib/jellyfin");
+        assertTrue(jfDir.mkdirs());
+        File dll = new File(jfDir, "MediaBrowser.Controller.dll");
+        File marker = new File(jfDir, ".fishbowl-mediacodec-backend");
+
+        byte[] good = "controller-v1".getBytes(StandardCharsets.UTF_8);
+        Files.write(dll.toPath(), good);
+        Files.write(marker.toPath(), (sha256Hex(good) + "\n").getBytes(StandardCharsets.US_ASCII));
+        assertTrue(NativeRuntimeCandidate.hasMediaCodecBackend(prefix));
+        // Second call hits stat cache on unchanged files.
+        assertTrue(NativeRuntimeCandidate.hasMediaCodecBackend(prefix));
+
+        // Replacing binary with different length must invalidate immediately.
+        byte[] tampered = "controller-v1-tampered".getBytes(StandardCharsets.UTF_8);
+        Files.write(dll.toPath(), tampered);
+        assertFalse(NativeRuntimeCandidate.hasMediaCodecBackend(prefix));
+
+        // Updating marker to match new binary restores true.
+        Files.write(marker.toPath(), (sha256Hex(tampered) + "\n").getBytes(StandardCharsets.US_ASCII));
+        assertTrue(NativeRuntimeCandidate.hasMediaCodecBackend(prefix));
+
+        // Replacing same-length binary with a newer timestamp must invalidate too.
+        byte[] sameLen = "controller-v2-tampered".getBytes(StandardCharsets.UTF_8);
+        assertEquals(tampered.length, sameLen.length);
+        long oldMod = dll.lastModified();
+        Files.write(dll.toPath(), sameLen);
+        assertTrue(dll.setLastModified(oldMod + 2_000L));
+        assertFalse(NativeRuntimeCandidate.hasMediaCodecBackend(prefix));
+
+        // Deleting marker invalidates immediately.
+        assertTrue(marker.delete());
+        assertFalse(NativeRuntimeCandidate.hasMediaCodecBackend(prefix));
+    }
 }

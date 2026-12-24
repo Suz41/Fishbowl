@@ -674,8 +674,10 @@ class HomeScreen(
                 state == JellyfinController.State.INITIALIZING ->
                     UiStyle.applySolidButtonStyle(activity, btn, "INITIALIZING", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
                 state == JellyfinController.State.STARTING &&
-                    (stage == JellyfinController.StartupStage.WAITING_FOR_SERVER ||
-                        stage == JellyfinController.StartupStage.CHECKING_READINESS) ->
+                    stage == JellyfinController.StartupStage.CHECKING_READINESS ->
+                    UiStyle.applySolidButtonStyle(activity, btn, "LOADING JELLYFIN", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
+                state == JellyfinController.State.STARTING &&
+                    stage == JellyfinController.StartupStage.WAITING_FOR_SERVER ->
                     UiStyle.applySolidButtonStyle(activity, btn, "STARTING JELLYFIN", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)
                 state == JellyfinController.State.STARTING ->
                     UiStyle.applySolidButtonStyle(activity, btn, "STARTING", 0xFF27272A.toInt(), UiStyle.COLOR_WARNING, false)

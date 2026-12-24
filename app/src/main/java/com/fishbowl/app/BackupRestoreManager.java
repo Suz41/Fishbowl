@@ -1781,9 +1781,13 @@ public final class BackupRestoreManager {
     }
 
     public static boolean isJellyfinProcessRunning() {
+        return isJellyfinProcessRunning(false);
+    }
+
+    public static boolean isJellyfinProcessRunning(boolean ignoreStartingState) {
         try {
             JellyfinController jc = JellyfinController.getInstance();
-            if (jc != null && jc.isProcessActive()) {
+            if (jc != null && (ignoreStartingState ? jc.hasLiveProcess() : jc.isProcessActive())) {
                 return true;
             }
             if (ProcessPortHelper.isPortOccupied(8096)) {
@@ -1794,9 +1798,13 @@ public final class BackupRestoreManager {
     }
 
     public static boolean verifyAndHealJellyfinDatabase(Context context) {
+        return verifyAndHealJellyfinDatabase(context, false);
+    }
+
+    public static boolean verifyAndHealJellyfinDatabase(Context context, boolean allowDuringStartingState) {
         synchronized (DB_MAINTENANCE_LOCK) {
             try {
-                if (isJellyfinProcessRunning()) {
+                if (isJellyfinProcessRunning(allowDuringStartingState)) {
                     Log.w(TAG, "verifyAndHealJellyfinDatabase: Jellyfin process/port is active. Aborting.");
                     return false;
                 }

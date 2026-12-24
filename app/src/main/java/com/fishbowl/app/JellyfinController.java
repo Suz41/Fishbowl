@@ -8,6 +8,7 @@ import android.util.Log;
 import com.fishbowl.app.core.AppPaths;
 import com.fishbowl.app.core.NativeRuntimeEnvironment;
 import com.fishbowl.app.core.NativeRuntimeCandidate;
+import com.fishbowl.app.core.StartupProfiler;
 import com.fishbowl.app.diagnostics.DiagnosticHistory;
 import org.json.JSONObject;
 import com.fishbowl.app.install.InstallJournal;
@@ -58,8 +59,7 @@ public class JellyfinController {
     private static final String TAG = "JellyfinController";
     private static final int MAX_LOG_CHARS      = 128 * 1024;
     private static final int MAX_AUTO_RESTARTS  = 3;
-    private static final int HEALTH_INITIAL_DELAY_MS = 250;
-    private static final int HEALTH_PERIOD_MS        = 500;
+    private static final int HEALTH_INITIAL_DELAY_MS = 100;
     private static final int STOP_TIMEOUT_S          = 15;
     private static final int PORT_RELEASE_TIMEOUT_S = 10;
     private static final String STARTUP_CACHE_PREF   = "fishbowl_startup_cache";
@@ -166,6 +166,11 @@ public class JellyfinController {
     private long listeningStartTimeMs = 0;
     private long stopStartTimeMs = 0;
     private long lastSuccessfulHealthCheckMs = 0;
+    private final StartupProfiler startupProfiler = new StartupProfiler();
+    private volatile StartupProfiler.Trace activeTrace = null;
+    private volatile long lastServiceReadyNano = 0L;
+    private volatile String benchFastPathSkipReason = "";
+    private volatile long benchFirstHttpMs = -1L;
     private volatile long startupRequestNano = 0L;
     private volatile long processLaunchedNano = 0L;
     private volatile long portFirstSeenNano = 0L;
@@ -254,20 +259,71 @@ public class JellyfinController {
         } catch (Throwable ignored) {}
     }
 
-    private void recordStartupBenchmark(String memoryLabel) {
-        long nowNano = System.nanoTime();
+    public void markServiceReady() {
+        long now = System.nanoTime();
+        lastServiceReadyNano = now;
+        StartupProfiler.Trace t = activeTrace;
+        if (t != null && t.serviceReadyNano == 0L) {
+            t.serviceReadyNano = now;
+        }
+    }
+
+    public int getLaunchGeneration() {
+        return launchGeneration.get();
+    }
+
+    public synchronized boolean hasLiveProcess() {
+        return jellyfinProcess != null && jellyfinProcess.isAlive();
+    }
+
+    public void recordDeferredBatchTiming(int generation, boolean completed, long nowNano) {
+        StartupProfiler.Trace t = activeTrace;
+        if (t == null || t.generation != generation) return;
+        if (!completed) {
+            if (t.bgTasksStartedNano == 0L) t.bgTasksStartedNano = nowNano;
+        } else {
+            t.bgTasksCompletedNano = nowNano;
+            JSONObject bg = DiagnosticHistory.entry("startup_bg_complete");
+            DiagnosticHistory.put(bg, "launchGeneration", generation);
+            DiagnosticHistory.put(bg, "bgStartAfterReadyMs", t.bgStartedFromReadyMs() >= 0 ? t.bgStartedFromReadyMs() : null);
+            DiagnosticHistory.put(bg, "bgDurationMs", t.bgDurationMs() >= 0 ? t.bgDurationMs() : null);
+            DiagnosticHistory.eventAsync(appContext, bg);
+        }
+    }
+
+    private void recordStartupFailure(Context ctx, String reason) {
+        StartupProfiler.Trace t = activeTrace;
+        if (t != null) t.failureReason = reason;
+        JSONObject ev = DiagnosticHistory.entry("startup_failed");
+        DiagnosticHistory.put(ev, "launchGeneration", launchGeneration.get());
+        DiagnosticHistory.put(ev, "reason", reason);
+        if (t != null) {
+            DiagnosticHistory.put(ev, "startupKind", t.startupKind());
+            DiagnosticHistory.put(ev, "elapsedMs", t.deltaMs(t.startPressedNano, System.nanoTime()));
+        }
+        DiagnosticHistory.eventAsync(ctx != null ? ctx : appContext, ev);
+    }
+
+    private void recordStartupBenchmark(String memoryLabel, long readyNano) {
+        StartupProfiler.Trace t = activeTrace;
         long portMs = portFirstSeenNano > 0L && processLaunchedNano > 0L
                 ? Math.max(0L, (portFirstSeenNano - processLaunchedNano) / 1_000_000L) : -1L;
+        long firstHttpMs = benchFirstHttpMs;
         long httpMs = processLaunchedNano > 0L
-                ? Math.max(0L, (nowNano - processLaunchedNano) / 1_000_000L) : -1L;
+                ? Math.max(0L, (readyNano - processLaunchedNano) / 1_000_000L) : -1L;
         long totalMs = startupRequestNano > 0L
-                ? Math.max(0L, (nowNano - startupRequestNano) / 1_000_000L) : -1L;
+                ? Math.max(0L, (readyNano - startupRequestNano) / 1_000_000L) : -1L;
+        String kind = t != null ? t.startupKind() : "cold";
+        long svcMs = t != null ? Math.max(0L, t.serviceReadyMs()) : 0L;
         String summary = String.format(Locale.US,
-                "Last start (%s%s): total %.2fs · pre-launch %dms (db=%dms api=%dms sync=%dms sym=%dms env=%dms) · proc=%dms · port=%dms · http=%dms",
+                "Last start (%s, %s%s): total %.2fs · pre-launch %dms (svc=%dms rt=%dms db=%dms api=%dms sync=%dms sym=%dms env=%dms) · proc=%dms · port=%dms · http=%dms",
+                kind,
                 memoryLabel,
                 benchFastPathUsed ? ", fast" : "",
                 totalMs / 1000.0,
                 benchPrelaunchMs,
+                svcMs,
+                benchRuntimeValidateMs,
                 benchDbVerifyMs,
                 benchApiKeyMs,
                 benchPlaybackSyncMs,
@@ -280,8 +336,11 @@ public class JellyfinController {
         lastStartupTimingSummary = summary;
         JSONObject entry = DiagnosticHistory.entry("startup_http_ready");
         DiagnosticHistory.put(entry, "launchGeneration", launchGeneration.get());
+        DiagnosticHistory.put(entry, "startupKind", kind);
         DiagnosticHistory.put(entry, "totalMs", totalMs >= 0 ? totalMs : null);
+        DiagnosticHistory.put(entry, "serviceReadyMs", svcMs >= 0 ? svcMs : null);
         DiagnosticHistory.put(entry, "portMsFromLaunch", portMs >= 0 ? portMs : null);
+        DiagnosticHistory.put(entry, "firstHttpMsFromLaunch", firstHttpMs >= 0 ? firstHttpMs : null);
         DiagnosticHistory.put(entry, "httpMsFromLaunch", httpMs >= 0 ? httpMs : null);
         DiagnosticHistory.put(entry, "prelaunchMs", benchPrelaunchMs);
         DiagnosticHistory.put(entry, "queueWaitMs", benchQueueWaitMs);
@@ -293,9 +352,38 @@ public class JellyfinController {
         DiagnosticHistory.put(entry, "directoryPrepMs", benchDirEnvMs);
         DiagnosticHistory.put(entry, "processStartMs", benchProcessStartMs);
         DiagnosticHistory.put(entry, "fastPath", benchFastPathUsed);
+        if (!benchFastPathSkipReason.isEmpty()) {
+            DiagnosticHistory.put(entry, "fastPathSkipReason", benchFastPathSkipReason);
+        }
         DiagnosticHistory.put(entry, "appInForeground", com.fishbowl.app.diagnostics.PerformanceSampler.isAppForeground());
         DiagnosticHistory.put(entry, "memoryProfile", memoryLabel);
         DiagnosticHistory.eventAsync(appContext, entry);
+        // Capture post-readiness RAM/Swap/thermal off the critical path (0ms startup impact).
+        // Do NOT submit to processWorkers: its 2 threads are blocked reading stdout/stderr.
+        final Context snapCtx = appContext;
+        final int snapGen = launchGeneration.get();
+        if (snapCtx != null) {
+            Thread snapThread = new Thread(() -> {
+                try {
+                    JSONObject dev = com.fishbowl.app.diagnostics.PerformanceSampler.deviceState(snapCtx);
+                    JSONObject snap = DiagnosticHistory.entry("startup_resource_snapshot");
+                    DiagnosticHistory.put(snap, "launchGeneration", snapGen);
+                    DiagnosticHistory.put(snap, "startupKind", kind);
+                    DiagnosticHistory.put(snap, "ramAvailableBytes", dev.optLong("ramAvailableBytes", -1L));
+                    DiagnosticHistory.put(snap, "thermalStatus", dev.optInt("thermalStatus", -1));
+                    DiagnosticHistory.put(snap, "swapFreeKiB", dev.optLong("swapFreeKiB", -1L));
+                    int jfPid = getDiagnosticProcessId();
+                    if (jfPid > 0) {
+                        JSONObject proc = com.fishbowl.app.diagnostics.PerformanceSampler.readProcessMemory(jfPid);
+                        DiagnosticHistory.put(snap, "jellyfinPssKiB", proc.has("pssKiB") ? proc.opt("pssKiB") : null);
+                        DiagnosticHistory.put(snap, "jellyfinSwapPssKiB", proc.has("swapPssKiB") ? proc.opt("swapPssKiB") : null);
+                    }
+                    DiagnosticHistory.eventAsync(snapCtx, snap);
+                } catch (Throwable ignored) {}
+            }, "FishbowlStartupSnap");
+            snapThread.setDaemon(true);
+            snapThread.start();
+        }
         try {
             File f = new File(AppPaths.getFilesDir(), BENCH_FILE_NAME);
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
@@ -769,14 +857,21 @@ public class JellyfinController {
             }
             stopRequested = false;
             lastError = null;
-            launchGeneration.incrementAndGet();
+            int gen = launchGeneration.incrementAndGet();
             cancelPendingRecoveryLocked();
             startupStartTimeMs = System.currentTimeMillis();
             startupRequestNano = System.nanoTime();
             processLaunchedNano = 0L;
             portFirstSeenNano = 0L;
+            benchFirstHttpMs = -1L;
+            StartupProfiler.Trace trace = startupProfiler.begin(
+                    gen, com.fishbowl.app.diagnostics.PerformanceSampler.isAppForeground(), startupRequestNano);
+            if (lastServiceReadyNano > 0L && (startupRequestNano - lastServiceReadyNano) < 5_000_000_000L) {
+                trace.serviceReadyNano = Math.max(startupRequestNano, lastServiceReadyNano);
+            }
+            activeTrace = trace;
             setStateLocked(State.INITIALIZING);
-            appendLogLocked("Initializing Jellyfin runtime");
+            appendLogLocked("Initializing Jellyfin runtime (" + trace.startupKind() + " start)");
         }
 
         executor.execute(() -> {
@@ -787,13 +882,15 @@ public class JellyfinController {
                 }
             }
 
-            // §11: Port conflict pre-check
-            if (isPortOccupied()) {
+            // §11: Single fast TCP pre-check (only hits HTTP if port 8096 actually listens)
+            final boolean portAlreadyOpen = isPortListening(8096, 80);
+            if (portAlreadyOpen && !isReady()) {
                 synchronized (JellyfinController.this) {
                     lastError = "PORT 8096 UNAVAILABLE — another process is using it";
                     appendLogLocked("ERROR: " + lastError);
                     setStateLocked(State.FAILED);
                 }
+                recordStartupFailure(context, "port_occupied");
                 return;
             }
 
@@ -804,6 +901,7 @@ public class JellyfinController {
                     appendLogLocked("ERROR: " + lastError);
                     setStateLocked(State.FAILED);
                 }
+                recordStartupFailure(null, "missing_context");
                 return;
             }
 
@@ -817,6 +915,7 @@ public class JellyfinController {
                 notifyBootstrapProgress(msg, pct);
             });
             benchRuntimeValidateMs = elapsedMsSince(rtStart);
+            if (activeTrace != null) activeTrace.runtimeValidatedNano = System.nanoTime();
 
             if (!initialized) {
                 synchronized (JellyfinController.this) {
@@ -827,9 +926,10 @@ public class JellyfinController {
                     appendLogLocked("ERROR: " + lastError);
                     setStateLocked(State.FAILED);
                 }
+                recordStartupFailure(ctx, "bootstrap_failed");
                 return;
             }
-            launchServer(appContext);
+            launchServer(appContext, portAlreadyOpen);
         });
     }
 
@@ -1033,6 +1133,10 @@ public class JellyfinController {
     // ── Launch ─────────────────────────────────────────────────────────────────
 
     private void launchServer(Context ctx) {
+        launchServer(ctx, isPortListening(8096, 80));
+    }
+
+    private void launchServer(Context ctx, boolean portAlreadyOpen) {
         final Context effectiveCtx = (ctx != null) ? ctx.getApplicationContext() : this.appContext;
         final int generation;
         synchronized (this) {
@@ -1055,15 +1159,23 @@ public class JellyfinController {
                 startupRequestNano = System.nanoTime();
                 benchQueueWaitMs = 0L;
                 benchRuntimeValidateMs = 0L;
+                activeTrace = startupProfiler.begin(
+                        generation, com.fishbowl.app.diagnostics.PerformanceSampler.isAppForeground(), startupRequestNano);
+            } else if (activeTrace != null) {
+                StartupProfiler.Trace prev = activeTrace;
+                activeTrace = new StartupProfiler.Trace(generation, prev.foregroundLaunch, prev.warmStart, prev.startPressedNano);
+                activeTrace.serviceReadyNano = prev.serviceReadyNano;
+                activeTrace.runtimeValidatedNano = prev.runtimeValidatedNano;
             }
             listeningStartTimeMs = 0;
             portFirstSeenNano = 0L;
+            benchFirstHttpMs = -1L;
             setStateLocked(State.STARTING);
             appendLogLocked("Launching Jellyfin server process");
         }
 
-        // Reclaim stale port outside the controller lock so UI reads never block
-        if (isPortListening(8096)) {
+        // Reclaim stale port only if the single fast pre-check saw port 8096 open.
+        if (portAlreadyOpen) {
             synchronized (this) {
                 appendLogLocked("launchServer: Port 8096 occupied by external or unmanaged process. Reclaiming port before launch...");
             }
@@ -1074,7 +1186,6 @@ public class JellyfinController {
                     com.fishbowl.app.process.ProcessPortHelper.reclaimJellyfinPort();
                 }
             } catch (Throwable ignored) {}
-            try { Thread.sleep(250); } catch (InterruptedException ignored) {}
             waitForPortRelease();
         }
 
@@ -1086,22 +1197,23 @@ public class JellyfinController {
         }
 
         try {
-            if (!isPortListening(8096)) {
+            // Critical path: only run urgent segment cleanup if storage is critically low.
+            // Full runtime artifact pruning runs deferred after genuine server readiness.
+            long freeStorageMb = getAvailableInternalStorageMb();
+            if (freeStorageMb < 150 && !portAlreadyOpen) {
                 try {
                     int removed = com.fishbowl.app.core.HostMaintenance.pruneSegments(AppPaths.getHomeDir(), System.currentTimeMillis());
-                    if (removed > 0) Log.i(TAG, "Removed " + removed + " stale transcode files");
-                    long freed = com.fishbowl.app.core.HostMaintenance.pruneUnusedRuntimeArtifacts(
-                            effectiveCtx.getFilesDir(), effectiveCtx.getCacheDir(), System.currentTimeMillis());
-                    if (freed > 0L) Log.i(TAG, "Auto-cleared " + (freed / (1024L * 1024L)) + " MiB of unused runtime/temp files");
-                } catch (Exception ex) { Log.w(TAG, "Transcode cleanup skipped", ex); }
+                    if (removed > 0) Log.i(TAG, "Urgent low-storage cleanup removed " + removed + " stale transcode files");
+                    freeStorageMb = getAvailableInternalStorageMb();
+                } catch (Exception ex) { Log.w(TAG, "Urgent transcode cleanup skipped", ex); }
             }
-            long freeStorageMb = getAvailableInternalStorageMb();
             if (freeStorageMb < 50) {
                 synchronized (this) {
                     lastError = "STORAGE IS FULL (" + freeStorageMb + " MB free). Jellyfin requires at least 150 MB free space to launch. Clear cache or free device space to proceed.";
                     appendLogLocked("CRITICAL: " + lastError);
                     setStateLocked(State.FAILED);
                 }
+                recordStartupFailure(effectiveCtx, "storage_full");
                 recordKillEvent(effectiveCtx, "Storage Full Launch Abort (<50MB free)", 1, 0);
                 return;
             }
@@ -1136,6 +1248,22 @@ public class JellyfinController {
             JellyfinBootstrapper.ensureNativeLibrarySymlinksIfNeeded();
             benchJournalSymlinkMs = elapsedMsSince(jsStart);
 
+            // Lightweight inline directory & cached encoding.xml check (no thread-pool churn).
+            final long dirStart = System.nanoTime();
+            if (!dataDir.exists()) dataDir.mkdirs();
+            if (!configDir.exists()) configDir.mkdirs();
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+            if (!logDir.exists()) logDir.mkdirs();
+            if (!tmpDir.exists()) tmpDir.mkdirs();
+            try {
+                JellyfinEncodingConfig.restoreLegacyEncodingIfMigrated(effectiveCtx);
+                JellyfinEncodingConfig.repairFallbackFontIfNeeded();
+            } catch (Throwable t) {
+                Log.w(TAG, "Encoding rollback/font check skipped: " + t.getMessage());
+            }
+            benchDirEnvMs = elapsedMsSince(dirStart);
+            if (activeTrace != null) activeTrace.envPreparedNano = System.nanoTime();
+
             // Check clean-shutdown DB signature outside synchronized(this)
             final String savedCleanSig = effectiveCtx != null
                     ? effectiveCtx.getSharedPreferences(STARTUP_CACHE_PREF, Context.MODE_PRIVATE).getString(KEY_CLEAN_DB_SIG, null)
@@ -1148,28 +1276,22 @@ public class JellyfinController {
             final boolean dbFastPath = (markerConsumed && savedCleanSig != null && savedCleanSig.equals(currentCleanSig)
                     && hasCachedToken && !hasCrashPlayback);
             benchFastPathUsed = dbFastPath;
-
-            // Run independent directory/config preparation in parallel with SQLite maintenance
-            final long dirStart = System.nanoTime();
-            ExecutorService prepPool = Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "FishbowlLaunchPrep");
-                t.setDaemon(true);
-                return t;
-            });
-            java.util.concurrent.Future<Long> prepFuture = prepPool.submit(() -> {
-                if (!dataDir.exists()) dataDir.mkdirs();
-                if (!configDir.exists()) configDir.mkdirs();
-                if (!cacheDir.exists()) cacheDir.mkdirs();
-                if (!logDir.exists()) logDir.mkdirs();
-                if (!tmpDir.exists()) tmpDir.mkdirs();
-                try {
-                    JellyfinEncodingConfig.restoreLegacyEncodingIfMigrated(effectiveCtx);
-                    JellyfinEncodingConfig.repairFallbackFontIfNeeded();
-                } catch (Throwable t) {
-                    Log.w(TAG, "Encoding rollback/font check skipped: " + t.getMessage());
-                }
-                return elapsedMsSince(dirStart);
-            });
+            if (dbFastPath) {
+                benchFastPathSkipReason = "";
+            } else if (savedCleanSig == null) {
+                benchFastPathSkipReason = "no_clean_sig";
+            } else if (currentCleanSig == null) {
+                benchFastPathSkipReason = "db_wal_or_missing";
+            } else if (!savedCleanSig.equals(currentCleanSig)) {
+                benchFastPathSkipReason = "sig_mismatch";
+            } else if (!hasCachedToken) {
+                benchFastPathSkipReason = "no_cached_token";
+            } else if (hasCrashPlayback) {
+                benchFastPathSkipReason = "crash_playback_snapshot";
+            } else {
+                benchFastPathSkipReason = "marker_clear_failed";
+            }
+            if (activeTrace != null) activeTrace.fastPath = dbFastPath;
 
             if (dbFastPath) {
                 benchDbVerifyMs = 0L;
@@ -1178,7 +1300,8 @@ public class JellyfinController {
             } else {
                 long tDb = System.nanoTime();
                 try {
-                    BackupRestoreManager.verifyAndHealJellyfinDatabase(effectiveCtx);
+                    // Check live process/port rather than State.STARTING so DB recovery truly runs when needed.
+                    BackupRestoreManager.verifyAndHealJellyfinDatabase(effectiveCtx, true);
                 } catch (Throwable t) {
                     Log.w(TAG, "Pre-flight database healing error: " + t.getMessage());
                 }
@@ -1186,7 +1309,7 @@ public class JellyfinController {
 
                 long tApi = System.nanoTime();
                 try {
-                    com.fishbowl.app.jellyfin.JellyfinApiClient.ensureLocalApiKeyIfStopped(effectiveCtx);
+                    com.fishbowl.app.jellyfin.JellyfinApiClient.ensureLocalApiKeyIfStopped(effectiveCtx, null, true);
                 } catch (Throwable t) {
                     Log.w(TAG, "Local API key pre-provisioning skipped: " + t.getMessage());
                 }
@@ -1194,23 +1317,19 @@ public class JellyfinController {
 
                 long tSync = System.nanoTime();
                 try {
-                    com.fishbowl.app.jellyfin.PlaybackProgressSync.restoreCrashSnapshotsIntoDbLocked(effectiveCtx);
-                    com.fishbowl.app.jellyfin.PlaybackProgressSync.preserveAndRestorePlaybackInDbLocked(effectiveCtx);
+                    com.fishbowl.app.jellyfin.PlaybackProgressSync.restoreCrashSnapshotsIntoDbLocked(effectiveCtx, null, true);
+                    com.fishbowl.app.jellyfin.PlaybackProgressSync.preserveAndRestorePlaybackInDbLocked(effectiveCtx, null, true);
                 } catch (Throwable t) {
                     Log.w(TAG, "Native playback progress pre-launch sync skipped: " + t.getMessage());
                 }
                 benchPlaybackSyncMs = elapsedMsSince(tSync);
             }
-
-            try {
-                benchDirEnvMs = prepFuture.get(15, TimeUnit.SECONDS);
-            } finally {
-                prepPool.shutdownNow();
-            }
+            if (activeTrace != null) activeTrace.dbCheckedNano = System.nanoTime();
 
             synchronized (this) {
                 if (stopRequested || generation != launchGeneration.get()) return;
-                appendLogLocked("DB fast-path: " + (dbFastPath ? "clean signature match (skipped redundant DB opens)" : "full verification completed"));
+                appendLogLocked("DB fast-path: " + (dbFastPath ? "clean signature match (skipped redundant DB opens)"
+                        : "full verification (" + benchFastPathSkipReason + ")"));
                 appendLogLocked("dotnet: " + dotnetBin.getAbsolutePath());
                 appendLogLocked("jellyfin.dll: " + jellyfinDll.getAbsolutePath());
                 appendLogLocked("ffmpeg: " + ffmpegBin.getAbsolutePath());
@@ -1276,6 +1395,7 @@ public class JellyfinController {
                     ? Math.max(0L, (procStart - startupRequestNano) / 1_000_000L) : 0L;
             final Process process = pb.start();
             processLaunchedNano = System.nanoTime();
+            if (activeTrace != null) activeTrace.processLaunchedNano = processLaunchedNano;
             benchProcessStartMs = elapsedMsSince(procStart);
             int observedPid = -1;
             try {
@@ -1333,9 +1453,16 @@ public class JellyfinController {
                     synchronized (JellyfinController.this) {
                         appendLogLocked(logLine);
                         if (process == jellyfinProcess && logLine.contains("Core startup complete")) {
+                            long coreNano = System.nanoTime();
+                            StartupProfiler.Trace trace = activeTrace;
+                            if (trace != null) trace.coreCompleteNano = coreNano;
                             JSONObject core = DiagnosticHistory.entry("startup_core_complete");
                             DiagnosticHistory.put(core, "launchGeneration", launchGeneration.get());
                             DiagnosticHistory.put(core, "msFromLaunch", elapsedMsSince(processLaunchedNano));
+                            if (trace != null) {
+                                DiagnosticHistory.put(core, "startupKind", trace.startupKind());
+                                DiagnosticHistory.put(core, "totalFromRequestMs", trace.deltaMs(trace.startPressedNano, coreNano));
+                            }
                             DiagnosticHistory.eventAsync(appContext, core);
                         }
                         if (process == jellyfinProcess && logLine.contains("SplashscreenPostScanTask")
@@ -1452,18 +1579,35 @@ public class JellyfinController {
         cancelHealthCheckLocked();
         healthPollAttempt.set(0);
         listeningStartTimeMs = 0;
-        healthCheckExecutor = Executors.newSingleThreadScheduledExecutor();
+        healthCheckExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "JellyfinHealthPoller");
+            t.setDaemon(true);
+            return t;
+        });
         final Context ctx = appContext;
-        healthCheckFuture = healthCheckExecutor.scheduleWithFixedDelay(() -> {
+        final ScheduledExecutorService poller = healthCheckExecutor;
+        final Runnable[] tickHolder = new Runnable[1];
+        tickHolder[0] = () -> {
             // Single lightweight probe per tick: TCP check first; only hit HTTP once port 8096 listens.
-            boolean listening = isPortListening(8096, 150);
+            boolean listening = isPortListening(8096, 100);
             long observedPortNano = listening ? System.nanoTime() : 0L;
-            boolean ready = listening && isReady();
+            int httpCode = listening ? probeClientReadinessStatus() : -1;
+            boolean ready = (httpCode == 200);
             int attempt = healthPollAttempt.incrementAndGet();
             boolean dispatchRecovery = false;
+            boolean scheduleNext = false;
+            long nextDelayMs = 120L;
             synchronized (JellyfinController.this) {
                 if (process != jellyfinProcess || generation != launchGeneration.get() || stopRequested) return;
-                if (listening && portFirstSeenNano == 0L) portFirstSeenNano = observedPortNano;
+                if (listening && portFirstSeenNano == 0L) {
+                    portFirstSeenNano = observedPortNano;
+                    if (activeTrace != null) activeTrace.portListeningNano = observedPortNano;
+                }
+                if (httpCode > 0 && benchFirstHttpMs < 0L && processLaunchedNano > 0L) {
+                    long firstNano = System.nanoTime();
+                    benchFirstHttpMs = Math.max(0L, (firstNano - processLaunchedNano) / 1_000_000L);
+                    if (activeTrace != null) activeTrace.firstHttpResponseNano = firstNano;
+                }
 
                 // 1. Process termination detection during startup sequence
                 if (!process.isAlive()) {
@@ -1480,74 +1624,93 @@ public class JellyfinController {
                         lastError = "JELLYFIN FAILED TO START (exit " + exitCode + ")";
                         setStateLocked(State.FAILED);
                     }
+                    recordStartupFailure(ctx, "process_exit_" + exitCode);
                     recordKillEvent(ctx, "Startup Sequence Process Exit", exitCode, 0);
                     dispatchRecovery = true;
                 } else if (ready && currentState == State.STARTING) {
-                    // 2. HTTP Readiness Confirmation (HTTP 200 on /system/info/public)
+                    // 2. Genuine Client Readiness Confirmation:
+                    // /health == Healthy + /System/Info/Public JSON + /Users/Public JSON array.
+                    long readyNano = System.nanoTime();
                     lastSuccessfulHealthCheckMs = System.currentTimeMillis();
                     autoRestartCount.set(0); // successful start resets crash counter
-                    appendLogLocked("Public System Info -> HTTP 200 JSON - server is RUNNING (READY)");
+                    startupProfiler.markReady(readyNano);
+                    if (activeTrace != null) activeTrace.genuineReadyNano = readyNano;
+                    appendLogLocked("Health=Healthy, PublicInfo & Users/Public -> HTTP 200 JSON - server is RUNNING (READY)");
                     setStateLocked(State.RUNNING);
-                    // §3/§12: Stop polling once healthy — avoid unnecessary background polling
+                    // §3/§12: Stop polling once healthy — zero steady-state polling overhead
                     cancelHealthCheckLocked();
-                    recordStartupBenchmark(memoryLabel);
+                    recordStartupBenchmark(memoryLabel, readyNano);
                     return;
                 } else if (currentState == State.STARTING) {
                     StartupStage previousStage = currentStage;
+                    long sinceLaunch = elapsedMsSince(processLaunchedNano);
+                    long sincePort = portFirstSeenNano > 0L ? elapsedMsSince(portFirstSeenNano) : 0L;
                     if (listening) {
                         if (listeningStartTimeMs == 0) {
                             listeningStartTimeMs = System.currentTimeMillis();
                         }
                         currentStage = StartupStage.CHECKING_READINESS;
-                        long listeningElapsed = elapsedMsSince(portFirstSeenNano);
                         // Only inspect disk logs when needed for timeout or periodic status output.
-                        boolean logProgressing = (listeningElapsed > HEALTH_RESPONSE_DEADLINE_MS || attempt % 15 == 0)
+                        boolean logProgressing = (sincePort > HEALTH_RESPONSE_DEADLINE_MS || attempt % 25 == 0)
                                 && isDiskLogActivelyProgressing();
 
                         // Bounded Health Response Deadline: Port listening but HTTP readiness unresponsive
-                        if (listeningElapsed > HEALTH_RESPONSE_DEADLINE_MS && !logProgressing) {
-                            appendLogLocked("HEALTH TIMEOUT: Port 8096 listening but /system/info/public unresponsive for "
-                                    + (listeningElapsed / 1000) + "s. No active log writes. Server hung.");
+                        if (sincePort > HEALTH_RESPONSE_DEADLINE_MS && !logProgressing) {
+                            appendLogLocked("HEALTH TIMEOUT: Port 8096 listening but /health, /System/Info/Public, and /Users/Public not ready for "
+                                    + (sincePort / 1000) + "s. No active log writes. Server hung.");
                             cancelHealthCheckLocked();
                             process.destroyForcibly();
                             jellyfinProcess = null;
-                            lastError = "SERVER UNRESPONSIVE (Health check timed out after " + (listeningElapsed / 1000) + "s)";
+                            lastError = "SERVER UNRESPONSIVE (Health check timed out after " + (sincePort / 1000) + "s)";
                             setStateLocked(State.FAILED);
-                            recordKillEvent(ctx, "HTTP Readiness Timeout (Hung Server)", -1, listeningElapsed / 1000);
+                            recordStartupFailure(ctx, "health_timeout");
+                            recordKillEvent(ctx, "HTTP Readiness Timeout (Hung Server)", -1, sincePort / 1000);
                             dispatchRecovery = true;
-                        } else if (attempt % 15 == 0) {
+                        } else if (attempt % 25 == 0) {
                             appendLogLocked("Port 8096 listening — database migration & startup in progress ("
-                                    + (listeningElapsed / 1000) + "s, log active: " + logProgressing + ")...");
+                                    + (sincePort / 1000) + "s, log active: " + logProgressing + ")...");
                         }
                     } else {
                         currentStage = StartupStage.WAITING_FOR_SERVER;
-                        long totalElapsed = elapsedMsSince(processLaunchedNano);
-                        boolean logProgressing = totalElapsed > MAX_STARTUP_DEADLINE_MS
+                        boolean logProgressing = sinceLaunch > MAX_STARTUP_DEADLINE_MS
                                 && isDiskLogActivelyProgressing();
 
                         // Bounded Startup Deadline: Process did not open port within deadline
-                        if (totalElapsed > MAX_STARTUP_DEADLINE_MS && !logProgressing) {
+                        if (sinceLaunch > MAX_STARTUP_DEADLINE_MS && !logProgressing) {
                             appendLogLocked("STARTUP TIMEOUT: Jellyfin process did not open port 8096 within "
-                                    + (totalElapsed / 1000) + "s. No active log writes.");
+                                    + (sinceLaunch / 1000) + "s. No active log writes.");
                             cancelHealthCheckLocked();
                             process.destroyForcibly();
                             jellyfinProcess = null;
                             lastError = "STARTUP TIMEOUT (Process did not open port within 90s)";
                             setStateLocked(State.FAILED);
-                            recordKillEvent(ctx, "Startup Timeout (Port 8096 not opened)", -1, totalElapsed / 1000);
+                            recordStartupFailure(ctx, "startup_timeout");
+                            recordKillEvent(ctx, "Startup Timeout (Port 8096 not opened)", -1, sinceLaunch / 1000);
                             dispatchRecovery = true;
                         }
                     }
-                    // Stage changes and a periodic update are sufficient; do not rebuild views/widgets twice a second.
-                    if (!dispatchRecovery && (currentStage != previousStage || attempt % 15 == 0)) {
-                        notifyListeners();
+                    if (!dispatchRecovery) {
+                        scheduleNext = true;
+                        nextDelayMs = StartupProfiler.nextPollDelayMs(listening, sinceLaunch, sincePort);
+                        if (currentStage != previousStage || attempt % 25 == 0) {
+                            notifyListeners();
+                        }
                     }
                 }
             }
             if (dispatchRecovery) {
                 dispatchCrashRecovery(generation, ctx);
+            } else if (scheduleNext && !poller.isShutdown()) {
+                synchronized (JellyfinController.this) {
+                    if (poller == healthCheckExecutor && generation == launchGeneration.get() && !stopRequested) {
+                        try {
+                            healthCheckFuture = poller.schedule(tickHolder[0], nextDelayMs, TimeUnit.MILLISECONDS);
+                        } catch (Throwable ignored) {}
+                    }
+                }
             }
-        }, HEALTH_INITIAL_DELAY_MS, HEALTH_PERIOD_MS, TimeUnit.MILLISECONDS);
+        };
+        healthCheckFuture = poller.schedule(tickHolder[0], HEALTH_INITIAL_DELAY_MS, TimeUnit.MILLISECONDS);
     }
 
     // ── Stop (§1: kills process tree including child FFmpeg) ───────────────────
@@ -1632,20 +1795,23 @@ public class JellyfinController {
         if (canCacheShutdown(exited, exited ? process.exitValue() : -1, portStillBound)) {
             recordCleanDbSignature(appContext);
         }
+        startupProfiler.markStopped(System.nanoTime());
     }
 
-    /** Wait until port 8096 is released before restart. */
+    /** Wait until port 8096 is released before restart (fast 50ms backoff loop). */
     private void waitForPortRelease() {
-        if (!isPortListening(8096, 150)) return;
+        if (!isPortListening(8096, 80)) return;
         try {
             com.fishbowl.app.process.ProcessPortHelper.reclaimJellyfinPort();
         } catch (Throwable ignored) {}
         long deadline = System.currentTimeMillis() + PORT_RELEASE_TIMEOUT_S * 1000L;
+        long sleepMs = 50L;
         while (System.currentTimeMillis() < deadline) {
-            if (!isPortListening(8096, 150)) return;
-            try { Thread.sleep(300); } catch (InterruptedException e) {
+            if (!isPortListening(8096, 80)) return;
+            try { Thread.sleep(sleepMs); } catch (InterruptedException e) {
                 Thread.currentThread().interrupt(); return;
             }
+            sleepMs = Math.min(250L, sleepMs + 50L);
         }
         synchronized (this) { appendLogLocked("WARNING: port 8096 may still be in use"); }
     }
@@ -1803,29 +1969,71 @@ public class JellyfinController {
     }
 
     private boolean isReady() {
+        return probeClientReadinessStatus() == 200;
+    }
+
+    /**
+     * Client-connectable readiness gate to avoid premature RUNNING / "Server Unavailable":
+     *  1) /health must return 200 with "Healthy" (rejects SetupServer "Degraded" and Main 503).
+     *  2) /System/Info/Public must return 200 JSON with jellyfin, id, and version.
+     *  3) /Users/Public must return 200 JSON array (confirms API pipeline is past startup 503 gate).
+     * Returns -1 when unreachable, 503 when loading/degraded, 202 when incomplete, or 200 when ready.
+     */
+    private int probeClientReadinessStatus() {
+        HttpResponse health = httpGetShort("http://127.0.0.1:8096/health", 800, 800);
+        if (health.code < 0) return -1;
+        if (health.code != 200) return health.code;
+        if (!StartupProfiler.isHealthyBody(health.body)) {
+            return 503; // SetupServer reports "Degraded" before Main is ready.
+        }
+        HttpResponse pub = httpGetShort("http://127.0.0.1:8096/System/Info/Public", 1000, 1200);
+        if (pub.code < 0) return -1;
+        if (pub.code != 200) return pub.code;
+        if (!StartupProfiler.isValidPublicInfoJson(pub.contentType, pub.body)) {
+            return 202;
+        }
+        HttpResponse users = httpGetShort("http://127.0.0.1:8096/Users/Public", 1000, 1200);
+        if (users.code < 0) return -1;
+        if (users.code != 200) return users.code;
+        if (!StartupProfiler.isValidUsersPublicJson(users.contentType, users.body)) {
+            return 202;
+        }
+        return 200;
+    }
+
+    private static final class HttpResponse {
+        final int code;
+        final String contentType;
+        final String body;
+        HttpResponse(int code, String contentType, String body) {
+            this.code = code; this.contentType = contentType; this.body = body;
+        }
+    }
+
+    private static HttpResponse httpGetShort(String url, int connectTimeoutMs, int readTimeoutMs) {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL("http://127.0.0.1:8096/system/info/public").openConnection();
-            conn.setConnectTimeout(1500);
-            conn.setReadTimeout(1500);
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
             conn.setRequestMethod("GET");
-            if (conn.getResponseCode() == 200) {
-                String contentType = conn.getContentType();
-                if (contentType != null && contentType.contains("application/json")) {
-                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
-                        StringBuilder sb = new StringBuilder();
-                        String line;
-                        while ((line = reader.readLine()) != null) {
-                            sb.append(line);
-                        }
-                        String body = sb.toString();
-                        return body.contains("\"ProductName\":\"Jellyfin\"") || body.toLowerCase().contains("jellyfin");
+            int code = conn.getResponseCode();
+            String contentType = conn.getContentType();
+            StringBuilder sb = new StringBuilder();
+            if (code == 200) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                    char[] buf = new char[512];
+                    int total = 0;
+                    int n;
+                    while ((n = reader.read(buf)) != -1 && total < 4096) {
+                        sb.append(buf, 0, n);
+                        total += n;
                     }
                 }
             }
-            return false;
+            return new HttpResponse(code, contentType, sb.toString());
         } catch (Exception e) {
-            return false;
+            return new HttpResponse(-1, null, "");
         } finally {
             if (conn != null) conn.disconnect();
         }

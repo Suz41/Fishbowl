@@ -358,14 +358,15 @@ object JellyfinApiClient {
     }
 
     @JvmStatic
-    fun isDatabaseWriteBlocked(): Boolean {
+    @JvmOverloads
+    fun isDatabaseWriteBlocked(allowDuringStartingState: Boolean = false): Boolean {
         if (bypassProcessGuardForTesting) return false
         try {
             val jc = JellyfinController.getInstance()
-            if (jc != null && jc.isProcessActive) return true
+            if (jc != null && (if (allowDuringStartingState) jc.hasLiveProcess() else jc.isProcessActive)) return true
         } catch (_: Throwable) {}
         try {
-            if (BackupRestoreManager.isJellyfinProcessRunning()) return true
+            if (BackupRestoreManager.isJellyfinProcessRunning(allowDuringStartingState)) return true
         } catch (_: Throwable) {}
         return try {
             ProcessPortHelper.isPortOccupied(ProcessPortHelper.JELLYFIN_PORT, 200)
@@ -394,9 +395,13 @@ object JellyfinApiClient {
 
     @JvmStatic
     @JvmOverloads
-    fun ensureLocalApiKeyIfStopped(context: Context?, dbFileOverride: File? = null): String? {
+    fun ensureLocalApiKeyIfStopped(
+        context: Context?,
+        dbFileOverride: File? = null,
+        allowDuringStartingState: Boolean = false
+    ): String? {
         val dbFile = dbFileOverride ?: resolveJellyfinDatabaseFile(context)
-        return ensureLocalApiKeyInDb(dbFile, context)
+        return ensureLocalApiKeyInDb(dbFile, context, allowDuringStartingState)
     }
 
     /**
@@ -405,17 +410,21 @@ object JellyfinApiClient {
      */
     @JvmStatic
     @JvmOverloads
-    fun ensureLocalApiKeyInDb(dbFile: File, context: Context? = null): String? {
+    fun ensureLocalApiKeyInDb(
+        dbFile: File,
+        context: Context? = null,
+        allowDuringStartingState: Boolean = false
+    ): String? {
         if (!dbFile.exists() || !dbFile.isFile || dbFile.length() == 0L) {
             return null
         }
-        if (isDatabaseWriteBlocked()) {
+        if (isDatabaseWriteBlocked(allowDuringStartingState)) {
             Log.w(TAG, "Refusing direct ApiKeys write while Jellyfin process is active.")
             return null
         }
 
         synchronized(DB_WRITE_LOCK) {
-            if (isDatabaseWriteBlocked()) return null
+            if (isDatabaseWriteBlocked(allowDuringStartingState)) return null
             var db: SQLiteDatabase? = null
             try {
                 db = SQLiteDatabase.openDatabase(

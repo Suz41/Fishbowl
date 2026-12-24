@@ -381,3 +381,271 @@
      private static EncodingHelper CreateHelper()
      {
          var appPaths = Mock.Of<IApplicationPaths>();
+diff --git a/MediaBrowser.MediaEncoding/Encoder/MediaEncoder.cs b/MediaBrowser.MediaEncoding/Encoder/MediaEncoder.cs
+index a751baf..55005f6 100644
+--- a/MediaBrowser.MediaEncoding/Encoder/MediaEncoder.cs
++++ b/MediaBrowser.MediaEncoding/Encoder/MediaEncoder.cs
+@@ -202,22 +202,38 @@ namespace MediaBrowser.MediaEncoding.Encoder
+                 }
+             }
+
+-            if (!ValidatePath(ffmpegPath))
++            var probeCandidate = FfprobePathRegex().Replace(ffmpegPath, "ffprobe$1");
++            var options = _configurationManager.GetEncodingOptions();
++            var cacheSignature = GetFishbowlFfmpegSignature(ffmpegPath, probeCandidate);
++            var cacheLoaded = false;
++
++            if (cacheSignature is not null && TryLoadFishbowlFfmpegCache(cacheSignature))
++            {
++                _ffmpegPath = ffmpegPath;
++                _ffprobePath = probeCandidate;
++                _threads = EncodingHelper.GetNumberOfThreads(null, options, null);
++                cacheLoaded = true;
++                _logger.LogInformation("FFmpeg capabilities loaded from cache (version {Version}, skipping startup probe)", _ffmpegVersion);
++            }
++            else if (!ValidatePath(ffmpegPath))
+             {
+                 _ffmpegPath = null;
+                 _logger.LogError("FFmpeg: Path set by {FfmpegPathSetMethodText} is invalid", ffmpegPathSetMethodText);
+                 return false;
+             }
+
+-            // Write the FFmpeg path to the config/encoding.xml file as <EncoderAppPathDisplay> so it appears in UI
+-            var options = _configurationManager.GetEncodingOptions();
+-            options.EncoderAppPathDisplay = _ffmpegPath ?? string.Empty;
+-            _configurationManager.SaveConfiguration("encoding", options);
++            // Write the FFmpeg path to config/encoding.xml only when changed to avoid wasted startup disk writes.
++            var targetDisplay = _ffmpegPath ?? string.Empty;
++            if (!string.Equals(options.EncoderAppPathDisplay, targetDisplay, StringComparison.Ordinal))
++            {
++                options.EncoderAppPathDisplay = targetDisplay;
++                _configurationManager.SaveConfiguration("encoding", options);
++            }
+
+-            // Only if mpeg path is set, try and set path to probe
+-            if (_ffmpegPath is not null)
++            // Only if ffmpeg path is set, try and set path to probe
++            if (_ffmpegPath is not null && !cacheLoaded)
+             {
+-                // Determine a probe path from the mpeg path
++                // Determine a probe path from the ffmpeg path
+                 _ffprobePath = FfprobePathRegex().Replace(_ffmpegPath, "ffprobe$1");
+
+                 // Interrogate to understand what coders are supported
+@@ -237,17 +253,27 @@ namespace MediaBrowser.MediaEncoding.Encoder
+                 _isLowPriorityHwDecodeSupported = validator.CheckSupportedHwaccelFlag("low_priority");
+                 _proberSupportsFirstVideoFrame = validator.CheckSupportedProberOption("only_first_vframe", _ffprobePath);
+
++                if (cacheSignature is not null)
++                {
++                    SaveFishbowlFfmpegCache(cacheSignature);
++                }
++            }
++
++            if (_ffmpegPath is not null)
++            {
++
+                 // Check the Vaapi device vendor
+                 if (OperatingSystem.IsLinux()
+                     && SupportsHwaccel("vaapi")
+                     && !string.IsNullOrEmpty(options.VaapiDevice)
+                     && options.HardwareAccelerationType == HardwareAccelerationType.vaapi)
+                 {
+-                    _isVaapiDeviceAmd = validator.CheckVaapiDeviceByDriverName("Mesa Gallium driver", options.VaapiDevice);
+-                    _isVaapiDeviceInteliHD = validator.CheckVaapiDeviceByDriverName("Intel iHD driver", options.VaapiDevice);
+-                    _isVaapiDeviceInteli965 = validator.CheckVaapiDeviceByDriverName("Intel i965 driver", options.VaapiDevice);
+-                    _isVaapiDeviceSupportVulkanDrmModifier = validator.CheckVulkanDrmDeviceByExtensionName(options.VaapiDevice, _vulkanImageDrmFmtModifierExts);
+-                    _isVaapiDeviceSupportVulkanDrmInterop = validator.CheckVulkanDrmDeviceByExtensionName(options.VaapiDevice, _vulkanExternalMemoryDmaBufExts);
++                    var vaapiValidator = new EncoderValidator(_logger, _ffmpegPath);
++                    _isVaapiDeviceAmd = vaapiValidator.CheckVaapiDeviceByDriverName("Mesa Gallium driver", options.VaapiDevice);
++                    _isVaapiDeviceInteliHD = vaapiValidator.CheckVaapiDeviceByDriverName("Intel iHD driver", options.VaapiDevice);
++                    _isVaapiDeviceInteli965 = vaapiValidator.CheckVaapiDeviceByDriverName("Intel i965 driver", options.VaapiDevice);
++                    _isVaapiDeviceSupportVulkanDrmModifier = vaapiValidator.CheckVulkanDrmDeviceByExtensionName(options.VaapiDevice, _vulkanImageDrmFmtModifierExts);
++                    _isVaapiDeviceSupportVulkanDrmInterop = vaapiValidator.CheckVulkanDrmDeviceByExtensionName(options.VaapiDevice, _vulkanExternalMemoryDmaBufExts);
+
+                     if (_isVaapiDeviceAmd)
+                     {
+@@ -276,7 +302,7 @@ namespace MediaBrowser.MediaEncoding.Encoder
+                 // Check if VideoToolbox supports AV1 decode
+                 if (OperatingSystem.IsMacOS() && SupportsHwaccel("videotoolbox"))
+                 {
+-                    _isVideoToolboxAv1DecodeAvailable = validator.CheckIsVideoToolboxAv1DecodeAvailable();
++                    _isVideoToolboxAv1DecodeAvailable = new EncoderValidator(_logger, _ffmpegPath).CheckIsVideoToolboxAv1DecodeAvailable();
+                 }
+             }
+
+@@ -354,6 +380,174 @@ namespace MediaBrowser.MediaEncoding.Encoder
+             _bitStreamFiltersWithOption = dict;
+         }
+
++        private sealed class FishbowlFfmpegCapsCache
++        {
++            public string Signature { get; set; }
++
++            public string Version { get; set; }
++
++            public List<string> Decoders { get; set; }
++
++            public List<string> Encoders { get; set; }
++
++            public List<string> Filters { get; set; }
++
++            public List<string> Hwaccels { get; set; }
++
++            public Dictionary<string, bool> FiltersWithOption { get; set; }
++
++            public Dictionary<string, bool> BitStreamFiltersWithOption { get; set; }
++
++            public bool IsPkeyPauseSupported { get; set; }
++
++            public bool IsLowPriorityHwDecodeSupported { get; set; }
++
++            public bool ProberSupportsFirstVideoFrame { get; set; }
++        }
++
++        private string GetFishbowlFfmpegCachePath()
++        {
++            var cacheDir = _serverConfig?.ApplicationPaths?.CachePath;
++            return string.IsNullOrEmpty(cacheDir) ? null : Path.Combine(cacheDir, "fishbowl-ffmpeg-caps-v1.json");
++        }
++
++        private static string GetFishbowlFfmpegSignature(string ffmpegPath, string ffprobePath)
++        {
++            if (string.Equals(Environment.GetEnvironmentVariable("FISHBOWL_DISABLE_FFMPEG_CACHE"), "1", StringComparison.Ordinal))
++            {
++                return null;
++            }
++
++            if (string.IsNullOrEmpty(ffmpegPath) || !Path.IsPathRooted(ffmpegPath) || !File.Exists(ffmpegPath))
++            {
++                return null;
++            }
++
++            try
++            {
++                var ffInfo = new FileInfo(ffmpegPath);
++                var fpSig = File.Exists(ffprobePath)
++                    ? $"{new FileInfo(ffprobePath).Length}:{new FileInfo(ffprobePath).LastWriteTimeUtc.Ticks}"
++                    : "missing";
++                var binDir = Path.GetDirectoryName(ffmpegPath);
++                var avcodecPath = string.IsNullOrEmpty(binDir) ? null : Path.GetFullPath(Path.Combine(binDir, "..", "lib", "libavcodec.so"));
++                var libSig = !string.IsNullOrEmpty(avcodecPath) && File.Exists(avcodecPath)
++                    ? $"{new FileInfo(avcodecPath).Length}:{new FileInfo(avcodecPath).LastWriteTimeUtc.Ticks}"
++                    : "none";
++                return $"v1|{ffmpegPath}|{ffInfo.Length}:{ffInfo.LastWriteTimeUtc.Ticks}|{fpSig}|{libSig}";
++            }
++            catch (Exception)
++            {
++                return null;
++            }
++        }
++
++        private bool TryLoadFishbowlFfmpegCache(string expectedSignature)
++        {
++            var cachePath = GetFishbowlFfmpegCachePath();
++            if (string.IsNullOrEmpty(cachePath) || !File.Exists(cachePath))
++            {
++                return false;
++            }
++
++            try
++            {
++                var json = File.ReadAllText(cachePath);
++                var cached = JsonSerializer.Deserialize<FishbowlFfmpegCapsCache>(json);
++                if (cached is null
++                    || !string.Equals(cached.Signature, expectedSignature, StringComparison.Ordinal)
++                    || cached.Decoders is null || cached.Decoders.Count == 0
++                    || cached.Encoders is null || cached.Encoders.Count == 0
++                    || !Version.TryParse(cached.Version, out var parsedVersion))
++                {
++                    return false;
++                }
++
++                var filtersOpt = new Dictionary<FilterOptionType, bool>();
++                if (cached.FiltersWithOption is not null)
++                {
++                    foreach (var kv in cached.FiltersWithOption)
++                    {
++                        if (Enum.TryParse<FilterOptionType>(kv.Key, out var key))
++                        {
++                            filtersOpt[key] = kv.Value;
++                        }
++                    }
++                }
++
++                var bsfOpt = new Dictionary<BitStreamFilterOptionType, bool>();
++                if (cached.BitStreamFiltersWithOption is not null)
++                {
++                    foreach (var kv in cached.BitStreamFiltersWithOption)
++                    {
++                        if (Enum.TryParse<BitStreamFilterOptionType>(kv.Key, out var key))
++                        {
++                            bsfOpt[key] = kv.Value;
++                        }
++                    }
++                }
++
++                SetAvailableDecoders(cached.Decoders);
++                SetAvailableEncoders(cached.Encoders);
++                SetAvailableFilters(cached.Filters ?? new List<string>());
++                SetAvailableFiltersWithOption(filtersOpt);
++                SetAvailableBitStreamFiltersWithOption(bsfOpt);
++                SetAvailableHwaccels(cached.Hwaccels ?? new List<string>());
++                _ffmpegVersion = parsedVersion;
++                _isPkeyPauseSupported = cached.IsPkeyPauseSupported;
++                _isLowPriorityHwDecodeSupported = cached.IsLowPriorityHwDecodeSupported;
++                _proberSupportsFirstVideoFrame = cached.ProberSupportsFirstVideoFrame;
++                return true;
++            }
++            catch (Exception ex)
++            {
++                _logger.LogDebug(ex, "Ignoring unreadable FFmpeg capability cache");
++                return false;
++            }
++        }
++
++        private void SaveFishbowlFfmpegCache(string signature)
++        {
++            var cachePath = GetFishbowlFfmpegCachePath();
++            if (string.IsNullOrEmpty(cachePath) || _ffmpegVersion is null || _decoders.Count == 0 || _encoders.Count == 0)
++            {
++                return;
++            }
++
++            var tmpPath = cachePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
++            try
++            {
++                var dir = Path.GetDirectoryName(cachePath);
++                if (!string.IsNullOrEmpty(dir))
++                {
++                    Directory.CreateDirectory(dir);
++                }
++
++                var payload = new FishbowlFfmpegCapsCache
++                {
++                    Signature = signature,
++                    Version = _ffmpegVersion.ToString(),
++                    Decoders = _decoders,
++                    Encoders = _encoders,
++                    Filters = _filters,
++                    Hwaccels = _hwaccels,
++                    FiltersWithOption = _filtersWithOption.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value),
++                    BitStreamFiltersWithOption = _bitStreamFiltersWithOption.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value),
++                    IsPkeyPauseSupported = _isPkeyPauseSupported,
++                    IsLowPriorityHwDecodeSupported = _isLowPriorityHwDecodeSupported,
++                    ProberSupportsFirstVideoFrame = _proberSupportsFirstVideoFrame
++                };
++
++                File.WriteAllText(tmpPath, JsonSerializer.Serialize(payload));
++                File.Move(tmpPath, cachePath, true);
++            }
++            catch (Exception ex)
++            {
++                _logger.LogDebug(ex, "Unable to save FFmpeg capability cache");
++                try { File.Delete(tmpPath); } catch (Exception) { }
++            }
++        }
++
+         public void SetMediaEncoderVersion(EncoderValidator validator)
+         {
+             _ffmpegVersion = validator.GetFFmpegVersion();

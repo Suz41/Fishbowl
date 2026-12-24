@@ -54,6 +54,8 @@ public class JellyfinServerService extends Service implements JellyfinController
     private static final String LEGACY_PLAYBACK_CHANNEL_ID = "fishbowl_playback_monitor";
     private static final int    NOTIFICATION_ID       = 1001;
     private static final int    LEGACY_PLAYBACK_NOTIF_ID = 1002;
+    private final com.fishbowl.app.core.DeferredStartupScheduler deferredScheduler =
+            new com.fishbowl.app.core.DeferredStartupScheduler();
     private volatile boolean playbackMonitorActive = false;
     private volatile boolean lastWasRunning = false;
     private volatile long lastScanNotifUpdateMs = 0L;
@@ -331,7 +333,6 @@ public class JellyfinServerService extends Service implements JellyfinController
             monitoringScreen = true;
         } catch (RuntimeException ex) { Log.w(TAG, "Screen/power monitoring unavailable", ex); }
         com.fishbowl.app.jellyfin.PendingLibraryStore.addLiveStatusListener(scanNotifListener);
-        PasswordResetManager.getInstance(getApplicationContext()).startMonitoring();
         promoteToForeground(buildNotification("Jellyfin Server", "Starting...", false));
     }
 
@@ -343,15 +344,16 @@ public class JellyfinServerService extends Service implements JellyfinController
                 Log.i(TAG, "Service received start action (" + action + ") - launching Jellyfin server");
                 setStackActivePref(true);
                 hasStarted = true;
-                acquireLocks();
-                acquireDiscoveryMulticastLock(DISCOVERY_WINDOW_MS);
                 promoteToForeground(buildNotification("Jellyfin Server", "Starting...", false));
+                controller.markServiceReady();
+                acquireLocks();
                 controller.start(getApplicationContext());
                 updateNotificationState();
             } else if (ACTION_STOP_JELLYFIN.equals(action) || ACTION_STOP_ALL.equals(action) || ACTION_STOP.equals(action)) {
                 Log.i(TAG, "Service received stop action (" + action + ") - stopping Jellyfin server");
                 setStackActivePref(false);
                 hasStarted = false;
+                deferredScheduler.cancelAll();
                 releaseLocks();
                 controller.stop();
                 updateNotificationState();
@@ -360,9 +362,10 @@ public class JellyfinServerService extends Service implements JellyfinController
                 Log.i(TAG, "Service received restart action - restarting Jellyfin server");
                 setStackActivePref(true);
                 hasStarted = true;
-                acquireLocks();
-                acquireDiscoveryMulticastLock(DISCOVERY_WINDOW_MS);
+                deferredScheduler.cancelAll();
                 promoteToForeground(buildNotification("Jellyfin Server", "Restarting...", false));
+                controller.markServiceReady();
+                acquireLocks();
                 controller.restart(getApplicationContext());
                 updateNotificationState();
             } else if (ACTION_KEEP_ALIVE.equals(action)) {
@@ -410,6 +413,7 @@ public class JellyfinServerService extends Service implements JellyfinController
     @Override
     public void onDestroy() {
         destroyed = true;
+        deferredScheduler.shutdown();
         diagnosticsExecutor.shutdownNow();
         if (monitoringVolumes) unregisterReceiver(volumeReceiver);
         if (monitoringScreen) {
@@ -461,6 +465,72 @@ public class JellyfinServerService extends Service implements JellyfinController
     @Override
     public void onBootstrapProgress(final String message, final int percent) {
         updateNotificationState();
+    }
+
+    private void scheduleDeferredPostStartupTasks(final int generation) {
+        final Context appCtx = getApplicationContext();
+        java.util.List<com.fishbowl.app.core.DeferredStartupScheduler.Task> tasks = new java.util.ArrayList<>();
+        tasks.add(new com.fishbowl.app.core.DeferredStartupScheduler.Task(
+                "host_discovery_and_reset_monitor", 2_000L, false, () -> {
+            acquireDiscoveryMulticastLock(DISCOVERY_WINDOW_MS);
+            PasswordResetManager.getInstance(appCtx).startMonitoring();
+        }));
+        tasks.add(new com.fishbowl.app.core.DeferredStartupScheduler.Task(
+                "runtime_artifact_cleanup", 5_000L, true, () -> {
+            // Only walk usr/ once per runtime version signature to avoid wasted I/O on repeat boots.
+            java.io.File prefix = com.fishbowl.app.core.AppPaths.getPrefixDir();
+            java.io.File dotnet = new java.io.File(prefix, "lib/dotnet/dotnet");
+            java.io.File jf = new java.io.File(prefix, "lib/jellyfin/jellyfin.dll");
+            String sig = dotnet.length() + ":" + dotnet.lastModified() + ":" + jf.length() + ":" + jf.lastModified();
+            android.content.SharedPreferences sp = appCtx.getSharedPreferences("fishbowl_startup_cache", MODE_PRIVATE);
+            if (!sig.equals(sp.getString("pruned_runtime_sig", ""))) {
+                long freed = HostMaintenance.pruneUnusedRuntimeArtifacts(
+                        appCtx.getFilesDir(), appCtx.getCacheDir(), System.currentTimeMillis());
+                sp.edit().putString("pruned_runtime_sig", sig).apply();
+                if (freed > 0L) Log.i(TAG, "Deferred cleanup freed " + (freed / (1024L * 1024L)) + " MiB");
+            }
+        }));
+        tasks.add(new com.fishbowl.app.core.DeferredStartupScheduler.Task(
+                "capabilities_and_log_refresh", 8_000L, true, () -> {
+            com.fishbowl.app.diagnostics.TranscodeLogTracker.scanIfDue(appCtx, !isScreenInteractive());
+            com.fishbowl.app.core.HardwareAccelerationPolicy.probeRuntimeCapabilities(appCtx);
+        }));
+        tasks.add(new com.fishbowl.app.core.DeferredStartupScheduler.Task(
+                "deferred_auto_scan", 15_000L, true, () -> {
+            com.fishbowl.app.jellyfin.PendingLibraryStore.requestAutoScan("server_start");
+            com.fishbowl.app.jellyfin.PendingLibraryStore.runDeferredScan(appCtx);
+        }));
+
+        deferredScheduler.scheduleBatch(generation, tasks,
+                new com.fishbowl.app.core.DeferredStartupScheduler.Gate() {
+                    @Override
+                    public boolean isStillActive(int gen) {
+                        return !destroyed && controller != null && controller.isRunning()
+                                && controller.getLaunchGeneration() == gen;
+                    }
+
+                    @Override
+                    public boolean shouldDeferHeavyWork() {
+                        java.util.List<com.fishbowl.app.devices.PlaybackSession> playing = activePlaybackSessions;
+                        if (playing != null && !playing.isEmpty()) return true;
+                        int transcodes = (controller != null && controller.getTranscodeStatus() != null)
+                                ? controller.getTranscodeStatus().activeSessionCount : 0;
+                        if (transcodes > 0) return true;
+                        return HostMaintenance.underPressure()
+                                || JellyfinController.getAvailableInternalStorageMb() < 200L;
+                    }
+                },
+                new com.fishbowl.app.core.DeferredStartupScheduler.CompletionCallback() {
+                    @Override
+                    public void onBatchStarted(int gen, long nowNano) {
+                        if (controller != null) controller.recordDeferredBatchTiming(gen, false, nowNano);
+                    }
+
+                    @Override
+                    public void onBatchCompleted(int gen, long nowNano) {
+                        if (controller != null) controller.recordDeferredBatchTiming(gen, true, nowNano);
+                    }
+                });
     }
 
     private void updateNotificationState() {
@@ -530,14 +600,16 @@ public class JellyfinServerService extends Service implements JellyfinController
                     startPlaybackMonitoring();
                     if (!lastWasRunning) {
                         lastWasRunning = true;
-                        com.fishbowl.app.jellyfin.PendingLibraryStore.requestAutoScan("server_start");
+                        scheduleDeferredPostStartupTasks(controller.getLaunchGeneration());
                     }
                 } else {
+                    if (lastWasRunning) deferredScheduler.cancelAll();
                     lastWasRunning = false;
                     stopPlaybackMonitoring();
                 }
                 com.fishbowl.app.widget.FishbowlWidgetProvider.updateAllWidgets(getApplicationContext());
             } else if (isFailed && hasStarted) {
+                deferredScheduler.cancelAll();
                 stopPlaybackMonitoring();
                 serviceStartTimeMs = 0;
                 releaseLocks();
@@ -547,6 +619,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                 promoteToForeground(failNotif);
                 com.fishbowl.app.widget.FishbowlWidgetProvider.updateAllWidgets(getApplicationContext());
             } else if (hasStarted) {
+                deferredScheduler.cancelAll();
                 stopPlaybackMonitoring();
                 serviceStartTimeMs = 0;
                 hasStarted = false;

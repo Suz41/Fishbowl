@@ -792,10 +792,27 @@ public final class DiagnosticHistory {
 
             if (!startEvents.isEmpty()) {
                 double latestSec = startSecs.get(startSecs.size() - 1);
-                double bestSec = java.util.Collections.min(startSecs);
-                String note = String.format(java.util.Locale.US, "Best %.2fs · %d starts saved", bestSec, startSecs.size());
+                com.fishbowl.app.core.StartupProfiler.Stats httpStats =
+                        com.fishbowl.app.core.StartupProfiler.computeStats(startSecs);
+                java.util.List<Double> coreSecs = new java.util.ArrayList<>();
+                for (int i = 0; i < events.length(); i++) {
+                    JSONObject e = events.optJSONObject(i);
+                    if (e != null && "startup_core_complete".equals(e.optString("type"))
+                            && e.has("msFromLaunch") && !e.isNull("msFromLaunch")) {
+                        coreSecs.add(e.optDouble("msFromLaunch") / 1000.0);
+                    }
+                }
+                com.fishbowl.app.core.StartupProfiler.Stats coreStats =
+                        com.fishbowl.app.core.StartupProfiler.computeStats(coreSecs);
+                String note = httpStats != null
+                        ? String.format(java.util.Locale.US, "Min %.2fs · Med %.2fs · P95 %.2fs · %d starts",
+                                httpStats.min, httpStats.median, httpStats.p95, httpStats.count)
+                        : (startSecs.size() + " starts saved");
                 if (lastCore != null) {
                     note += String.format(java.util.Locale.US, " · Full %.1fs", lastCore.optDouble("msFromLaunch") / 1000.0);
+                    if (coreStats != null && coreStats.count > 1) {
+                        note += String.format(java.util.Locale.US, " (med %.1fs)", coreStats.median);
+                    }
                 }
                 healthRows.add(new MetricRow("Server Start Time",
                         String.format(java.util.Locale.US, "%.2fs", latestSec), note,
@@ -803,17 +820,25 @@ public final class DiagnosticHistory {
                 for (int i = startEvents.size() - 1; i >= 0; i--) {
                     JSONObject se = startEvents.get(i);
                     boolean fast = se.optBoolean("fastPath", false);
+                    String kind = nonEmpty(se, "startupKind");
                     String ctx = se.has("appInForeground") && !se.isNull("appInForeground")
                             ? (se.optBoolean("appInForeground") ? "Foreground" : "Background")
                             : "Unknown";
-                    String detail = (fast ? "Fast start" : "Full start") + " · " + ctx;
+                    StringBuilder d = new StringBuilder();
+                    if (!kind.isEmpty()) d.append(kind.equals("warm") ? "Warm" : "Cold").append(" · ");
+                    d.append(fast ? "Fast DB" : "Full DB").append(" · ").append(ctx);
+                    if (se.has("prelaunchMs") && !se.isNull("prelaunchMs")) {
+                        d.append(" · pre ").append(se.optLong("prelaunchMs")).append("ms");
+                    }
+                    String skip = nonEmpty(se, "fastPathSkipReason");
+                    if (!fast && !skip.isEmpty()) d.append(" (").append(skip).append(')');
                     String ver = nonEmpty(se, "appVersion");
-                    if (!ver.isEmpty()) detail += " · v" + ver;
+                    if (!ver.isEmpty()) d.append(" · v").append(ver);
                     startEntries.add(new StartEntry(
                             i + 1, i == 0, i == startEvents.size() - 1,
                             shortTime(df, se.optLong("timeMs")),
                             String.format(java.util.Locale.US, "%.2fs", startSecs.get(i)),
-                            detail));
+                            d.toString()));
                 }
                 if (startSecs.size() >= 2) {
                     double prevSec = startSecs.get(startSecs.size() - 2);
@@ -1159,20 +1184,31 @@ public final class DiagnosticHistory {
     static String buildStartupAndShutdownStats(JSONArray events) {
         if (events == null || events.length() == 0) return "";
         java.util.List<Double> allHttp = new java.util.ArrayList<>();
+        java.util.List<Double> coldHttp = new java.util.ArrayList<>();
+        java.util.List<Double> warmHttp = new java.util.ArrayList<>();
+        java.util.List<Double> coreInit = new java.util.ArrayList<>();
         java.util.List<Double> fastHttp = new java.util.ArrayList<>();
         java.util.List<Double> fullHttp = new java.util.ArrayList<>();
-        int fgStarts = 0, bgStarts = 0;
+        int fgStarts = 0, bgStarts = 0, failCount = 0;
         java.util.List<String> recentStarts = new java.util.ArrayList<>();
         java.util.List<Double> stopDurations = new java.util.ArrayList<>();
         int forceKills = 0;
         JSONObject lastStop = null;
+        JSONObject lastStart = null;
+        JSONObject lastBg = null;
+        JSONObject lastSnap = null;
+        JSONObject lastFail = null;
         for (int i = 0; i < events.length(); i++) {
             JSONObject e = events.optJSONObject(i);
             if (e == null) continue;
             String t = e.optString("type", "");
             if ("startup_http_ready".equals(t) && e.has("totalMs") && !e.isNull("totalMs")) {
+                lastStart = e;
                 double sec = e.optDouble("totalMs") / 1000.0;
                 allHttp.add(sec);
+                String kind = nonEmpty(e, "startupKind");
+                if ("warm".equals(kind)) warmHttp.add(sec);
+                else if ("cold".equals(kind)) coldHttp.add(sec);
                 boolean fast = e.optBoolean("fastPath", false);
                 if (fast) fastHttp.add(sec); else fullHttp.add(sec);
                 String ctx = "n/a";
@@ -1180,8 +1216,17 @@ public final class DiagnosticHistory {
                     if (e.optBoolean("appInForeground")) { fgStarts++; ctx = "FG"; }
                     else { bgStarts++; ctx = "BG"; }
                 }
-                recentStarts.add(String.format(java.util.Locale.US, "%.2fs(%s/%s)",
-                        sec, fast ? "fast" : "full", ctx));
+                String tag = kind.isEmpty() ? (fast ? "fast" : "full") : (kind + "/" + (fast ? "fast" : "full"));
+                recentStarts.add(String.format(java.util.Locale.US, "%.2fs(%s/%s)", sec, tag, ctx));
+            } else if ("startup_core_complete".equals(t) && e.has("msFromLaunch") && !e.isNull("msFromLaunch")) {
+                coreInit.add(e.optDouble("msFromLaunch") / 1000.0);
+            } else if ("startup_bg_complete".equals(t)) {
+                lastBg = e;
+            } else if ("startup_resource_snapshot".equals(t)) {
+                lastSnap = e;
+            } else if ("startup_failed".equals(t)) {
+                failCount++;
+                lastFail = e;
             } else if ("jellyfin_stop_requested".equals(t)) {
                 lastStop = e;
                 if (e.optBoolean("forceKillRequested", false)) forceKills++;
@@ -1192,14 +1237,23 @@ public final class DiagnosticHistory {
         }
         StringBuilder sb = new StringBuilder();
         if (!allHttp.isEmpty()) {
-            java.util.Collections.sort(allHttp);
-            double min = allHttp.get(0);
-            double med = allHttp.get(allHttp.size() / 2);
-            double max = allHttp.get(allHttp.size() - 1);
+            com.fishbowl.app.core.StartupProfiler.Stats allStats =
+                    com.fishbowl.app.core.StartupProfiler.computeStats(allHttp);
             sb.append(String.format(java.util.Locale.US,
-                    "Starts (%d): min %.2fs · med %.2fs · max %.2fs", allHttp.size(), min, med, max));
+                    "Starts (%d): min %.2fs · med %.2fs · max %.2fs",
+                    allStats.count, allStats.min, allStats.median, allStats.max));
             if (fgStarts > 0 || bgStarts > 0) sb.append(" · FG ").append(fgStarts).append(" / BG ").append(bgStarts);
             sb.append('\n');
+            sb.append(allStats.formatLine("HTTP Ready")).append('\n');
+            com.fishbowl.app.core.StartupProfiler.Stats warmStats =
+                    com.fishbowl.app.core.StartupProfiler.computeStats(warmHttp);
+            com.fishbowl.app.core.StartupProfiler.Stats coldStats =
+                    com.fishbowl.app.core.StartupProfiler.computeStats(coldHttp);
+            com.fishbowl.app.core.StartupProfiler.Stats coreStats =
+                    com.fishbowl.app.core.StartupProfiler.computeStats(coreInit);
+            if (coldStats != null) sb.append(coldStats.formatLine("Cold Ready")).append('\n');
+            if (warmStats != null) sb.append(warmStats.formatLine("Warm Ready")).append('\n');
+            if (coreStats != null) sb.append(coreStats.formatLine("Core Init ")).append('\n');
             if (!fastHttp.isEmpty() || !fullHttp.isEmpty()) {
                 sb.append("Fast vs Full: ");
                 if (!fastHttp.isEmpty()) sb.append(String.format(java.util.Locale.US, "fast %.2fs (%d)",
@@ -1209,6 +1263,51 @@ public final class DiagnosticHistory {
                         avg(fullHttp), fullHttp.size()));
                 sb.append('\n');
             }
+            if (lastStart != null) {
+                sb.append("Last stages: ");
+                if (lastStart.has("serviceReadyMs") && !lastStart.isNull("serviceReadyMs"))
+                    sb.append("svc ").append(lastStart.optLong("serviceReadyMs")).append("ms · ");
+                if (lastStart.has("prelaunchMs") && !lastStart.isNull("prelaunchMs"))
+                    sb.append("pre ").append(lastStart.optLong("prelaunchMs")).append("ms (")
+                      .append("rt ").append(lastStart.optLong("runtimeValidationMs")).append(", ")
+                      .append("db ").append(lastStart.optLong("dbVerifyMs")).append(", ")
+                      .append("env ").append(lastStart.optLong("directoryPrepMs")).append(", ")
+                      .append("sym ").append(lastStart.optLong("journalSymlinkMs")).append(") · ");
+                sb.append("proc ").append(lastStart.optLong("processStartMs")).append("ms");
+                if (lastStart.has("portMsFromLaunch") && !lastStart.isNull("portMsFromLaunch"))
+                    sb.append(" · port ").append(lastStart.optLong("portMsFromLaunch")).append("ms");
+                if (lastStart.has("firstHttpMsFromLaunch") && !lastStart.isNull("firstHttpMsFromLaunch"))
+                    sb.append(" · firstHttp ").append(lastStart.optLong("firstHttpMsFromLaunch")).append("ms");
+                if (lastStart.has("httpMsFromLaunch") && !lastStart.isNull("httpMsFromLaunch"))
+                    sb.append(" · ready ").append(lastStart.optLong("httpMsFromLaunch")).append("ms");
+                String skip = nonEmpty(lastStart, "fastPathSkipReason");
+                if (!skip.isEmpty()) sb.append(" · skip=").append(skip);
+                sb.append('\n');
+            }
+            if (lastBg != null) {
+                sb.append("Deferred bg: started +")
+                  .append(lastBg.optLong("bgStartAfterReadyMs", -1L))
+                  .append("ms after ready · duration ")
+                  .append(lastBg.optLong("bgDurationMs", -1L)).append("ms\n");
+            }
+            if (lastSnap != null) {
+                sb.append("Ready snapshot: ");
+                if (lastSnap.has("ramAvailableBytes") && lastSnap.optLong("ramAvailableBytes") >= 0L)
+                    sb.append(String.format(java.util.Locale.US, "avail %.0f MiB",
+                            lastSnap.optLong("ramAvailableBytes") / (1024.0 * 1024.0)));
+                if (lastSnap.has("swapFreeKiB") && lastSnap.optLong("swapFreeKiB") >= 0L)
+                    sb.append(String.format(java.util.Locale.US, " · swapFree %.0f MiB",
+                            lastSnap.optLong("swapFreeKiB") / 1024.0));
+                if (lastSnap.has("jellyfinPssKiB") && !lastSnap.isNull("jellyfinPssKiB"))
+                    sb.append(String.format(java.util.Locale.US, " · jfPSS %.0f MiB",
+                            lastSnap.optDouble("jellyfinPssKiB") / 1024.0));
+                if (lastSnap.has("jellyfinSwapPssKiB") && !lastSnap.isNull("jellyfinSwapPssKiB"))
+                    sb.append(String.format(java.util.Locale.US, " · jfSwap %.0f MiB",
+                            lastSnap.optDouble("jellyfinSwapPssKiB") / 1024.0));
+                if (lastSnap.has("thermalStatus"))
+                    sb.append(" · therm ").append(lastSnap.optInt("thermalStatus", -1));
+                sb.append('\n');
+            }
             sb.append("Recent: ");
             int startIdx = Math.max(0, recentStarts.size() - 5);
             for (int i = recentStarts.size() - 1; i >= startIdx; i--) {
@@ -1216,6 +1315,10 @@ public final class DiagnosticHistory {
                 sb.append(recentStarts.get(i));
             }
             sb.append('\n');
+        }
+        if (failCount > 0 && lastFail != null) {
+            sb.append("Startup failures: ").append(failCount)
+              .append(" (last: ").append(nonEmpty(lastFail, "reason")).append(")\n");
         }
         if (lastStop != null) {
             sb.append("Shutdowns: ");
