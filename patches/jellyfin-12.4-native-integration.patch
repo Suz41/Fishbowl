@@ -715,7 +715,7 @@ index d04e9cf..23dd367 100644
      }
  }
 diff --git a/Emby.Server.Implementations/Plugins/PluginManager.cs b/Emby.Server.Implementations/Plugins/PluginManager.cs
-index f7ad9b9..4ed819d 100644
+index f7ad9b9..b1c4175 100644
 --- a/Emby.Server.Implementations/Plugins/PluginManager.cs
 +++ b/Emby.Server.Implementations/Plugins/PluginManager.cs
 @@ -1,11 +1,14 @@
@@ -1221,7 +1221,7 @@ index f7ad9b9..4ed819d 100644
 +            try
 +            {
 +                var sb = new StringBuilder();
-+                sb.Append("v").Append(PluginCacheSchemaVersion)
++                sb.Append('v').Append(PluginCacheSchemaVersion)
 +                    .Append("|id=").Append(plugin.Id)
 +                    .Append("|ver=").Append(plugin.Version)
 +                    .Append("|st=").Append((int)plugin.Manifest.Status)
