@@ -107,7 +107,7 @@ jobs:
           t = t.replace("<GenerateDocumentationFile>true</GenerateDocumentationFile>", "<GenerateDocumentationFile>true</GenerateDocumentationFile>\n    <NoWarn>$(NoWarn);1591</NoWarn>")
           open(p, "w").write(t)
           '
-          dotnet ef dbcontext optimize --project "$proj" --startup-project "$proj" --context JellyfinDbContext --output-dir CompiledModels --namespace Jellyfin.Database.Providers.Sqlite.CompiledModels --configuration Release
+          "$HOME/.dotnet/tools/dotnet-ef" dbcontext optimize --project "$proj" --startup-project "$proj" --context JellyfinDbContext --output-dir CompiledModels --namespace Jellyfin.Database.Providers.Sqlite.CompiledModels --configuration Release
           rm -f "$proj/FishbowlDesignTimeDbContextFactory.cs"
           ls -la "$proj/CompiledModels" | head -n 30
           python3 -c '
