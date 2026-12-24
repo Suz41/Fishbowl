@@ -22,6 +22,11 @@ on:
         required: false
         default: false
         type: boolean
+      ef_compiled_model:
+        description: 'Generate and enable EF Core compiled model for JellyfinDbContext (experimental)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -53,6 +58,72 @@ jobs:
           git -C "$jf" apply --check "$GITHUB_WORKSPACE/patches/jellyfin-12.4-native-integration.patch"
           git -C "$jf" apply "$GITHUB_WORKSPACE/patches/jellyfin-12.4-native-integration.patch"
           git -C "$jf" diff --check
+      - name: Generate EF Core compiled model (experimental)
+        if: ${{ inputs.ef_compiled_model }}
+        run: |
+          cd "$RUNNER_TEMP/jellyfin"
+          dotnet tool install --global dotnet-ef --version 10.0.14 || dotnet tool install --global dotnet-ef --version 10.0.*
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          proj="src/Jellyfin.Database/Jellyfin.Database.Providers.Sqlite"
+          cat > "$proj/FishbowlDesignTimeDbContextFactory.cs" <<'EOF'
+          using System;
+          using Jellyfin.Database.Implementations;
+          using Jellyfin.Database.Implementations.DbConfiguration;
+          using Jellyfin.Database.Implementations.Locking;
+          using Microsoft.EntityFrameworkCore;
+          using Microsoft.EntityFrameworkCore.Design;
+          using Microsoft.Extensions.Logging.Abstractions;
+
+          namespace Jellyfin.Database.Providers.Sqlite;
+
+          internal sealed class FishbowlDesignTimeDbContextFactory : IDesignTimeDbContextFactory<JellyfinDbContext>
+          {
+              public JellyfinDbContext CreateDbContext(string[] args)
+              {
+                  var provider = new SqliteDatabaseProvider(null!, NullLogger<SqliteDatabaseProvider>.Instance);
+                  var opts = new DbContextOptionsBuilder<JellyfinDbContext>();
+                  provider.Initialise(opts, new DatabaseConfigurationOptions
+                  {
+                      DatabaseType = "Jellyfin-SQLite",
+                      CustomProviderOptions = new CustomDatabaseOptions
+                      {
+                          PluginName = "Design",
+                          PluginAssembly = "Design",
+                          ConnectionString = "Data Source=:memory:",
+                          Options = [new CustomDatabaseOption { Key = "path", Value = ":memory:" }]
+                      }
+                  });
+                  return new JellyfinDbContext(
+                      opts.Options,
+                      NullLogger<JellyfinDbContext>.Instance,
+                      provider,
+                      new NoLockBehavior(NullLogger<NoLockBehavior>.Instance));
+              }
+          }
+          EOF
+          python3 -c '
+          p = "src/Jellyfin.Database/Jellyfin.Database.Providers.Sqlite/Jellyfin.Database.Providers.Sqlite.csproj"
+          t = open(p).read()
+          t = t.replace("<GenerateDocumentationFile>true</GenerateDocumentationFile>", "<GenerateDocumentationFile>true</GenerateDocumentationFile>\n    <NoWarn>$(NoWarn);1591</NoWarn>")
+          open(p, "w").write(t)
+          '
+          dotnet ef dbcontext optimize --project "$proj" --startup-project "$proj" --context JellyfinDbContext --output-dir CompiledModels --namespace Jellyfin.Database.Providers.Sqlite.CompiledModels --configuration Release
+          rm -f "$proj/FishbowlDesignTimeDbContextFactory.cs"
+          ls -la "$proj/CompiledModels" | head -n 30
+          python3 -c '
+          p = "src/Jellyfin.Database/Jellyfin.Database.Providers.Sqlite/SqliteDatabaseProvider.cs"
+          t = open(p).read()
+          needle = ".UseSqlite(\n                connectionString,\n                sqLiteOptions => sqLiteOptions.MigrationsAssembly(GetType().Assembly))"
+          assert needle in t, "needle missing"
+          repl = needle
+          t = t.replace(needle, repl, 1)
+          end_needle = "        var enableSensitiveDataLogging ="
+          assert end_needle in t, "end needle missing"
+          guard = "        if (!string.Equals(Environment.GetEnvironmentVariable(\"FISHBOWL_DISABLE_COMPILED_MODEL\"), \"1\", StringComparison.Ordinal))\n        {\n            options.UseModel(CompiledModels.JellyfinDbContextModel.Instance);\n        }\n\n"
+          t = t.replace(end_needle, guard + end_needle, 1)
+          open(p, "w").write(t)
+          '
+          echo "COMPILED_MODEL_WIRED=1"
       - name: Compile and test Jellyfin source (not APK)
         run: |
           cd "$RUNNER_TEMP/jellyfin"
