@@ -136,6 +136,34 @@ data class PlaybackSession(
     )
 
     /**
+     * Concise hardware/software indicator derived strictly from Jellyfin's reported
+     * TranscodingInfo.HardwareAccelerationType. Returns null when not transcoding or unreported.
+     */
+    fun accelBadgeText(): String? = when {
+        videoMode == StreamMode.TRANSCODING -> when (hardwareAccel.enabled) {
+            true -> "HW"
+            false -> "SW"
+            null -> null
+        }
+        overallMode == PlaybackMode.TRANSCODING && audioMode == StreamMode.TRANSCODING -> "A:SW"
+        else -> null
+    }
+
+    /**
+     * Shared compact mode + HW/SW label for Home movie card and Now Playing notification.
+     */
+    @JvmOverloads
+    fun modeWithAccelLabel(paused: Boolean = isPaused): String {
+        val accel = accelBadgeText()
+        if (paused) return if (accel != null) "PAUSED · $accel" else "PAUSED"
+        return when {
+            videoMode == StreamMode.TRANSCODING && accel != null -> "TRANSCODE · $accel"
+            overallMode == PlaybackMode.TRANSCODING && audioMode == StreamMode.TRANSCODING && accel != null -> "REMUX · $accel"
+            else -> overallMode.label.uppercase(Locale.ROOT)
+        }
+    }
+
+    /**
      * Returns a concise color-coded line summarizing exactly what is being converted
      * (video codec, HDR -> SDR tone-mapping, audio codec/channels, subtitle burn-in, or
      * container remux). Returns null for pure Direct Play when nothing is converted.
@@ -175,6 +203,11 @@ data class PlaybackSession(
                 appendPart("${sourceVideo.codec} → ${ov.codec}", cTranscode)
             } else if (ov.codec != "Unknown") {
                 appendPart("Video → ${ov.codec}", cTranscode)
+            }
+            when (hardwareAccel.enabled) {
+                true -> appendPart("HW (${hardwareAccel.backend})", cDirectStream)
+                false -> appendPart("SW", cTranscode)
+                null -> Unit
             }
             ov.hdrConversionLabel?.let { hdrConv ->
                 val shortConv = hdrConv

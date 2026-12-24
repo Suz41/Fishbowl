@@ -155,6 +155,45 @@ public class HostMaintenanceTest {
         assertTrue(newZip.exists());
     }
 
+    @Test public void pruneStaleMkvRepairTempRespectsBusyAgeAndFilePatterns() throws Exception {
+        long now = System.currentTimeMillis();
+        File extFiles = temp.newFolder("ext_files");
+        File cacheDir = temp.newFolder("cache_mkv");
+        File tmpDir = new File(extFiles, "mkv_repair_tmp");
+        File stagingDir = new File(cacheDir, "mkv_repair_staging");
+        assertTrue(tmpDir.mkdirs() && stagingDir.mkdirs());
+
+        File staleTmp = new File(tmpDir, ".repair_100_old.tmp.mkv");
+        File recentTmp = new File(tmpDir, ".repair_200_new.tmp.mkv");
+        File keepMedia = new File(tmpDir, "movie.mkv");
+        File staleStage = new File(stagingDir, "src_100_old.mkv");
+        File recentStage = new File(stagingDir, "src_200_new.mkv");
+
+        Files.write(staleTmp.toPath(), new byte[120]);
+        Files.write(recentTmp.toPath(), new byte[60]);
+        Files.write(keepMedia.toPath(), new byte[50]);
+        Files.write(staleStage.toPath(), new byte[80]);
+        Files.write(recentStage.toPath(), new byte[40]);
+        assertTrue(staleTmp.setLastModified(now - 90_000_000L));
+        assertTrue(recentTmp.setLastModified(now - 3_600_000L));
+        assertTrue(keepMedia.setLastModified(now - 90_000_000L));
+        assertTrue(staleStage.setLastModified(now - 90_000_000L));
+        assertTrue(recentStage.setLastModified(now - 3_600_000L));
+
+        // Never delete while a repair job is active.
+        assertEquals(0L, HostMaintenance.pruneStaleMkvRepairTemp(extFiles, cacheDir, true, now));
+        assertTrue(staleTmp.exists());
+        assertTrue(staleStage.exists());
+
+        // When idle, delete only >24h .repair_*.tmp.mkv and src_* leftovers.
+        assertEquals(200L, HostMaintenance.pruneStaleMkvRepairTemp(extFiles, cacheDir, false, now));
+        assertFalse(staleTmp.exists());
+        assertFalse(staleStage.exists());
+        assertTrue(recentTmp.exists());
+        assertTrue(recentStage.exists());
+        assertTrue(keepMedia.exists());
+    }
+
     @Test public void transcodeCountExpiresWhenSessionPollingFails() {
         JellyfinController controller = JellyfinController.getInstance();
         controller.recordTranscodes(2);

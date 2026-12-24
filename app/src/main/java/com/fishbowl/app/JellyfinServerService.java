@@ -489,6 +489,12 @@ public class JellyfinServerService extends Service implements JellyfinController
                 sp.edit().putString("pruned_runtime_sig", sig).apply();
                 if (freed > 0L) Log.i(TAG, "Deferred cleanup freed " + (freed / (1024L * 1024L)) + " MiB");
             }
+            boolean repairBusy = com.fishbowl.app.repair.MkvRepairService.getState().isBusy();
+            long repairFreed = HostMaintenance.pruneStaleMkvRepairTemp(
+                    appCtx.getExternalFilesDir(null), appCtx.getCacheDir(), repairBusy, System.currentTimeMillis());
+            if (repairFreed > 0L) {
+                Log.i(TAG, "Cleared stale MKV repair temp files: " + (repairFreed / (1024L * 1024L)) + " MiB");
+            }
         }));
         tasks.add(new com.fishbowl.app.core.DeferredStartupScheduler.Task(
                 "capabilities_and_log_refresh", 8_000L, true, () -> {
@@ -1064,10 +1070,14 @@ public class JellyfinServerService extends Service implements JellyfinController
                     optionalWorkSuppressed = suppressed;
                     if (suppressed) {
                         com.fishbowl.app.ui.HomeImageCache.clearMemory();
-                        cachedNotifPosterId = null;
-                        cachedNotifPosterTag = null;
-                        cachedNotifPortraitBmp = null;
-                        cachedNotifSquareBmp = null;
+                        // Preserve the single active movie poster (~194 KB) while playback is active
+                        // so the Now Playing notification never flashes back to the generic logo.
+                        if (activePlaybackSessions.isEmpty()) {
+                            cachedNotifPosterId = null;
+                            cachedNotifPosterTag = null;
+                            cachedNotifPortraitBmp = null;
+                            cachedNotifSquareBmp = null;
+                        }
                     }
                     org.json.JSONObject policy = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("host_optional_work");
                     com.fishbowl.app.diagnostics.DiagnosticHistory.put(policy, "suppressed", suppressed);
@@ -1256,16 +1266,20 @@ public class JellyfinServerService extends Service implements JellyfinController
                     & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
             boolean isLightShade = (uiNightMask == android.content.res.Configuration.UI_MODE_NIGHT_NO);
 
-            String modeLabel = pb.isPaused() ? "PAUSED" : pb.getOverallMode().getLabel().toUpperCase(java.util.Locale.ROOT);
+            String modeLabel = pb.modeWithAccelLabel(pb.isPaused());
+            boolean isHwVideoTranscode = pb.getVideoMode() == com.fishbowl.app.devices.PlaybackSession.StreamMode.TRANSCODING
+                    && Boolean.TRUE.equals(pb.getHardwareAccel().getEnabled());
             int modeColor;
             if (isLightShade) {
-                modeColor = (pb.isPaused() || pb.getOverallMode() == com.fishbowl.app.devices.PlaybackSession.PlaybackMode.TRANSCODING)
+                modeColor = (pb.isPaused() || (!isHwVideoTranscode && pb.getOverallMode() == com.fishbowl.app.devices.PlaybackSession.PlaybackMode.TRANSCODING))
                         ? 0xFFB45309
-                        : (pb.getOverallMode() == com.fishbowl.app.devices.PlaybackSession.PlaybackMode.DIRECT_STREAM
+                        : (isHwVideoTranscode || pb.getOverallMode() == com.fishbowl.app.devices.PlaybackSession.PlaybackMode.DIRECT_STREAM
                         ? 0xFF0369A1
                         : 0xFF15803D);
             } else {
-                modeColor = pb.isPaused() ? com.fishbowl.app.devices.PlaybackSession.COLOR_TRANSCODING : pb.getOverallMode().getColorHex();
+                modeColor = pb.isPaused()
+                        ? com.fishbowl.app.devices.PlaybackSession.COLOR_TRANSCODING
+                        : (isHwVideoTranscode ? com.fishbowl.app.devices.PlaybackSession.COLOR_DIRECT_STREAM : pb.getOverallMode().getColorHex());
             }
             Long totalTicks = pb.getDurationTicks();
             long rawPosTicks = overridePositionTicks != null ? overridePositionTicks : pb.getPositionTicks();
@@ -1292,7 +1306,7 @@ public class JellyfinServerService extends Service implements JellyfinController
             android.graphics.Bitmap squarePoster = null;
             String posterId = pb.getPosterItemId();
             String posterTag = pb.getPosterImageTag();
-            if (posterId != null && !posterId.isEmpty() && !HostMaintenance.underPressure()) {
+            if (posterId != null && !posterId.isEmpty()) {
                 android.graphics.Bitmap cached = cachedNotifPortraitBmp;
                 if (Objects.equals(posterId, cachedNotifPosterId)
                         && Objects.equals(posterTag, cachedNotifPosterTag)
@@ -1300,26 +1314,26 @@ public class JellyfinServerService extends Service implements JellyfinController
                     portraitPoster = cached;
                     squarePoster = cachedNotifSquareBmp;
                 } else if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-                    portraitPoster = roundBitmapCorners(
-                            com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterPortraitSync(
-                                    getApplicationContext(),
-                                    posterId,
-                                    posterTag,
-                                    180,
-                                    270
-                            ),
-                            16f
-                    );
-                    squarePoster = com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterSync(
-                            getApplicationContext(),
-                            posterId,
-                            posterTag,
-                            192
-                    );
-                    cachedNotifPosterId = posterId;
-                    cachedNotifPosterTag = posterTag;
-                    cachedNotifPortraitBmp = portraitPoster;
-                    cachedNotifSquareBmp = squarePoster;
+                    android.graphics.Bitmap rawPortrait = com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterPortraitSync(
+                            getApplicationContext(), posterId, posterTag, 180, 270);
+                    if (rawPortrait == null && posterTag != null && !posterTag.isEmpty()) {
+                        rawPortrait = com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterPortraitSync(
+                                getApplicationContext(), posterId, null, 180, 270);
+                    }
+                    portraitPoster = roundBitmapCorners(rawPortrait, 16f);
+                    android.graphics.Bitmap rawSquare = com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterSync(
+                            getApplicationContext(), posterId, posterTag, 192);
+                    if (rawSquare == null && posterTag != null && !posterTag.isEmpty()) {
+                        rawSquare = com.fishbowl.app.ui.HomeImageCache.loadOrFetchPosterSync(
+                                getApplicationContext(), posterId, null, 192);
+                    }
+                    squarePoster = rawSquare;
+                    if (portraitPoster != null) {
+                        cachedNotifPosterId = posterId;
+                        cachedNotifPosterTag = posterTag;
+                        cachedNotifPortraitBmp = portraitPoster;
+                        cachedNotifSquareBmp = squarePoster;
+                    }
                 }
             }
 

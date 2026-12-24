@@ -143,6 +143,56 @@ object HostMaintenance {
         return freedBytes
     }
 
+    /**
+     * Removes stale MKV repair temp/staging leftovers older than 24h when no repair job is active.
+     * Never deletes recent files (<24h), unrelated media files, or symlinks.
+     */
+    @JvmStatic fun pruneStaleMkvRepairTemp(
+        externalFilesDir: File?,
+        cacheDir: File?,
+        repairBusy: Boolean,
+        now: Long
+    ): Long {
+        if (repairBusy) return 0L
+        val cutoff = now - 86_400_000L
+        var freed = 0L
+        val tmpDirs = listOfNotNull(
+            externalFilesDir?.let { File(it, "mkv_repair_tmp") },
+            cacheDir?.let { File(it, "mkv_repair_tmp") }
+        )
+        for (dir in tmpDirs) {
+            if (!dir.isDirectory) continue
+            val canonDir = runCatching { dir.canonicalFile }.getOrNull() ?: continue
+            for (f in dir.listFiles().orEmpty()) {
+                if (!f.isFile) continue
+                val n = f.name
+                if (!n.startsWith(".repair_") || !n.endsWith(".tmp.mkv")) continue
+                if (runCatching { f.canonicalFile.parentFile == canonDir }.getOrDefault(false) &&
+                    f.lastModified() in 1L..cutoff) {
+                    val len = f.length()
+                    if (f.delete()) freed += len
+                }
+            }
+        }
+        if (cacheDir != null) {
+            val stagingDir = File(cacheDir, "mkv_repair_staging")
+            if (stagingDir.isDirectory) {
+                val canonDir = runCatching { stagingDir.canonicalFile }.getOrNull()
+                if (canonDir != null) {
+                    for (f in stagingDir.listFiles().orEmpty()) {
+                        if (!f.isFile || !f.name.startsWith("src_")) continue
+                        if (runCatching { f.canonicalFile.parentFile == canonDir }.getOrDefault(false) &&
+                            f.lastModified() in 1L..cutoff) {
+                            val len = f.length()
+                            if (f.delete()) freed += len
+                        }
+                    }
+                }
+            }
+        }
+        return freed
+    }
+
     private fun deleteTreeBytes(root: File): Long {
         var freed = 0L
         if (root.isDirectory) {

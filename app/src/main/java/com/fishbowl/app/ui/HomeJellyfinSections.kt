@@ -537,8 +537,13 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 ellipsize = TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
 
-            val modeLabel = if (isPaused) "PAUSED" else pb.overallMode.label.uppercase(Locale.ROOT)
-            val modeTextColor = if (isPaused) PlaybackSession.COLOR_TRANSCODING else modeColor
+            val modeLabel = pb.modeWithAccelLabel(isPaused)
+            val isHwVideoTranscode = pb.videoMode == PlaybackSession.StreamMode.TRANSCODING && pb.hardwareAccel.enabled == true
+            val modeTextColor = when {
+                isPaused -> PlaybackSession.COLOR_TRANSCODING
+                isHwVideoTranscode -> PlaybackSession.COLOR_DIRECT_STREAM
+                else -> modeColor
+            }
             headlineRow.addView(TextView(activity).apply {
                 text = modeLabel
                 textSize = 9.5f

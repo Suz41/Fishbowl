@@ -80,12 +80,43 @@ Tap Start -> Service (promoteToForeground, markServiceReady, acquireLocks)
 - Premature `/system/info/public` ready times (still followed by 503 until Core complete): `5.81s–7.44s` (most runs at `thermalStatus 3`), `14.88s–15.17s` (2 runs).
 - `startup_bg_complete` verified (`gen 38`): started `+2016ms` after ready, finished `73016ms` after deferring heavy tasks under `thermalStatus 3`.
 
-### Post-Optimization (With Strict Triple-Endpoint Client-Readiness Gate)
-- `COLD#1`: `READY_SEEN_AT=25s` -> immediate check: `pub=200 hlt=200 usr=200 web=200`.
-- `COLD#2`: `READY_SEEN_AT=25s` -> immediate check: `pub=200 hlt=200 usr=200 web=200`.
-- `COLD#3`: `READY_SEEN_AT=24s` -> immediate check: `pub=200 hlt=200 usr=200 web=200`.
-- Zero `503` responses on immediate client connection after `RUNNING`.
-- Note: the 5 warm starts in the same script were aborted after USB disconnected; unthrottled (`thermalStatus 0`) cold/warm sweeps remain to be run once device cools and reconnects.
+### Post-Optimization (With Strict Triple-Endpoint Client-Readiness Gate + Patched Jellyfin 12.4.0 FFmpeg Cache, `7985486c`)
+
+CI verification on commit `7985486c`:
+- `Android native runtime integration (experimental)` (run `51528872866`): `completed/success` (6m30s).
+- `Linter Bot` (run `51528839987`): `completed/success` (3m2s).
+- `Build Bot` (run `51528839912`): `completed/success` (6m38s).
+- Artifact `jellyfin-managed-integration`: SHA-256 `46d08b839d3ef974b40375450c758662a66c80359db4f678598606b43f909d2e`, `.fishbowl-mediacodec-backend` matches `MediaBrowser.Controller.dll` (`d0f3e3149e6c295ee74887ef5ddb81b3745e6e305af2a8fe23c8181255691f05`), 0 `.so` files in overlay, confirmed compiled symbols/UTF-16 strings in `MediaBrowser.MediaEncoding.dll`.
+
+Uncached vs invalidation vs cached lifecycle (SM6450, Android API 36, `Thermal Status 2–3`, battery `37–38 C`):
+- Uncached cold start (cache deleted): `26s` (`pub=200 hlt=200 usr=200 web=200`), created `fishbowl-ffmpeg-caps-v1.json` (1,308 B).
+- Corrupt JSON invalidation (`{corrupt`): cleanly re-probed FFmpeg 8.1.3 (`Core startup complete`: `18.34s`), regenerated valid `v1|` cache (`pub=200 hlt=200 usr=200 web=200`).
+- Signature mismatch invalidation (`v0|`): cleanly re-probed FFmpeg 8.1.3 (`Core startup complete`: `16.55s`), regenerated valid `v1|` cache (`pub=200 hlt=200 usr=200 web=200`).
+- Cached FFmpeg capability load time: `147–193 ms` (down from `7.12s`, ~48x faster). `27` total cache hits logged.
+
+10 Cold + 10 Warm Cached Benchmark Sweep (SM6450, `Thermal Status 2–3`, battery `37.0–38.0 C`, cooldown capped at 20s while USB-charged at 100%):
+| Metric | Historical `Core Complete` Baseline | New Cached (`7985486c`) |
+|---|---|---|
+| Genuine `Core Init` (Jellyfin) | n=31: min 13.08s, mean 16.76s, med 16.24s, p95 29.53s, max 30.34s | n=19: min 8.16s, mean 9.68s, med 9.81s, p95 11.43s, max 11.43s (fastest `Main: Startup complete` logged: `7.93s`) |
+| Cold Total Ready (app force-stopped) | 16–30s+ (old false green hid ~10s of 503s) | n=9 (`COLD#7` tap miss/timeout, 0 `startup_failed` events): min 10.24s, mean 11.04s, med 10.71s, p95 12.34s, max 12.34s |
+| Warm Total Ready (same app PID) | 16–22s+ (old false green hid ~10s of 503s) | n=10: min 9.01s, mean 10.09s, med 9.69s, p95 12.49s, max 12.49s |
+| Cold Pre-launch Overhead | 451–959 ms (max 2,650 ms) | n=9: min 60ms, mean 70ms, med 70ms, p95 100ms, max 100ms |
+| Warm Pre-launch Overhead | 451–959 ms (max 2,650 ms) | n=10: min 13ms, mean 20ms, med 20ms, p95 34ms, max 34ms |
+| Clean Stop (`portReleased=true`) | avg 0.76s | n=18: min 0.30s, mean 0.33s, med 0.31s, p95 0.42s, max 0.42s |
+| DB Fast Path Hits | 0 / 33 | 19 / 19 (9/9 cold, 10/10 warm) |
+| Immediate `pub/hlt/usr/web` check | HTTP 503 for 9–14s after old `RUNNING` | 19 / 19 returned `200/200/200/200` (0 HTTP 503s) |
+
+Live Media, Runtime & Env Verification (exact installed runtime):
+- `.NET 10.0.16`, `SQLite 3.55.0` (`FISHBOWL_SQLITE_EXPECTED_VERSION=3.55.0`), `OpenSSL 3/4`, `FFmpeg 8.1.3`.
+- Live `dotnet` env: `FISHBOWL_MEDIACODEC_VERIFIED=1`, `FISHBOWL_MEDIACODEC_DECODERS=h264_mediacodec,hevc_mediacodec`, `FISHBOWL_MEDIACODEC_ENCODERS=h264_mediacodec,hevc_mediacodec`.
+- FFmpeg 8.1.3 short synthetic checks (6/6 passed): `h264_mediacodec` enc/dec, `hevc_mediacodec` enc/dec, `libx264` enc, HDR10 PQ/BT.2020 -> SDR `tonemapx` SW transcode.
+- Note: direct real-MKV probe via `run-as` returned `NO_LOCAL_MKV_FOUND` because `run-as` lacks runtime shared-storage permission; live Smart TV playback session check remains to be verified visually by the user.
+
+### Remaining Breakdown & Path Under 6 Seconds (`9.33s` cached boot at `Thermal Status 2`)
+1. `SetupServer` (`~1.25s`): separate Kestrel host bind/teardown before `_jellyfinHost` starts. Skipping when `StartupWizardCompleted=true` and DB clean saves `~1.0–1.2s`.
+2. EF Core + SQLite + 12 plugins reflection (`~4.60s`): `PluginManager.LoadAssemblies()` runs `assembly.GetTypes()` eagerly on all plugin DLLs (including `Reports` / `OpenXml`, `Trakt`, `Fanart`, `Artwork`, `Chapter Segments Provider`, `MusicBrainz`, `ListenBrainz`, `AudioDB`), and `.NET 10` JIT-compiles everything (zero ReadyToRun `.ni.dll` images). Disabling unused plugins (`~0.5–1.5s`) and testing `PublishReadyToRun` for `linux-bionic-arm64` in CI (`~2.0–4.0s`) are the top candidates to reach genuine `<6s` client readiness.
+3. `_jellyfinHost.StartAsync()` (`~3.33s`): Kestrel + `PlaybackReporting` SQLite check + `LibraryMonitor` watcher + hosted services.
+4. Cool-phone (`Thermal Status 0`) testing: all 10x10 tests above ran while USB-charged at 100% under `Thermal Status 2–3` (`37–38 C`).
 
 ### Jellyfin 12.4.0 Internal Breakdown (`log_20261224.log`, `thermalStatus 3`)
 | Offset | Event |
