@@ -26,6 +26,8 @@ import com.fishbowl.app.MediaStorageManager
 import com.fishbowl.app.R
 import com.fishbowl.app.StorageDriveHelper
 import com.fishbowl.app.core.AppPaths
+import com.fishbowl.app.core.HostMaintenance
+import com.fishbowl.app.repair.MkvRepairService
 import java.io.File
 import java.util.concurrent.ExecutorService
 
@@ -143,6 +145,7 @@ class StorageScreen(private val activity: Activity) {
     private var storageBarContainer: LinearLayout? = null
     private var storageLegendContainer: LinearLayout? = null
     private var externalStorageSection: LinearLayout? = null
+    private var btnClearRepairTemp: android.widget.Button? = null
 
     fun buildSection(): View {
         val section = LinearLayout(activity).apply {
@@ -216,6 +219,22 @@ class StorageScreen(private val activity: Activity) {
         actionRow.addView(btnClear, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 36), 1.0f))
         card.addView(actionRow)
 
+        val repairTempBtn = UiStyle.createActionButton(
+            activity,
+            "CLEAR REPAIR TEMP",
+            0xFF18181B.toInt(),
+            UiStyle.COLOR_SECONDARY_TEXT
+        ).apply {
+            UiStyle.styleSecondaryButton(activity, this, "CLEAR REPAIR TEMP")
+            textSize = 10f
+            visibility = View.GONE
+            setOnClickListener { showClearRepairTempConfirmation() }
+        }
+        btnClearRepairTemp = repairTempBtn
+        card.addView(repairTempBtn, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 34)).apply {
+            topMargin = UiStyle.dp(activity, 6)
+        })
+
         section.addView(card)
 
         externalStorageSection = LinearLayout(activity).apply {
@@ -272,8 +291,13 @@ class StorageScreen(private val activity: Activity) {
                 val cacheBytes = maxOf(systemCache, rawCache)
                 val totalHardwareUsed = maxOf(systemQueryTotal, maxOf(totalAppFootprint, runtimeBytes + dataBytes + cacheBytes))
 
+                val repairTempBytes = HostMaintenance.measureMkvRepairTemp(
+                    activity.getExternalFilesDir(null),
+                    activity.cacheDir
+                )
                 activity.runOnUiThread {
                     updateStorageBarUI(totalHardwareUsed, dataBytes, runtimeBytes, cacheBytes, executor)
+                    updateRepairTempButton(repairTempBytes)
                     updateExternalStorageUI(extDrives)
                 }
             } catch (t: Throwable) {
@@ -282,9 +306,75 @@ class StorageScreen(private val activity: Activity) {
         }
     }
 
+    private fun updateRepairTempButton(bytes: Long) {
+        val btn = btnClearRepairTemp ?: return
+        if (bytes > 0L) {
+            val label = "CLEAR REPAIR TEMP (${MediaStorageManager.formatBytes(bytes)})"
+            btn.text = label
+            UiStyle.styleDestructiveButton(activity, btn, label)
+            btn.visibility = View.VISIBLE
+        } else {
+            btn.visibility = View.GONE
+        }
+    }
+
+    private fun showClearRepairTempConfirmation() {
+        if (MkvRepairService.getState().isBusy) {
+            Toast.makeText(activity, "An MKV repair is currently running. Please wait until it finishes.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val bytes = HostMaintenance.measureMkvRepairTemp(activity.getExternalFilesDir(null), activity.cacheDir)
+        if (bytes <= 0L) {
+            updateRepairTempButton(0L)
+            Toast.makeText(activity, "No leftover MKV repair temp files found.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val tv = TextView(activity).apply {
+            text = "Found ${MediaStorageManager.formatBytes(bytes)} of leftover MKV repair temporary files.\n\nThis removes abandoned .repair_*.tmp.mkv and staging files only. Your media library, Jellyfin database, accounts, and watch history will not be touched.\n\n(Idle leftovers older than 30 minutes are also cleared automatically.)"
+            textSize = 11.5f
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
+        }
+        UiStyle.showOledDialog(
+            activity,
+            "Clear Repair Temp Files?",
+            "Reclaim ${MediaStorageManager.formatBytes(bytes)}",
+            tv,
+            "CLEAR TEMP",
+            0xFFEF4444.toInt(),
+            Runnable { executeClearRepairTemp() },
+            "CANCEL",
+            null
+        )
+    }
+
+    private fun executeClearRepairTemp() {
+        Thread {
+            val freed = HostMaintenance.pruneStaleMkvRepairTemp(
+                activity.getExternalFilesDir(null),
+                activity.cacheDir,
+                MkvRepairService.getState().isBusy,
+                System.currentTimeMillis(),
+                0L
+            )
+            val remaining = HostMaintenance.measureMkvRepairTemp(activity.getExternalFilesDir(null), activity.cacheDir)
+            activity.runOnUiThread {
+                updateRepairTempButton(remaining)
+                val msg = if (freed > 0L) {
+                    "Freed ${MediaStorageManager.formatBytes(freed)} of MKV repair temp files."
+                } else if (MkvRepairService.getState().isBusy) {
+                    "Skipped cleanup while MKV repair is active."
+                } else {
+                    "No leftover MKV repair temp files removed."
+                }
+                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
     fun showClearCacheConfirmation() {
         val tv = TextView(activity).apply {
-            text = "This removes temporary cache and FFmpeg transcode files only.\n\nYour Jellyfin server, libraries, accounts, media, and configurations will not be deleted."
+            text = "This removes temporary cache, FFmpeg transcode files, and idle MKV repair temp leftovers only.\n\nYour Jellyfin server, libraries, accounts, media, and configurations will not be deleted."
             textSize = 11.5f
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
             setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
@@ -332,12 +422,21 @@ class StorageScreen(private val activity: Activity) {
                         if (!deleteDirectoryRecursively(f)) allSuccess = false
                     }
                 }
+                HostMaintenance.pruneStaleMkvRepairTemp(
+                    activity.getExternalFilesDir(null),
+                    appCache,
+                    MkvRepairService.getState().isBusy,
+                    System.currentTimeMillis(),
+                    0L
+                )
             } catch (_: Exception) {
                 allSuccess = false
             }
 
+            val remainingRepair = HostMaintenance.measureMkvRepairTemp(activity.getExternalFilesDir(null), appCache)
             val finalOk = allSuccess
             activity.runOnUiThread {
+                updateRepairTempButton(remainingRepair)
                 Toast.makeText(
                     activity,
                     if (finalOk) "Cache cleared successfully." else "Cache partially cleared. Some temporary files could not be removed.",

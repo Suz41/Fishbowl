@@ -143,18 +143,64 @@ object HostMaintenance {
         return freedBytes
     }
 
+    /** Default idle auto-cleanup threshold for abandoned MKV repair temp/staging leftovers (30 min). */
+    const val MKV_REPAIR_TEMP_MAX_AGE_MS = 1_800_000L
+
     /**
-     * Removes stale MKV repair temp/staging leftovers older than 24h when no repair job is active.
-     * Never deletes recent files (<24h), unrelated media files, or symlinks.
+     * Measures total bytes occupied by `.repair_*.tmp.mkv` and `src_*` MKV repair temp leftovers.
+     * Ignores unrelated media files and symlinks.
      */
-    @JvmStatic fun pruneStaleMkvRepairTemp(
+    @JvmStatic fun measureMkvRepairTemp(externalFilesDir: File?, cacheDir: File?): Long {
+        var total = 0L
+        val tmpDirs = listOfNotNull(
+            externalFilesDir?.let { File(it, "mkv_repair_tmp") },
+            cacheDir?.let { File(it, "mkv_repair_tmp") }
+        )
+        for (dir in tmpDirs) {
+            if (!dir.isDirectory) continue
+            val canonDir = runCatching { dir.canonicalFile }.getOrNull() ?: continue
+            for (f in dir.listFiles().orEmpty()) {
+                if (!f.isFile) continue
+                val n = f.name
+                if (!n.startsWith(".repair_") || !n.endsWith(".tmp.mkv")) continue
+                if (runCatching { f.canonicalFile.parentFile == canonDir }.getOrDefault(false)) {
+                    total += f.length()
+                }
+            }
+        }
+        if (cacheDir != null) {
+            val stagingDir = File(cacheDir, "mkv_repair_staging")
+            if (stagingDir.isDirectory) {
+                val canonDir = runCatching { stagingDir.canonicalFile }.getOrNull()
+                if (canonDir != null) {
+                    for (f in stagingDir.listFiles().orEmpty()) {
+                        if (!f.isFile || !f.name.startsWith("src_")) continue
+                        if (runCatching { f.canonicalFile.parentFile == canonDir }.getOrDefault(false)) {
+                            total += f.length()
+                        }
+                    }
+                }
+            }
+        }
+        return total
+    }
+
+    /**
+     * Removes stale MKV repair temp/staging leftovers older than [maxAgeMs] when no repair job is active.
+     * Defaults to 30 minutes for idle auto-cleanup; pass `0L` for an explicit manual clear.
+     * Never deletes unrelated media files or symlinks.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun pruneStaleMkvRepairTemp(
         externalFilesDir: File?,
         cacheDir: File?,
         repairBusy: Boolean,
-        now: Long
+        now: Long,
+        maxAgeMs: Long = MKV_REPAIR_TEMP_MAX_AGE_MS
     ): Long {
         if (repairBusy) return 0L
-        val cutoff = now - 86_400_000L
+        val cutoff = if (maxAgeMs <= 0L) Long.MAX_VALUE else now - maxAgeMs
         var freed = 0L
         val tmpDirs = listOfNotNull(
             externalFilesDir?.let { File(it, "mkv_repair_tmp") },
@@ -168,7 +214,7 @@ object HostMaintenance {
                 val n = f.name
                 if (!n.startsWith(".repair_") || !n.endsWith(".tmp.mkv")) continue
                 if (runCatching { f.canonicalFile.parentFile == canonDir }.getOrDefault(false) &&
-                    f.lastModified() in 1L..cutoff) {
+                    (maxAgeMs <= 0L || f.lastModified() in 1L..cutoff)) {
                     val len = f.length()
                     if (f.delete()) freed += len
                 }
@@ -182,7 +228,7 @@ object HostMaintenance {
                     for (f in stagingDir.listFiles().orEmpty()) {
                         if (!f.isFile || !f.name.startsWith("src_")) continue
                         if (runCatching { f.canonicalFile.parentFile == canonDir }.getOrDefault(false) &&
-                            f.lastModified() in 1L..cutoff) {
+                            (maxAgeMs <= 0L || f.lastModified() in 1L..cutoff)) {
                             val len = f.length()
                             if (f.delete()) freed += len
                         }

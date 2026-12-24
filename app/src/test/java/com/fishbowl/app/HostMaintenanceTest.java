@@ -174,24 +174,33 @@ public class HostMaintenanceTest {
         Files.write(keepMedia.toPath(), new byte[50]);
         Files.write(staleStage.toPath(), new byte[80]);
         Files.write(recentStage.toPath(), new byte[40]);
-        assertTrue(staleTmp.setLastModified(now - 90_000_000L));
-        assertTrue(recentTmp.setLastModified(now - 3_600_000L));
-        assertTrue(keepMedia.setLastModified(now - 90_000_000L));
-        assertTrue(staleStage.setLastModified(now - 90_000_000L));
-        assertTrue(recentStage.setLastModified(now - 3_600_000L));
+        assertTrue(staleTmp.setLastModified(now - 2_000_000L));
+        assertTrue(recentTmp.setLastModified(now - 600_000L));
+        assertTrue(keepMedia.setLastModified(now - 2_000_000L));
+        assertTrue(staleStage.setLastModified(now - 2_000_000L));
+        assertTrue(recentStage.setLastModified(now - 600_000L));
+
+        assertEquals(300L, HostMaintenance.measureMkvRepairTemp(extFiles, cacheDir));
 
         // Never delete while a repair job is active.
         assertEquals(0L, HostMaintenance.pruneStaleMkvRepairTemp(extFiles, cacheDir, true, now));
         assertTrue(staleTmp.exists());
         assertTrue(staleStage.exists());
 
-        // When idle, delete only >24h .repair_*.tmp.mkv and src_* leftovers.
+        // Default idle auto-cleanup removes only >30 min .repair_*.tmp.mkv and src_* leftovers.
         assertEquals(200L, HostMaintenance.pruneStaleMkvRepairTemp(extFiles, cacheDir, false, now));
         assertFalse(staleTmp.exists());
         assertFalse(staleStage.exists());
         assertTrue(recentTmp.exists());
         assertTrue(recentStage.exists());
         assertTrue(keepMedia.exists());
+
+        // Explicit manual clear (maxAgeMs=0) removes remaining idle leftovers while keeping media files.
+        assertEquals(100L, HostMaintenance.pruneStaleMkvRepairTemp(extFiles, cacheDir, false, now, 0L));
+        assertFalse(recentTmp.exists());
+        assertFalse(recentStage.exists());
+        assertTrue(keepMedia.exists());
+        assertEquals(0L, HostMaintenance.measureMkvRepairTemp(extFiles, cacheDir));
     }
 
     @Test public void transcodeCountExpiresWhenSessionPollingFails() {
