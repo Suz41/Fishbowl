@@ -167,7 +167,9 @@ android {
     }
 
     androidResources {
-        noCompress += ["xz", "gz", "part_aa", "part_ab", "part_ac", "part_ad", "part_ae", "so"]
+        // Keep precompressed runtime archives uncompressed; native libs are extracted via
+        // useLegacyPackaging=true so compressing .so entries shrinks APK size safely.
+        noCompress += ["xz", "gz", "part_aa", "part_ab", "part_ac", "part_ad", "part_ae"]
     }
 
     applicationVariants.all { variant ->
