@@ -190,6 +190,7 @@ object JellyfinApiClient {
         fun isEpisode(): Boolean = type.equals("Episode", ignoreCase = true)
         fun isSeries(): Boolean = type.equals("Series", ignoreCase = true)
         fun isMovie(): Boolean = type.equals("Movie", ignoreCase = true)
+        fun sizeBytes(): Long? = mediaSources.firstOrNull()?.sizeBytes?.takeIf { it > 0L }
 
         /**
          * Episode-specific artwork target: prefers the episode's own thumbnail,
@@ -1145,7 +1146,7 @@ object JellyfinApiClient {
     private const val HOME_LIBRARY_FIELDS =
         "PrimaryImageAspectRatio,DateCreated,Overview,Genres,RunTimeTicks,Path,ImageTags,ProductionYear,OfficialRating,CommunityRating,RecursiveItemCount,ChildCount,UserData,MediaSources,SeriesId,SeriesName,SeasonId,SeasonName,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesPrimaryImageTag"
     private const val HOME_EPISODE_FEED_FIELDS =
-        "PrimaryImageAspectRatio,DateCreated,Overview,RunTimeTicks,Path,ImageTags,ProductionYear,UserData,SeriesId,SeriesName,SeasonId,SeasonName,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesPrimaryImageTag"
+        "PrimaryImageAspectRatio,DateCreated,RunTimeTicks,Path,ImageTags,ProductionYear,UserData,MediaSources,SeriesId,SeriesName,SeasonId,SeasonName,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesPrimaryImageTag"
 
     @JvmStatic
     @JvmOverloads
@@ -1187,8 +1188,8 @@ object JellyfinApiClient {
 
     /**
      * Batched paginated query returning all episodes belonging to a TV series, sorted by
-     * season and episode number. Omits heavy MediaSources so multi-season dialogs open fast;
-     * tapping an individual episode fetches its full codec/stream details via [getItemDetails].
+     * season and episode number. Includes MediaSources so series/season sizes and offline
+     * episode details work without extra per-episode requests.
      */
     @JvmStatic
     @JvmOverloads
@@ -1246,41 +1247,9 @@ object JellyfinApiClient {
         }
         val uid = URLEncoder.encode(userRes.data, "UTF-8")
         val eid = URLEncoder.encode(cleanId, "UTF-8")
-        val itemRes = executeAuthenticated(context, "GET", "/Users/$uid/Items/$eid", null) { body ->
+        return executeAuthenticated(context, "GET", "/Users/$uid/Items/$eid", null) { body ->
             parseHomeMediaItem(JSONObject(body))
         }
-        val item = itemRes.data
-        if (itemRes.success && item != null && item.type.equals("Series", ignoreCase = true) && item.mediaSources.isEmpty()) {
-            val encFields = URLEncoder.encode("MediaSources,MediaStreams,Path,Container,RunTimeTicks", "UTF-8")
-            val epPath = "/Users/$uid/Items?ParentId=$eid&Recursive=true&IncludeItemTypes=Episode&SortBy=ParentIndexNumber,IndexNumber,SortName&Limit=1&Fields=$encFields"
-            val epRes = executeAuthenticated(context, "GET", epPath, null) { body ->
-                val root = if (body.isBlank()) JSONObject() else JSONObject(body)
-                val arr = root.optJSONArray("Items") ?: JSONArray()
-                if (arr.length() > 0) arr.optJSONObject(0) else null
-            }
-            val epObj = epRes.data
-            if (epRes.success && epObj != null) {
-                val epParsed = parseHomeMediaItem(epObj)
-                val sNum = if (epObj.has("ParentIndexNumber") && !epObj.isNull("ParentIndexNumber")) epObj.optInt("ParentIndexNumber") else null
-                val eNum = if (epObj.has("IndexNumber") && !epObj.isNull("IndexNumber")) epObj.optInt("IndexNumber") else null
-                val eEnd = if (epObj.has("IndexNumberEnd") && !epObj.isNull("IndexNumberEnd")) epObj.optInt("IndexNumberEnd") else null
-                val epCode = com.fishbowl.app.ui.HomeJellyfinFormatter.formatEpisodeCode(sNum, eNum, eEnd)
-                val epLabel = listOfNotNull(epCode, epParsed.name.takeIf { it.isNotBlank() }).joinToString(" · ").takeIf { it.isNotBlank() }
-                return ApiResult(
-                    true,
-                    itemRes.statusCode,
-                    itemRes.authStatus,
-                    item.copy(
-                        path = epParsed.path ?: item.path,
-                        container = epParsed.container ?: item.container,
-                        runTimeTicks = epParsed.runTimeTicks ?: item.runTimeTicks,
-                        mediaSources = epParsed.mediaSources,
-                        sampleEpisodeLabel = epLabel
-                    )
-                )
-            }
-        }
-        return itemRes
     }
 
     @JvmStatic

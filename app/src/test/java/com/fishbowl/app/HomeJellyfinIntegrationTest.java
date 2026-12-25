@@ -766,6 +766,8 @@ public class HomeJellyfinIntegrationTest {
                                 .put("IndexNumberEnd", 2)
                                 .put("Overview", "Ep overview")
                                 .put("RunTimeTicks", 36_000_000_000L)
+                                .put("MediaSources", new JSONArray()
+                                        .put(new JSONObject().put("Container", "mkv").put("Size", 4_426_885_339L)))
                                 .put("ImageTags", new JSONObject().put("Primary", "ep1_img"))
                                 .put("SeriesPrimaryImageTag", "ser_img")
                                 .put("UserData", new JSONObject()
@@ -805,6 +807,7 @@ public class HomeJellyfinIntegrationTest {
         assertEquals("S01 E01-E02 · The Boy Who Lived", HomeJellyfinFormatter.formatEpisodeTitleLine(ep1));
         assertEquals("Ep overview", ep1.getOverview());
         assertEquals("ep_s1e1", ep1.episodeArtworkTarget().getFirst());
+        assertEquals(Long.valueOf(4_426_885_339L), ep1.sizeBytes());
         assertEquals(12_000_000_000L, ep1.getPlaybackPositionTicks());
         assertTrue(ep1.isFavorite());
 
@@ -816,6 +819,77 @@ public class HomeJellyfinIntegrationTest {
         assertEquals("ser_hp", sp.episodeArtworkTarget().getFirst());
         assertEquals("ser_img", sp.episodeArtworkTarget().getSecond());
         assertEquals("S00 E01 · Behind the Magic", HomeJellyfinFormatter.formatEpisodeTitleLine(sp));
+    }
+
+    @Test
+    public void homeLibrarySnapshotCache_persistsSeriesEpisodesAndPrunesDeletedSeries() throws Exception {
+        HomeLibrarySnapshotCache.clear(context);
+
+        JellyfinApiClient.HomeMediaItem hpSeries = new JellyfinApiClient.HomeMediaItem(
+                "ser_hp", "Harry Potter", "Series", 2001, null, null, null, null,
+                java.util.Collections.emptyList(), null, "ser_img", 0.67, null, 1, 2
+        );
+        JellyfinApiClient.HomeMediaItem oldSeries = new JellyfinApiClient.HomeMediaItem(
+                "ser_old", "Old Show", "Series", 2020, null, null, null, null,
+                java.util.Collections.emptyList(), null, null, null, null, 1, 1
+        );
+        JellyfinApiClient.MediaStreamInfo video = new JellyfinApiClient.MediaStreamInfo(
+                "Video", "h264", "High", null, null, null, 1920, 872, 8, null, null, 24.0,
+                8_000_000L, null, null, null, true, false, false, 0, "2.20:1"
+        );
+        JellyfinApiClient.MediaSourceInfo src = new JellyfinApiClient.MediaSourceInfo(
+                "mkv", "/storage/Harry Potter/S01E01.mkv", 4_426_885_339L, 8_600_000L,
+                36_600_000_000L, java.util.Collections.singletonList(video)
+        );
+        JellyfinApiClient.HomeMediaItem ep1 = new JellyfinApiClient.HomeMediaItem(
+                "ep_1", "The Boy Who Lived", "Episode", 2001, 36_600_000_000L, null, null, null,
+                java.util.Collections.emptyList(), src.getPath(), "ep1_img", 1.77, null, null, null,
+                "mkv", java.util.Collections.singletonList(src), null, false,
+                "ser_hp", "Harry Potter", "sea_1", "Season 1", 1, 1, null, "ser_img",
+                12_000_000_000L, 33.3, 1, true, "2026-12-25T12:00:00Z"
+        );
+
+        HomeLibrarySnapshotCache.savePartial(context, java.util.Collections.emptyList(),
+                java.util.Arrays.asList(hpSeries, oldSeries));
+        HomeLibrarySnapshotCache.saveSeriesEpisodes(context, "ser_hp", java.util.Collections.singletonList(ep1));
+        HomeLibrarySnapshotCache.saveSeriesEpisodes(context, "ser_old", java.util.Collections.singletonList(
+                new JellyfinApiClient.HomeMediaItem("ep_old", "Pilot", "Episode")
+        ));
+
+        List<JellyfinApiClient.HomeMediaItem> loadedHp = HomeLibrarySnapshotCache.loadSeriesEpisodes(context, "ser_hp");
+        assertEquals(1, loadedHp.size());
+        assertEquals("ep_1", loadedHp.get(0).getId());
+        assertEquals("ser_hp", loadedHp.get(0).getSeriesId());
+        assertEquals("Season 1", loadedHp.get(0).getSeasonName());
+        assertEquals(Integer.valueOf(1), loadedHp.get(0).getParentIndexNumber());
+        assertEquals(Integer.valueOf(1), loadedHp.get(0).getIndexNumber());
+        assertEquals(Long.valueOf(4_426_885_339L), loadedHp.get(0).sizeBytes());
+        assertEquals("2.20:1", loadedHp.get(0).getMediaSources().get(0).getStreams().get(0).getAspectRatio());
+        assertEquals(12_000_000_000L, loadedHp.get(0).getPlaybackPositionTicks());
+        assertTrue(loadedHp.get(0).isFavorite());
+
+        JellyfinApiClient.HomeMediaItem ep1Watched = new JellyfinApiClient.HomeMediaItem(
+                "ep_1", "The Boy Who Lived", "Episode", 2001, 36_600_000_000L, null, null, null,
+                java.util.Collections.emptyList(), src.getPath(), "ep1_img", 1.77, null, null, null,
+                "mkv", java.util.Collections.singletonList(src), null, true,
+                "ser_hp", "Harry Potter", "sea_1", "Season 1", 1, 1, null, "ser_img",
+                0L, 100.0, 2, true, "2026-12-25T13:00:00Z"
+        );
+        HomeLibrarySnapshotCache.updateCachedEpisode(context, ep1Watched);
+        assertTrue(HomeLibrarySnapshotCache.loadSeriesEpisodes(context, "ser_hp").get(0).getPlayed());
+
+        // Pruning removes deleted series episodes while keeping surviving series intact.
+        HomeLibrarySnapshotCache.savePartial(context, null, java.util.Collections.singletonList(hpSeries));
+        assertEquals(1, HomeLibrarySnapshotCache.loadSeriesEpisodes(context, "ser_hp").size());
+        assertTrue(HomeLibrarySnapshotCache.loadSeriesEpisodes(context, "ser_old").isEmpty());
+
+        // Legacy snapshot without seriesEpisodes still loads cleanly.
+        java.io.File snapFile = new java.io.File(context.getFilesDir(), "home_library_snapshot.json");
+        java.nio.file.Files.write(snapFile.toPath(),
+                "{\"updatedAtMs\":123,\"movies\":[],\"series\":[]}".getBytes(StandardCharsets.UTF_8));
+        HomeLibrarySnapshotCache.Snapshot legacy = HomeLibrarySnapshotCache.load(context);
+        assertTrue(legacy.getHasMovies());
+        assertTrue(legacy.getSeriesEpisodes().isEmpty());
     }
 
     private static <T extends View> List<T> collectViews(View root, Class<T> clazz) {

@@ -245,12 +245,15 @@ class HomeScreen(
     private var scanStatusText: String = "SCAN LIBRARY"
 
     private val libraryFetchInFlight = AtomicBoolean(false)
+    private val episodeSnapshotSyncInFlight = AtomicBoolean(false)
     private val sessionsFetchInFlight = AtomicBoolean(false)
     private val scanExecutor: ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "fishbowl-home-scan").apply { isDaemon = true }
     }
     @Volatile
     private var lastLibraryFetchElapsedMs = 0L
+    @Volatile
+    private var lastEpisodeSnapshotSyncElapsedMs = 0L
     @Volatile
     private var hasFetchedLibraryForCurrentRun = false
     @Volatile
@@ -435,8 +438,55 @@ class HomeScreen(
                         maybeNotifyAuthRequired()
                     }
                 }
+                if (seriesRes.success && !seriesRes.data.isNullOrEmpty()) {
+                    syncSeriesEpisodesSnapshotAsync(seriesRes.data)
+                }
             } finally {
                 libraryFetchInFlight.set(false)
+            }
+        }
+    }
+
+    private fun syncSeriesEpisodesSnapshotAsync(seriesList: List<JellyfinApiClient.HomeMediaItem>) {
+        val ctrl = controller ?: return
+        if (ctrl.state != JellyfinController.State.RUNNING || ctrl.startupStage != JellyfinController.StartupStage.READY) {
+            return
+        }
+        val cappedSeries = seriesList.take(24)
+        if (cappedSeries.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        val dueFullSync = lastEpisodeSnapshotSyncElapsedMs == 0L || (now - lastEpisodeSnapshotSyncElapsedMs) >= 5 * 60_000L
+        if (!episodeSnapshotSyncInFlight.compareAndSet(false, true)) return
+        bgExecutor.execute {
+            try {
+                val existingEpisodes = HomeLibrarySnapshotCache.load(activity).seriesEpisodes
+                val toSync = if (dueFullSync) {
+                    cappedSeries
+                } else {
+                    cappedSeries.filter { existingEpisodes[it.id].isNullOrEmpty() }
+                }
+                if (toSync.isEmpty()) return@execute
+                val updates = LinkedHashMap<String, List<JellyfinApiClient.HomeMediaItem>>()
+                for (show in toSync) {
+                    val activeCtrl = controller ?: break
+                    if (activeCtrl.state != JellyfinController.State.RUNNING ||
+                        activeCtrl.startupStage != JellyfinController.StartupStage.READY
+                    ) {
+                        break
+                    }
+                    val epRes = JellyfinApiClient.getSeriesEpisodes(activity, show.id, 100, 0)
+                    if (epRes.success && epRes.data != null) {
+                        updates[show.id] = epRes.data
+                    }
+                }
+                if (updates.isNotEmpty()) {
+                    HomeLibrarySnapshotCache.saveSeriesEpisodesBatch(activity, updates)
+                    if (dueFullSync) {
+                        lastEpisodeSnapshotSyncElapsedMs = SystemClock.elapsedRealtime()
+                    }
+                }
+            } finally {
+                episodeSnapshotSyncInFlight.set(false)
             }
         }
     }

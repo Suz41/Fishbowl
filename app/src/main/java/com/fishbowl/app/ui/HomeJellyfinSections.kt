@@ -1255,8 +1255,10 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
         val loadedEpisodes = ArrayList<JellyfinApiClient.HomeMediaItem>()
         val expandedSeasonKeys = HashSet<String>()
+        val serverOnline = isServerReady()
         var episodesLoaded = false
-        var episodesLoading = isSeriesRoot && isServerReady()
+        var episodesLoading = isSeriesRoot && serverOnline
+        var cacheEpisodesLoading = isSeriesRoot && !serverOnline
         var episodesError: String? = null
         var hasMoreEpisodes = false
         var latestDetailItem = initialItem
@@ -1298,15 +1300,23 @@ class HomeJellyfinSections @JvmOverloads constructor(
                     if (!d.isShowing) return@runOnUiThread
                     episodesLoading = false
                     if (res.success && res.data != null) {
+                        if (startIndex == 0) {
+                            loadedEpisodes.clear()
+                        }
                         val existingIds = loadedEpisodes.map { it.id }.toHashSet()
                         for (ep in res.data) {
                             if (existingIds.add(ep.id)) loadedEpisodes.add(ep)
                         }
                         episodesLoaded = true
+                        cacheEpisodesLoading = false
                         hasMoreEpisodes = res.data.size >= pageSize
                         if (expandedSeasonKeys.isEmpty() && loadedEpisodes.isNotEmpty()) {
                             val groups = HomeJellyfinFormatter.groupEpisodesBySeason(loadedEpisodes)
                             if (groups.isNotEmpty()) expandedSeasonKeys.add(groups.first().key)
+                        }
+                        val snapshotCopy = ArrayList(loadedEpisodes)
+                        bgExecutor.execute {
+                            HomeLibrarySnapshotCache.saveSeriesEpisodes(activity, initialItem.id, snapshotCopy)
                         }
                     } else {
                         episodesError = res.errorMessage.ifBlank { "Unable to load episodes." }
@@ -1319,8 +1329,11 @@ class HomeJellyfinSections @JvmOverloads constructor(
         fun renderSeasonsAndEpisodes() {
             bodyLayout.addView(UiStyle.createDivider(activity, 10))
             addMiniSectionTitle("SEASONS & EPISODES")
-            if (episodesLoading && loadedEpisodes.isEmpty()) {
-                addDetailLine("Loading seasons and episodes...", muted = true)
+            if ((episodesLoading || cacheEpisodesLoading) && loadedEpisodes.isEmpty()) {
+                addDetailLine(
+                    if (episodesLoading) "Loading seasons and episodes..." else "Loading cached seasons and episodes...",
+                    muted = true
+                )
                 return
             }
             if (!episodesError.isNullOrBlank() && loadedEpisodes.isEmpty()) {
@@ -1373,8 +1386,14 @@ class HomeJellyfinSections @JvmOverloads constructor(
                     setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
                 }, LinearLayout.LayoutParams(0, -2, 1.0f))
                 val epCountLabel = if (group.episodes.size == 1) "1 ep" else "${group.episodes.size} eps"
+                val seasonBytes = group.episodes.sumOf { it.sizeBytes() ?: 0L }
+                val seasonMeta = if (seasonBytes > 0L) {
+                    "$epCountLabel · ${UiStyle.formatBytes(seasonBytes)}"
+                } else {
+                    epCountLabel
+                }
                 header.addView(TextView(activity).apply {
-                    text = "$epCountLabel  ${if (isExpanded) "▾" else "▸"}"
+                    text = "$seasonMeta  ${if (isExpanded) "▾" else "▸"}"
                     textSize = 10f
                     typeface = Typeface.MONOSPACE
                     setTextColor(UiStyle.COLOR_MUTED_TEXT)
@@ -1482,7 +1501,9 @@ class HomeJellyfinSections @JvmOverloads constructor(
                             ellipsize = TextUtils.TruncateAt.END
                         })
                         epCol.addView(TextView(activity).apply {
-                            text = HomeJellyfinFormatter.formatItemMetaLine(ep)
+                            val sizeLabel = ep.sizeBytes()?.let { UiStyle.formatBytes(it) }
+                            val baseMeta = HomeJellyfinFormatter.formatItemMetaLine(ep)
+                            text = if (sizeLabel != null) "$baseMeta · $sizeLabel" else baseMeta
                             textSize = 9.5f
                             typeface = Typeface.MONOSPACE
                             setTextColor(UiStyle.COLOR_MUTED_TEXT)
@@ -1602,9 +1623,17 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
             if (item.isSeries()) {
                 item.childCount?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Seasons", it.toString())) }
-                item.recursiveItemCount?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Episodes", it.toString())) }
-                item.sampleEpisodeLabel?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Episode Sample", it)) }
-            } else if (item.isEpisode()) {
+                val epTotal = item.recursiveItemCount ?: loadedEpisodes.size.takeIf { episodesLoaded && it > 0 }
+                epTotal?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Episodes", it.toString())) }
+                val totalSeriesBytes = loadedEpisodes.sumOf { it.sizeBytes() ?: 0L }
+                if (totalSeriesBytes > 0L) {
+                    bodyLayout.addView(UiStyle.createSpecRow(activity, "Total Size", UiStyle.formatBytes(totalSeriesBytes)))
+                }
+                renderSeasonsAndEpisodes()
+                return
+            }
+
+            if (item.isEpisode()) {
                 item.seriesName?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Series", it)) }
                 HomeJellyfinFormatter.formatEpisodeCode(item.parentIndexNumber, item.indexNumber, item.indexNumberEnd)?.let {
                     bodyLayout.addView(UiStyle.createSpecRow(activity, "Episode", it))
@@ -1612,46 +1641,23 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 item.seasonName?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Season", it)) }
             }
 
-            if (!item.isSeries()) {
-                bodyLayout.addView(UiStyle.createSpecRow(activity, "Status", HomeJellyfinFormatter.formatWatchedStatus(item)))
-                val permille = HomeJellyfinFormatter.computeItemProgressPermille(item)
-                val totalTicks = primarySource?.runTimeTicks ?: item.runTimeTicks
-                if (permille in 1..999) {
-                    val posStr = if (item.playbackPositionTicks > 0L) HomeJellyfinFormatter.formatTicksHms(item.playbackPositionTicks) else null
-                    val totalStr = totalTicks?.takeIf { it > 0L }?.let { HomeJellyfinFormatter.formatTicksHms(it) }
-                    val progLabel = if (posStr != null && totalStr != null) {
-                        "${permille / 10}% ($posStr / $totalStr)"
-                    } else {
-                        "${permille / 10}%"
-                    }
-                    bodyLayout.addView(UiStyle.createSpecRow(activity, "Progress", progLabel))
-                    HomeJellyfinFormatter.computeRemainingTicks(item.playbackPositionTicks, totalTicks)?.let { rem ->
-                        bodyLayout.addView(UiStyle.createSpecRow(activity, "Remaining", HomeJellyfinFormatter.formatTicksHms(rem)))
-                    }
+            val permille = HomeJellyfinFormatter.computeItemProgressPermille(item)
+            val totalTicks = primarySource?.runTimeTicks ?: item.runTimeTicks
+            if (permille in 1..999) {
+                val posStr = if (item.playbackPositionTicks > 0L) HomeJellyfinFormatter.formatTicksHms(item.playbackPositionTicks) else null
+                val totalStr = totalTicks?.takeIf { it > 0L }?.let { HomeJellyfinFormatter.formatTicksHms(it) }
+                val progLabel = if (posStr != null && totalStr != null) {
+                    "${permille / 10}% ($posStr / $totalStr)"
+                } else {
+                    "${permille / 10}%"
+                }
+                bodyLayout.addView(UiStyle.createSpecRow(activity, "Progress", progLabel))
+                HomeJellyfinFormatter.computeRemainingTicks(item.playbackPositionTicks, totalTicks)?.let { rem ->
+                    bodyLayout.addView(UiStyle.createSpecRow(activity, "Remaining", HomeJellyfinFormatter.formatTicksHms(rem)))
                 }
             }
 
-            if (!item.overview.isNullOrBlank()) {
-                bodyLayout.addView(UiStyle.createDivider(activity, 8))
-                addMiniSectionTitle("OVERVIEW")
-                bodyLayout.addView(TextView(activity).apply {
-                    text = item.overview
-                    textSize = 11f
-                    setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-                    setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.12f)
-                    setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 2))
-                })
-            }
-
-            if (item.isSeries()) {
-                renderSeasonsAndEpisodes()
-            }
-
             val containerRaw = (primarySource?.container ?: item.container)?.uppercase(Locale.ROOT)
-            if (item.isSeries() && (containerRaw != null || primarySource != null)) {
-                bodyLayout.addView(UiStyle.createDivider(activity, 8))
-                addMiniSectionTitle("SAMPLE EPISODE SPECS")
-            }
             containerRaw?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Format / Container", it)) }
 
             val qualityLabel = if (videoStream != null) {
@@ -1718,16 +1724,6 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 addDetailLine(filePath, muted = true)
             }
 
-            if (item.id.isNotBlank()) {
-                bodyLayout.addView(UiStyle.createDivider(activity, 8))
-                addMiniSectionTitle("IDENTIFIERS")
-                addDetailLine("${if (item.isEpisode()) "Episode" else if (item.isSeries()) "Series" else "Item"} ID: ${item.id}", muted = true)
-                if (item.isEpisode()) {
-                    item.seriesId?.let { addDetailLine("Series ID: $it", muted = true) }
-                    item.seasonId?.let { addDetailLine("Season ID: $it", muted = true) }
-                }
-            }
-
             if (isLoading && primarySource == null) {
                 bodyLayout.addView(UiStyle.createDivider(activity, 8))
                 addDetailLine("Loading codec and stream details...", muted = true)
@@ -1738,14 +1734,12 @@ class HomeJellyfinSections @JvmOverloads constructor(
         }
         renderRef = ::renderDetails
 
-        val serverOnline = isServerReady()
+        val isEp = initialItem.isEpisode()
         renderDetails(
             initialItem,
             isLoading = serverOnline && initialItem.mediaSources.isEmpty(),
             errorMsg = if (!serverOnline && initialItem.mediaSources.isEmpty()) "Start the Jellyfin server to load stream details." else null
         )
-
-        val isEp = initialItem.isEpisode()
         val dialogTitle = if (isEp) HomeJellyfinFormatter.formatEpisodeTitleLine(initialItem) else initialItem.name
         val subtitleText = buildString {
             if (isEp) {
@@ -1755,30 +1749,12 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 append(HomeJellyfinFormatter.formatItemTypeLabel(initialItem))
                 initialItem.productionYear?.takeIf { it > 0 }?.let { append(" · ").append(it) }
             }
-            val status = HomeJellyfinFormatter.formatWatchedStatus(initialItem)
-            if (!isSeriesRoot && status != "Unwatched") append(" · ").append(status)
             append(" · Media Info")
         }
 
         val dialogHolder = arrayOfNulls<Dialog>(1)
         val wrapper = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         wrapper.addView(scroll, LinearLayout.LayoutParams(-1, -2))
-        if (serverOnline && initialItem.id.isNotBlank()) {
-            val btnOpenWeb = UiStyle.createActionButton(
-                activity,
-                "OPEN IN JELLYFIN",
-                UiStyle.COLOR_SURFACE_ELEVATED,
-                UiStyle.COLOR_PRIMARY_TEXT
-            ).apply {
-                setOnClickListener {
-                    dialogHolder[0]?.dismiss()
-                    openItemInJellyfinWeb(initialItem)
-                }
-            }
-            wrapper.addView(btnOpenWeb, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 38)).apply {
-                topMargin = UiStyle.dp(activity, 10)
-            })
-        }
         val btnDeleteInline = UiStyle.createActionButton(
             activity,
             "DELETE FROM LIBRARY",
@@ -1791,7 +1767,7 @@ class HomeJellyfinSections @JvmOverloads constructor(
             }
         }
         wrapper.addView(btnDeleteInline, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 38)).apply {
-            topMargin = UiStyle.dp(activity, 8)
+            topMargin = UiStyle.dp(activity, 10)
         })
 
         val dialog = UiStyle.showOledDialog(
@@ -1808,7 +1784,44 @@ class HomeJellyfinSections @JvmOverloads constructor(
         dialogHolder[0] = dialog
         dialogRef = dialog
 
+        if (isSeriesRoot) {
+            bgExecutor.execute {
+                val cached = HomeLibrarySnapshotCache.loadSeriesEpisodes(activity, initialItem.id)
+                activity.runOnUiThread {
+                    if (!dialog.isShowing) return@runOnUiThread
+                    cacheEpisodesLoading = false
+                    if (!episodesLoaded && cached.isNotEmpty()) {
+                        loadedEpisodes.clear()
+                        loadedEpisodes.addAll(cached)
+                        episodesLoaded = true
+                        if (expandedSeasonKeys.isEmpty()) {
+                            val groups = HomeJellyfinFormatter.groupEpisodesBySeason(loadedEpisodes)
+                            if (groups.isNotEmpty()) expandedSeasonKeys.add(groups.first().key)
+                        }
+                        renderDetails(latestDetailItem, isLoading = false)
+                    } else if (loadedEpisodes.isEmpty()) {
+                        renderDetails(latestDetailItem, isLoading = false)
+                    }
+                }
+            }
+        } else if (!serverOnline && isEp && initialItem.mediaSources.isEmpty() && !initialItem.seriesId.isNullOrBlank()) {
+            bgExecutor.execute {
+                val cachedMatch = HomeLibrarySnapshotCache.loadSeriesEpisodes(activity, initialItem.seriesId)
+                    .firstOrNull { it.id == initialItem.id && it.mediaSources.isNotEmpty() }
+                if (cachedMatch != null) {
+                    activity.runOnUiThread {
+                        if (dialog.isShowing) {
+                            renderDetails(cachedMatch, isLoading = false)
+                        }
+                    }
+                }
+            }
+        }
+
         if (serverOnline) {
+            if (isSeriesRoot) {
+                fetchSeriesEpisodesPage(0)
+            }
             uiApiExecutor.execute {
                 val fresh = JellyfinApiClient.getItemDetails(activity, initialItem.id)
                 activity.runOnUiThread {
@@ -1816,6 +1829,11 @@ class HomeJellyfinSections @JvmOverloads constructor(
                         if (fresh.success && fresh.data != null) {
                             val merged = HomeJellyfinFormatter.mergeEpisodeDetailsPreservingIdentity(initialItem, fresh.data)
                             renderDetails(merged, isLoading = false)
+                            if (merged.isEpisode()) {
+                                bgExecutor.execute {
+                                    HomeLibrarySnapshotCache.updateCachedEpisode(activity, merged)
+                                }
+                            }
                         } else {
                             renderDetails(
                                 initialItem,
@@ -1825,9 +1843,6 @@ class HomeJellyfinSections @JvmOverloads constructor(
                         }
                     }
                 }
-            }
-            if (isSeriesRoot) {
-                fetchSeriesEpisodesPage(0)
             }
         }
     }
