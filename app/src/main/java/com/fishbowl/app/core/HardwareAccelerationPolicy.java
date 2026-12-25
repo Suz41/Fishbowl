@@ -313,7 +313,10 @@ public final class HardwareAccelerationPolicy {
      */
     public static SelfCheckResult runMediaCodecSelfCheck(Context context) {
         File prefix = AppPaths.getPrefixDir();
-        File ffmpeg = AppPaths.getFfmpegBinary();
+        if (context != null) {
+            NativeExecutables.syncNativeExecutableLinks(context, prefix);
+        }
+        File ffmpeg = NativeExecutables.resolveFfmpegExecutable(context, prefix);
         if (!NativeRuntimeCandidate.hasMediaCodecBackend(prefix)) {
             return new SelfCheckResult(Collections.emptySet(), Collections.emptySet(), "",
                     "Installed Jellyfin runtime lacks MediaCodec backend.");
@@ -407,7 +410,11 @@ public final class HardwareAccelerationPolicy {
 
         Set<String> ffDec = Collections.emptySet();
         Set<String> ffEnc = Collections.emptySet();
-        File ffmpeg = AppPaths.getFfmpegBinary();
+        File prefix = AppPaths.getPrefixDir();
+        if (context != null) {
+            NativeExecutables.syncNativeExecutableLinks(context, prefix);
+        }
+        File ffmpeg = NativeExecutables.resolveFfmpegExecutable(context, prefix);
         if (ffmpeg != null && ffmpeg.isFile() && ffmpeg.canExecute()) {
             ffDec = parseFfmpegMediaCodecCodecs(runFfmpegFlag(ffmpeg, "-decoders"));
             ffEnc = parseFfmpegMediaCodecCodecs(runFfmpegFlag(ffmpeg, "-encoders"));

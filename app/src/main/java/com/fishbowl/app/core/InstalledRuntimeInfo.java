@@ -134,7 +134,9 @@ public final class InstalledRuntimeInfo {
     }
 
     public static String detectFfmpegVersion(File prefix) {
-        File ffmpeg = prefix != null ? new File(prefix, "opt/jellyfin/bin/ffmpeg") : null;
+        File ffmpeg = prefix != null
+                ? NativeExecutables.resolveFfmpegExecutable(com.fishbowl.app.FishbowlApplication.getInstance(), prefix)
+                : null;
         if (ffmpeg != null && ffmpeg.isFile()) {
             String key = ffmpeg.lastModified() + ":" + ffmpeg.length();
             if (key.equals(cachedFfmpegKey) && !cachedFfmpegVersion.isEmpty()) {

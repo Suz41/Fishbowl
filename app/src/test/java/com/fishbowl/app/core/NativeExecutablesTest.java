@@ -165,6 +165,40 @@ public class NativeExecutablesTest {
         }
     }
 
+    @Test
+    public void resolveFfmpegAndFfprobeFallBackToNativeDirWhenPrefixLinkIsMissingOrNonExecutable() throws Exception {
+        File tmp = Files.createTempDirectory("fb-resolve-").toFile();
+        try {
+            File nativeDir = new File(tmp, "native");
+            File prefix = new File(tmp, "usr");
+            assertTrue(nativeDir.mkdirs() && prefix.mkdirs());
+            File libFfmpeg = new File(nativeDir, NativeExecutables.LIB_FFMPEG);
+            File libFfprobe = new File(nativeDir, NativeExecutables.LIB_FFPROBE);
+            Files.write(libFfmpeg.toPath(), new byte[]{1, 2});
+            Files.write(libFfprobe.toPath(), new byte[]{3, 4});
+
+            // Missing or dangling prefix symlink -> falls back to nativeDir/libffmpeg.so and libffprobe.so.
+            assertEquals(libFfmpeg.getAbsolutePath(),
+                    NativeExecutables.resolveFfmpegExecutable(nativeDir, prefix).getAbsolutePath());
+            assertEquals(libFfprobe.getAbsolutePath(),
+                    NativeExecutables.resolveFfprobeExecutable(nativeDir, prefix).getAbsolutePath());
+
+            // Non-executable file at prefix link (Windows skips chmod check, so test missing symlink above + presence here).
+            File optLink = new File(prefix, NativeExecutables.REL_FFMPEG_LINK);
+            assertTrue(optLink.getParentFile().mkdirs());
+            Files.write(optLink.toPath(), new byte[]{9});
+            optLink.setExecutable(false);
+            File resolved = NativeExecutables.resolveFfmpegExecutable(nativeDir, prefix);
+            if (!optLink.canExecute()) {
+                assertEquals(libFfmpeg.getAbsolutePath(), resolved.getAbsolutePath());
+            } else {
+                assertEquals(optLink.getAbsolutePath(), resolved.getAbsolutePath());
+            }
+        } finally {
+            deleteRec(tmp);
+        }
+    }
+
     private static void deleteRec(File f) {
         if (f.isDirectory()) {
             File[] kids = f.listFiles();

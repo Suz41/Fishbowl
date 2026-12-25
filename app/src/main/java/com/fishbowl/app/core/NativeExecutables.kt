@@ -248,18 +248,28 @@ object NativeExecutables {
      */
     @JvmStatic
     fun resolveFfmpegExecutable(context: Context?, prefixDir: File): File {
+        return resolveFfmpegExecutable(nativeLibraryDir(context), prefixDir)
+    }
+
+    @JvmStatic
+    fun resolveFfmpegExecutable(nativeDir: File?, prefixDir: File): File {
         val prefixed = File(prefixDir, REL_FFMPEG_LINK)
-        if (prefixed.exists()) return prefixed
-        val packaged = resolveFfmpegLibraryBinary(nativeLibraryDir(context))
+        if (prefixed.isFile && prefixed.canExecute()) return prefixed
+        val packaged = resolveFfmpegLibraryBinary(nativeDir)
         if (packaged != null) return packaged
         return prefixed
     }
 
     @JvmStatic
     fun resolveFfprobeExecutable(context: Context?, prefixDir: File): File {
+        return resolveFfprobeExecutable(nativeLibraryDir(context), prefixDir)
+    }
+
+    @JvmStatic
+    fun resolveFfprobeExecutable(nativeDir: File?, prefixDir: File): File {
         val prefixed = File(prefixDir, REL_FFPROBE_LINK)
-        if (prefixed.exists()) return prefixed
-        val packaged = resolveFfprobeLibraryBinary(nativeLibraryDir(context))
+        if (prefixed.isFile && prefixed.canExecute()) return prefixed
+        val packaged = resolveFfprobeLibraryBinary(nativeDir)
         if (packaged != null) return packaged
         return prefixed
     }

@@ -237,10 +237,12 @@ object MkvRepairEngine {
     @JvmStatic
     fun resolveFFmpegBinary(): File {
         val fromDiag = TranscodingDiagnostics.getFFmpegExecutable()
-        if (fromDiag.exists()) return fromDiag
+        if (fromDiag.isFile && fromDiag.canExecute()) return fromDiag
         val prefix = AppPaths.prefixDir
-        val f1 = File(prefix, "opt/jellyfin/bin/ffmpeg")
-        if (f1.exists()) return f1
+        val resolved = com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(
+            com.fishbowl.app.FishbowlApplication.getInstance(), prefix
+        )
+        if (resolved.isFile && resolved.canExecute()) return resolved
         return File(prefix, "bin/ffmpeg")
     }
 
@@ -264,10 +266,12 @@ object MkvRepairEngine {
     fun resolveFFprobeBinary(): File {
         val ffmpeg = resolveFFmpegBinary()
         val sibling = ffmpeg.parentFile?.let { File(it, "ffprobe") }
-        if (sibling != null && sibling.exists()) return sibling
+        if (sibling != null && sibling.isFile && sibling.canExecute()) return sibling
         val prefix = AppPaths.prefixDir
-        val f1 = File(prefix, "opt/jellyfin/bin/ffprobe")
-        if (f1.exists()) return f1
+        val resolved = com.fishbowl.app.core.NativeExecutables.resolveFfprobeExecutable(
+            com.fishbowl.app.FishbowlApplication.getInstance(), prefix
+        )
+        if (resolved.isFile && resolved.canExecute()) return resolved
         return File(prefix, "bin/ffprobe")
     }
 
@@ -832,7 +836,7 @@ object MkvRepairEngine {
                 errorMessage = before.errorMessage ?: "Selected file is not a valid Matroska/MKV container."
             )
         }
-        val ffmpeg = resolveFFmpegBinary()
+        val ffmpeg = resolveFFmpegBinary(context)
         if (!ffmpeg.exists() || !ffmpeg.canExecute()) {
             return MkvRepairResult(
                 success = false,

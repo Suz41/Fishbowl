@@ -259,10 +259,11 @@ public final class TranscodingDiagnostics {
     public static File getFFmpegExecutable() {
         File prefix = AppPaths.getPrefixDir();
         File f1 = new File(prefix, "opt/jellyfin/bin/ffmpeg");
-        if (f1.exists() && f1.canExecute()) return f1;
+        if (f1.isFile() && f1.canExecute()) return f1;
         File f2 = new File(prefix, "bin/ffmpeg");
-        if (f2.exists() && f2.canExecute()) return f2;
-        return f1;
+        if (f2.isFile() && f2.canExecute()) return f2;
+        return com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(
+                FishbowlApplication.getInstance(), prefix);
     }
 
     public static String getFFmpegVersion() {

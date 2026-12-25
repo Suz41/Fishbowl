@@ -27,6 +27,18 @@ public class FishbowlApplication extends Application {
         super.onCreate();
         Context context = getApplicationContext();
         AppPaths.init(context);
+        // Keep opt/jellyfin/bin/{ffmpeg,ffprobe} aligned with this APK's randomized
+        // nativeLibraryDir immediately after upgrades, before Jellyfin starts.
+        Thread linkThread = new Thread(() -> {
+            try {
+                com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(
+                        context, AppPaths.getPrefixDir());
+            } catch (Throwable t) {
+                Log.w(TAG, "Deferred native link sync failed: " + t.getMessage());
+            }
+        }, "fishbowl-native-links");
+        linkThread.setDaemon(true);
+        linkThread.start();
         com.fishbowl.app.diagnostics.DiagnosticHistory.recordProcessStart(context);
         Log.i(TAG, "Fishbowl standalone application ready");
     }

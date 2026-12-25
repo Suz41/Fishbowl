@@ -123,7 +123,8 @@ public final class JellyfinEncodingConfig {
             return false;
         }
         String storedSig = prefs.getString(KEY_EXP_MC_FFMPEG_SIG, "");
-        String currentSig = com.fishbowl.app.core.HardwareAccelerationPolicy.ffmpegSignature(AppPaths.getFfmpegBinary());
+        File ffmpeg = com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(context, AppPaths.getPrefixDir());
+        String currentSig = com.fishbowl.app.core.HardwareAccelerationPolicy.ffmpegSignature(ffmpeg);
         if (storedSig.isEmpty() || !storedSig.equals(currentSig)) return false;
         String dec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
                 prefs.getString(KEY_EXP_MC_DECODERS, ""));
@@ -294,7 +295,8 @@ public final class JellyfinEncodingConfig {
         File prefix = AppPaths.getPrefixDir();
         if (!com.fishbowl.app.core.NativeRuntimeCandidate.hasMediaCodecBackend(prefix)) return false;
         String storedSig = prefs.getString(KEY_EXP_MC_FFMPEG_SIG, "");
-        String currentSig = com.fishbowl.app.core.HardwareAccelerationPolicy.ffmpegSignature(AppPaths.getFfmpegBinary());
+        File ffmpeg = com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(context, AppPaths.getPrefixDir());
+        String currentSig = com.fishbowl.app.core.HardwareAccelerationPolicy.ffmpegSignature(ffmpeg);
         if (storedSig.isEmpty() || !storedSig.equals(currentSig)) return false;
         String dec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
                 prefs.getString(KEY_EXP_MC_DECODERS, ""));
