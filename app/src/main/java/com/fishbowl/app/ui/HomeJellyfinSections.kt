@@ -968,20 +968,11 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
         list.addView(addActionRow(
             "View Item Details",
-            if (isSeries) "Inspect show details, seasons, episodes, codecs, and playback status"
+            if (isSeries) "Inspect show seasons, episodes, and sizes"
             else "Inspect video quality, format, codecs, audio, and subtitles"
         ) {
             openItemDetailsDialog(item)
         }, LinearLayout.LayoutParams(-1, -2))
-
-        if (item.id.isNotBlank() && isServerReady()) {
-            list.addView(addActionRow(
-                "Open in Jellyfin",
-                if (isEp) "Open this episode directly for playback" else "Open this item in Jellyfin Web"
-            ) {
-                openItemInJellyfinWeb(item)
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) })
-        }
 
         list.addView(addActionRow("Refresh Metadata", "Trigger Jellyfin metadata and artwork refresh") {
             performMetadataRefresh(item)
@@ -1040,24 +1031,6 @@ class HomeJellyfinSections @JvmOverloads constructor(
             "CLOSE",
             null
         )
-    }
-
-    private fun openItemInJellyfinWeb(item: JellyfinApiClient.HomeMediaItem) {
-        if (activity.isFinishing || activity.isDestroyed || item.id.isBlank()) return
-        try {
-            val encodedId = java.net.URLEncoder.encode(item.id, "UTF-8")
-            val targetUrl = "${JellyfinApiClient.getBaseUrl()}/web/index.html#!/details?id=$encodedId"
-            val intent = android.content.Intent(activity, com.fishbowl.app.JellyfinWebActivity::class.java).apply {
-                putExtra(com.fishbowl.app.JellyfinWebActivity.EXTRA_URL, targetUrl)
-                putExtra(
-                    com.fishbowl.app.JellyfinWebActivity.EXTRA_TITLE,
-                    if (item.isEpisode()) HomeJellyfinFormatter.formatEpisodeTitleLine(item) else item.name
-                )
-            }
-            activity.startActivity(intent)
-        } catch (t: Throwable) {
-            Toast.makeText(activity, "Unable to open Jellyfin item: ${t.message}", Toast.LENGTH_SHORT).show()
-        }
     }
 
     private fun performMetadataRefresh(item: JellyfinApiClient.HomeMediaItem) {
