@@ -7,14 +7,14 @@
   "minAndroidApi": 24,
   "targetAndroidApi": 28,
   "xzLevel": 6,
-  "totalCompressedBytes": 115772320,
-  "totalUncompressedBytes": 373718261,
+  "totalCompressedBytes": 115772360,
+  "totalUncompressedBytes": 373718661,
   "entryCount": 3636,
   "components": {
     "jellyfinServer": {
       "version": "12.4.0",
       "sourceCommit": "83d0d0e7f76e23e2e085c8ff67d28b772d35967d",
-      "managedCiRun": "51543672943",
+      "managedCiRun": "51618647725",
       "efCompiledModel": true,
       "pluginDiscoveryCache": true,
       "lazyPluginDeps": true,
@@ -23,7 +23,8 @@
       "migrationFastPath": true,
       "ffmpegCapsCache": true,
       "splashscreenCache": true,
-      "mediacodecBackend": true
+      "mediacodecBackend": true,
+      "mediacodecAsync": true
     },
     "jellyfinWeb": {
       "version": "12.4.0",
@@ -32,7 +33,7 @@
     "dotnetRuntime": {
       "version": "10.0.16-2",
       "rid": "linux-bionic-arm64",
-      "nativeCiRun": "51342532627"
+      "nativeCiRun": "51618647725"
     },
     "aspnetcoreRuntime": {
       "version": "10.0.16-2",
@@ -42,6 +43,7 @@
       "version": "8.1.3-2",
       "extraVersion": "Jellyfin-Fishbowl-8.1.3-2",
       "mediacodecCompiled": true,
+      "mediacodecHlsPatch": true,
       "v4l2m2mEnabled": false
     },
     "sqlite": {
@@ -59,15 +61,15 @@
   "archives": [
     {
       "id": "native",
-      "archiveSha256": "457a29fcdf1f41302809ddb5ba3391e6d5f51156956f1d3a6413095527332ed4",
-      "compressedBytes": 42381140,
-      "uncompressedBytes": 157506380,
+      "archiveSha256": "154340975bca249425e3c787edf60fb9f96d3484ad3f35582d34f532aab9aece",
+      "compressedBytes": 42382680,
+      "uncompressedBytes": 157506780,
       "entryCount": 782,
       "parts": [
         {
           "name": "runtime-native.tar.xz",
-          "bytes": 42381140,
-          "sha256": "457a29fcdf1f41302809ddb5ba3391e6d5f51156956f1d3a6413095527332ed4"
+          "bytes": 42382680,
+          "sha256": "154340975bca249425e3c787edf60fb9f96d3484ad3f35582d34f532aab9aece"
         }
       ]
     },
@@ -87,15 +89,15 @@
     },
     {
       "id": "jellyfin",
-      "archiveSha256": "cf06bc0fc5ad935d0e287bdec1440ed579eb750959c00d4061a615dfa2ff911c",
-      "compressedBytes": 13684584,
+      "archiveSha256": "6840ef27744df1201fbdb24d734b37385fea0f3423d6a640d3228785bd6d910a",
+      "compressedBytes": 13683084,
       "uncompressedBytes": 50461320,
       "entryCount": 149,
       "parts": [
         {
           "name": "runtime-jellyfin.tar.xz",
-          "bytes": 13684584,
-          "sha256": "cf06bc0fc5ad935d0e287bdec1440ed579eb750959c00d4061a615dfa2ff911c"
+          "bytes": 13683084,
+          "sha256": "6840ef27744df1201fbdb24d734b37385fea0f3423d6a640d3228785bd6d910a"
         }
       ]
     },

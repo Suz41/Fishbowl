@@ -39,6 +39,8 @@ All transcodes were driven via Jellyfin HTTP HLS API (`http://127.0.0.1:8096/Vid
 | `hw_hope` (patched) | `hevc -> h264_mediacodec` async | `10/10` | `4130 ms` | `1.69x` | `104%` | `112.5 MiB` | `41.2 -> 46.3 C` (Thermal `1 -> 1`) | `h264 High 1280x640 yuv420p tv bt709` | PASS |
 | `hw_hope_hevc` (patched) | `hevc -> hevc_mediacodec` async | `10/10` | `3810 ms` | `1.77x` (`4`-seg check) | `134%` | `110.2 MiB` | `42.2 -> 45.0 C` (Thermal `1 -> 1`) | `hevc Main 1280x640 yuv420p tv bt709` (`4`-seg check) | PASS |
 | `hw_wildwood_check` (patched + HW ON) | `libx264` + `tonemapx` (HDR safety) | `4/4` | `1970 ms` | `4.28x` | `608%` | `244.9 MiB` | `45.6 -> 71.0 C` | `h264 High 1280x536 yuv420p tv bt709` | PASS |
+| `fmp4_h264` (`Aakasam Lo Oka Tara`, patched) | `h264 -> h264_mediacodec` async (`SegmentContainer=mp4`) | `INIT+3/3` | `6394 ms` (`init`), `49 ms` (`0.mp4`) | `1.36x` | N/A | N/A | N/A | `h264 High 1280x720 yuv420p tv bt709` | PASS |
+| `fmp4_hevc` (`Aakasam Lo Oka Tara`, patched) | `h264 -> hevc_mediacodec` async (`SegmentContainer=mp4`) | `INIT+3/3` | `4652 ms` (`init`), `11 ms` (`0.mp4`) | `1.42x` | N/A | N/A | N/A | `hevc Main 1280x720 yuv420p tv bt709` | PASS |
 | Direct Play (`nirvanna`, `hope`, `wildwood`) | HTTP `206` Range (`ffmpeg=NONE`) | N/A | `100–750 ms` | `6.1–74.7 MB/s` | `0%` FFmpeg | N/A | idle | passthrough | PASS |
 
 Standalone `testsrc2` 720p24 20s encode comparison (SM6450):
@@ -69,6 +71,6 @@ Live automatic HW-to-SW fallback check (on unpatched runtime logs):
 | HDR/Dolby Vision safety (`Wildwood` `DOVIWithHDR10Plus`, `Cliff Booth` `DOVIWithHDR10`) | PASS | Automatically kept on `libx264` + NEON `tonemapx` (`bt709`) |
 | Direct Play passthrough (`HTTP 206`) | PASS | Zero FFmpeg spawned |
 | Live automatic HW -> SW stall fallback | PASS | Triggers cleanly on stalled logs, preserves extra XML tags |
-| `fMP4` (`SegmentContainer=mp4`) live Jellyfin HLS with MediaCodec | FAIL (known limitation) | `init.mp4` (`-1.mp4`) timed out on Jellyfin 12.4.0; MPEG-TS works cleanly |
+| `fMP4` (`SegmentContainer=mp4`) live Jellyfin HLS with MediaCodec | PASS | Verified on patched runtime (`Aakasam Lo Oka Tara`, `76bf7695b89950dab8455044135cce2f`): `h264_mediacodec` (`INIT=200` `1549` B, `S0..S2=200`, `1.36x`, `bt709`) and `hevc_mediacodec` (`INIT=200` `1713` B, `S0..S2=200`, `1.42x`, `bt709`); earlier timeout was caused by the same unpatched sync-mode keyframe bug |
 | OpenCL `tonemap_opencl` under app UID `u0_a1686` | BLOCKED | Vendor driver returns `-1001` (`CL_PLATFORM_NOT_FOUND_KHR`) |
-| Regenerating bundled APK offline runtime `.tar.xz` assets | NOT TESTED | Must re-run `offline-runtime-bundle.yml` to ship patched FFmpeg/DLL inside fresh offline APKs |
+| Bundled APK offline runtime `.tar.xz` assets (`51747357441`) | PASS | `offline-runtime-bundle.yml` updated for `split-components`, rebuilt from `51618647725` (`runtime-native.tar.xz` `42,382,680` B, `runtime-jellyfin.tar.xz` `13,683,084` B, total `115,772,360` B, `3,636` entries), SHA-256 verified and committed into `app/src/main/assets/` |
