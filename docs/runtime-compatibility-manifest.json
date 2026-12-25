@@ -7,8 +7,8 @@
     "versionCode": 101418,
     "minAndroidApi": 21,
     "runtimeMinAndroidApi": 24,
-    "targetAndroidApi": 28,
-    "targetSdkConstraint": "targetSdkVersion stays 28 because Android 10+ W^X (noexec on app filesDir) blocks direct execution of extracted dotnet/ffmpeg binaries.",
+    "targetAndroidApi": 35,
+    "targetSdkConstraint": "targetSdkVersion 35 achieved via APK-packaged 16 KiB-aligned native executables in nativeLibraryDir (libdotnethost.so, libffmpeg.so, libffprobe.so) with useLegacyPackaging=true (extractNativeLibs=true) and specialUse foreground service.",
     "compileSdk": 36,
     "ndkVersion": "29.0.14206865",
     "supportedAbis": ["arm64-v8a"]
@@ -88,5 +88,14 @@
     "jellyfinBackendStatus": "compiled_opt_in_gated",
     "defaultMode": "NONE (SW safe default; AUTO/HW opt-in gated to verified h264_mediacodec/hevc_mediacodec)",
     "buildRecipe": "scripts/build-android-integration.sh"
+  },
+  "nativeExecutablePackaging": {
+    "strategy": "nativeLibraryDir-with-useLegacyPackaging",
+    "dotnetLauncher": "libdotnethost.so (app/src/main/native/dotnethost.c, dlopen libhostfxr.so)",
+    "ffmpegBinaries": ["libffmpeg.so", "libffprobe.so"],
+    "runtimeSymlinks": ["opt/jellyfin/bin/ffmpeg", "opt/jellyfin/bin/ffprobe"],
+    "apkNativeLibAlignment": "16 KiB (0x4000) across all 7 packaged arm64-v8a libraries",
+    "apkNativeLibCompression": "deflated (noCompress excludes .so because extractNativeLibs=true)",
+    "foregroundServiceType": "specialUse (API 34+) with untyped startForeground on API 21-33"
   }
 }
