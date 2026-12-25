@@ -42,6 +42,7 @@ public final class TranscodeLogTracker {
     private static final long IN_PROGRESS_WINDOW_MS = 15_000L;
     private static final long PREF_HEARTBEAT_MS = 5L * 60_000L;
     private static final int MAX_CORRELATED_STOPS = 32;
+    private static final int MAX_STOPS_PER_PLAYLIST = 4;
 
     private static final String PREF_NAME = "fishbowl_diagnostics";
     private static final String KEY_LOG_NAME = "log_issue_file";
@@ -51,10 +52,10 @@ public final class TranscodeLogTracker {
 
     private static final Object SCAN_LOCK = new Object();
     private static final Set<String> SEEN_FILES = new HashSet<>();
-    private static final java.util.LinkedHashMap<String, CorrelatedStop> CORRELATED_STOPS =
-            new java.util.LinkedHashMap<String, CorrelatedStop>(MAX_CORRELATED_STOPS + 4, 0.75f, true) {
+    private static final java.util.LinkedHashMap<String, List<CorrelatedStop>> CORRELATED_STOPS =
+            new java.util.LinkedHashMap<String, List<CorrelatedStop>>(MAX_CORRELATED_STOPS + 4, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(java.util.Map.Entry<String, CorrelatedStop> eldest) {
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, List<CorrelatedStop>> eldest) {
                     return size() > MAX_CORRELATED_STOPS;
                 }
             };
@@ -69,14 +70,14 @@ public final class TranscodeLogTracker {
     private static final Pattern MAP_AUDIO_INDEX = Pattern.compile("-map\\s+0:(\\d+)");
     private static final Pattern LOG_TIMESTAMP = Pattern.compile(
             "\\[(\\d{4}-\\d{2}-\\d{2}) (\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,3}))?");
+    private static final Pattern LOG_THREAD_ID = Pattern.compile(
+            "\\[(?:INF|WRN|ERR|DBG|FTL|VRB)\\]\\s*\\[(\\d+)\\]");
     private static final Pattern STOP_Q_PATTERN = Pattern.compile(
             "Stopping ffmpeg process with q command for \".*?([A-Za-z0-9]{12,48})\\.m3u8\"");
     private static final Pattern EXIT_CODE_PATTERN = Pattern.compile(
             "FFmpeg exited with code (\\d+)");
     private static final Pattern PLAYLIST_ID_PATTERN = Pattern.compile(
             "([A-Za-z0-9]{12,48})\\.m3u8", Pattern.CASE_INSENSITIVE);
-    private static final Pattern SCALE_FILTER_PATTERN = Pattern.compile(
-            "scale=([^,:\"\\s]+)");
 
     static final class CorrelatedStop {
         final boolean gracefulQuitRequested;
@@ -217,8 +218,8 @@ public final class TranscodeLogTracker {
                 }
                 String playlistId = parsed.optString("hlsPlaylistId", "");
                 if (!playlistId.isEmpty()) {
-                    CorrelatedStop stop = CORRELATED_STOPS.get(playlistId);
-                    if (stop != null && Math.abs(stop.stopAtMs - f.lastModified()) <= 60_000L) {
+                    CorrelatedStop stop = findClosestStop(CORRELATED_STOPS.get(playlistId), f.lastModified());
+                    if (stop != null) {
                         if (stop.exitCode != null) {
                             DiagnosticHistory.put(parsed, "exitCode", stop.exitCode);
                         }
@@ -266,7 +267,7 @@ public final class TranscodeLogTracker {
         String tail = readSlice(latest, offset, MAX_SERVER_LOG_TAIL_BYTES);
         int trakt422 = countTrakt422Errors(tail);
         int fontWarn = countFontDirWarnings(tail);
-        java.util.Map<String, CorrelatedStop> stops = parseCorrelatedFfmpegStops(tail);
+        java.util.Map<String, List<CorrelatedStop>> stops = parseCorrelatedFfmpegStopHistory(tail);
         if (!stops.isEmpty()) {
             CORRELATED_STOPS.putAll(stops);
         }
@@ -454,34 +455,101 @@ public final class TranscodeLogTracker {
     }
 
     static java.util.Map<String, CorrelatedStop> parseCorrelatedFfmpegStops(String logText) {
-        java.util.Map<String, CorrelatedStop> map = new java.util.LinkedHashMap<>();
+        java.util.Map<String, List<CorrelatedStop>> history = parseCorrelatedFfmpegStopHistory(logText);
+        java.util.Map<String, CorrelatedStop> latest = new java.util.LinkedHashMap<>();
+        for (java.util.Map.Entry<String, List<CorrelatedStop>> e : history.entrySet()) {
+            List<CorrelatedStop> list = e.getValue();
+            if (list != null && !list.isEmpty()) {
+                latest.put(e.getKey(), list.get(list.size() - 1));
+            }
+        }
+        return latest;
+    }
+
+    static java.util.Map<String, List<CorrelatedStop>> parseCorrelatedFfmpegStopHistory(String logText) {
+        java.util.Map<String, List<CorrelatedStop>> map = new java.util.LinkedHashMap<>();
         if (logText == null || logText.isEmpty()) return map;
-        String pendingPlaylist = null;
-        long pendingStopMs = 0L;
+        java.util.Map<String, CorrelatedPending> pendingByThread = new java.util.LinkedHashMap<>();
         String[] lines = logText.split("\n");
         for (String line : lines) {
+            Matcher thM = LOG_THREAD_ID.matcher(line);
+            String threadKey = thM.find() ? thM.group(1) : "";
             Matcher stopM = STOP_Q_PATTERN.matcher(line);
             if (stopM.find()) {
-                pendingPlaylist = stopM.group(1).toLowerCase(Locale.US);
+                String playlist = stopM.group(1).toLowerCase(Locale.US);
                 long ts = parseLogTimestampMs(line);
-                pendingStopMs = ts > 0L ? ts : System.currentTimeMillis();
-                map.put(pendingPlaylist, new CorrelatedStop(true, null, pendingStopMs));
+                long stopMs = ts > 0L ? ts : System.currentTimeMillis();
+                List<CorrelatedStop> list = map.get(playlist);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    map.put(playlist, list);
+                }
+                CorrelatedStop entry = new CorrelatedStop(true, null, stopMs);
+                list.add(entry);
+                if (list.size() > MAX_STOPS_PER_PLAYLIST) list.remove(0);
+                String pk = threadKey.isEmpty() ? "untagged" : threadKey;
+                pendingByThread.put(pk, new CorrelatedPending(playlist, list.size() - 1, stopMs));
                 continue;
             }
-            if (pendingPlaylist != null) {
-                Matcher exitM = EXIT_CODE_PATTERN.matcher(line);
-                if (exitM.find()) {
+            Matcher exitM = EXIT_CODE_PATTERN.matcher(line);
+            if (exitM.find()) {
+                CorrelatedPending pending = null;
+                String matchedKey = null;
+                if (!threadKey.isEmpty() && pendingByThread.containsKey(threadKey)) {
+                    matchedKey = threadKey;
+                    pending = pendingByThread.get(threadKey);
+                } else if (pendingByThread.size() == 1) {
+                    java.util.Map.Entry<String, CorrelatedPending> only = pendingByThread.entrySet().iterator().next();
+                    matchedKey = only.getKey();
+                    pending = only.getValue();
+                }
+                if (pending != null) {
                     try {
                         int code = Integer.parseInt(exitM.group(1));
-                        map.put(pendingPlaylist, new CorrelatedStop(true, code, pendingStopMs));
+                        List<CorrelatedStop> list = map.get(pending.playlist);
+                        if (list != null) {
+                            for (int i = list.size() - 1; i >= 0; i--) {
+                                CorrelatedStop cur = list.get(i);
+                                if (cur.stopAtMs == pending.stopMs && cur.exitCode == null) {
+                                    list.set(i, new CorrelatedStop(true, code, pending.stopMs));
+                                    break;
+                                }
+                            }
+                        }
                     } catch (NumberFormatException ignored) {}
-                    pendingPlaylist = null;
-                } else if (line.contains("ffmpeg") && line.contains(" -i ")) {
-                    pendingPlaylist = null;
+                    pendingByThread.remove(matchedKey);
                 }
             }
         }
         return map;
+    }
+
+    static CorrelatedStop findClosestStop(List<CorrelatedStop> stops, long fileLastModifiedMs) {
+        if (stops == null || stops.isEmpty()) return null;
+        CorrelatedStop best = null;
+        long bestDiff = Long.MAX_VALUE;
+        for (CorrelatedStop s : stops) {
+            if (s == null) continue;
+            long diff = Math.abs(s.stopAtMs - fileLastModifiedMs);
+            if (diff > 60_000L) continue;
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                best = s;
+            }
+        }
+        return best;
+    }
+
+    private static final class CorrelatedPending {
+        final String playlist;
+        final int indexHint;
+        final long stopMs;
+
+        CorrelatedPending(String playlist, int indexHint, long stopMs) {
+            this.playlist = playlist;
+            this.indexHint = indexHint;
+            this.stopMs = stopMs;
+        }
     }
 
     static String extractPlaylistId(String afterInput) {

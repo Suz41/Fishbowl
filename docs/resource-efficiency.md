@@ -71,17 +71,31 @@ Runtime versions preserved and verified on device:
   - `app/src/test/java/com/fishbowl/app/diagnostics/DiagnosticFeaturesTest.java`: added Phase 5 regression tests for the `1558.22s` in-process restart / `(appPid, launchGeneration)` filter, real Samsung TV `pos=0 -> -ss` FFmpeg upsert/correlation/Trakt pair dedup, `HW -> Direct Play` mode history & comparison classification, and battery drain confidence + charge-counter rate.
   - `app/src/test/java/com/fishbowl/app/core/CrashLoopGuardTest.java`: added `healthyDatabaseCannotBypassCrashLoopLastResortHeal()`.
 
+## Follow-up Verification Audit Fixes
+
+1. **Simultaneous and sequential FFmpeg stop correlation (`TranscodeLogTracker.java`):**
+   Auditing `parseCorrelatedFfmpegStops()` revealed that a single scalar `pendingPlaylist` could attribute an exit code to the wrong playlist during interleaved concurrent stops, and a second stop on the same playlist overwrote the first. Updated to track pending stops per Jellyfin Serilog thread ID (`[INF] [16]`), retain up to `4` stops per playlist (`MAX_STOPS_PER_PLAYLIST = 4`), refuse ambiguous untagged exits when multiple stops are active, and select the closest stop within `60s` (`findClosestStop()`). Removed unused `SCALE_FILTER_PATTERN`.
+
+2. **Battery charge-counter reset/glitch guard (`DiagnosticHistory.java`):**
+   Added a single-interval sanity guard (`counterDelta <= 250_000L` uAh within `<= 3 min`) in `computeBatteryDrainStats()` so sudden counter resets or glitches cannot inflate `mAh/hr`.
+
+3. **DiagnosticHistory lock audit:**
+   Confirmed all `28` `read()` and `readObject()` call sites in `DiagnosticHistory.java` execute strictly inside `synchronized (LOCK)`. `RING_CACHE` and `OBJ_CACHE` remain bounded (`4` rings + `1` baselines object per app data directory) and are explicitly cleared in `resetAll()`.
+
 ## Verification Status
 
 | Check | Status | Notes |
 | --- | --- | --- |
-| Unit tests (`:app:testDebugUnitTest`) | PASS | `42` suites, `338` tests, `0` failures, `0` errors, `0` skipped |
-| Debug APK build (`:app:assembleDebug`) | PASS | `Fishbowl-v1.4.11-beta.1-debug-arm64-v8a.apk`, `201,667,547` bytes, SHA-256 `3C67713296F280EA5420262E40E10E635033E3A8E81FDCBA72EB9DCF1D26D6E5` |
+| Unit tests (`:app:testDebugUnitTest`) | PASS | `42` suites, `339` tests, `0` failures, `0` errors, `0` skipped |
+| Debug APK build (`:app:assembleDebug`) | PASS | `Fishbowl-v1.4.11-beta.1-debug-arm64-v8a.apk`, `201,667,547` bytes, SHA-256 `D17DAFB8D6C1A140B2446CAD36EB423F19526CF64E19206547B1DC2E5828D8D4` |
 | Runtime assets check (`app/src/main/assets`) | PASS | 5 split-component files only (`115,772,360` B), zero duplicates |
-| Upgrade install (`adb install -r`) | PASS | User DB (`6,557,696` B), media folders, and verified `auto`/`mediacodec`/`applied_live` config preserved |
+| Upgrade install (`adb install -r`) | PASS | Non-destructive update succeeded; DB (`6,557,696` B), media folders, transcode cache (`4.0K`, empty except `.jellyfin-transcode`), and verified `auto`/`mediacodec`/`applied_live` config preserved |
 | Device runtime binary verification | PASS | FFmpeg `8.1.3-Jellyfin-Fishbowl-8.1.3-2`, .NET/ASP.NET `10.0.16`, `libe_sqlite3.so`, `libssl.so.3`, `libcrypto.so.3` |
-| Live interactive start/stop/4-endpoint check | PENDING | Not completed: phone was on an active Instagram call (`RtcCallActivity`); screen/UI untouched to avoid interrupting the user |
-| Short playback/transcode/fallback/idle sample check | PENDING | Deferred until device is free |
+| Read-only existing log/ring audit | PASS | Confirmed `appPid=19103 launchGeneration=8` contains `9895`, `1552155`, `1558224` ms; `61` legacy FFmpeg events collapse to `41` distinct keys; `16` Trakt 422 lines map to `8` real `TraktApi` rejections; `Charge counter: 5,082,164 uAh`, `vbat: 33.0 C`, `skin: 39.0-41.0 C` (`Thermal Status: 1`) |
+| 3x cold / 3x warm starts & 4-endpoint readiness | BLOCKED | Active Instagram voice call (`RtcCallActivity`, `USAGE_VOICE_COMMUNICATION`, `GAIN_TRANSIENT`) held foreground throughout verification window; UI/screen untouched per safety rule |
+| 70s settled idle sample & live `BatteryManager` fields | BLOCKED | Deferred until active phone call ends |
+| Short playback / transcode / HLS / seek / HW->DP | BLOCKED | Deferred until active phone call ends |
+| Live Trakt re-scan & final running server state | BLOCKED | Deferred until active phone call ends (`0` Jellyfin / `0` FFmpeg processes currently running) |
 | 30-60 min endurance, real LMK, live Wi-Fi switch | PENDING | Deferred to manual user validation |
 
 ## Preserved Baseline and Restrictions

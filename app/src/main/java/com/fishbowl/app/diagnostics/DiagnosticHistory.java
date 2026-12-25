@@ -1924,8 +1924,12 @@ public final class DiagnosticHistory {
                     else { idleDrop += dp; idleMs += dt; }
                 }
                 if (prevCounter != null && counter != null && prevCounter >= counter) {
-                    counterDropUah += (prevCounter - counter);
-                    counterMs += dt;
+                    long counterDelta = prevCounter - counter;
+                    // Reject impossible single-interval resets/glitches (>250 mAh in <=3 min).
+                    if (counterDelta <= 250_000L) {
+                        counterDropUah += counterDelta;
+                        counterMs += dt;
+                    }
                 }
             }
             prevPlugged = false; prevPlaying = playing; prevPct = pct; prevCounter = counter; prevTime = t;

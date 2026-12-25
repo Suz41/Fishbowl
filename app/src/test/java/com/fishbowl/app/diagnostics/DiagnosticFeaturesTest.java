@@ -672,6 +672,45 @@ public class DiagnosticFeaturesTest {
         assertEquals("charging", PerformanceSampler.batteryStatusLabel(android.os.BatteryManager.BATTERY_STATUS_CHARGING));
         assertEquals("discharging", PerformanceSampler.batteryStatusLabel(android.os.BatteryManager.BATTERY_STATUS_DISCHARGING));
         assertEquals("full", PerformanceSampler.batteryStatusLabel(android.os.BatteryManager.BATTERY_STATUS_FULL));
+
+        // Charge counter reset/glitch (>250 mAh drop in 1 min) and increase must NOT produce false rate
+        JSONArray resetRows = new JSONArray();
+        long[] glitchCounters = {5_000_000L, 100_000L, 4_500_000L, 4_490_000L, 4_480_000L, 4_470_000L, 4_460_000L, 4_450_000L};
+        for (int i = 0; i < glitchCounters.length; i++) {
+            JSONObject dev = new JSONObject().put("plugged", false).put("batteryPercent", 100.0)
+                    .put("batteryChargeCounterUah", glitchCounters[i]);
+            resetRows.put(new JSONObject().put("timeMs", t0 + i * 60_000L).put("sessionCount", 0).put("device", dev));
+        }
+        DiagnosticHistory.BatteryDrainStats resetStats = DiagnosticHistory.computeBatteryDrainStats(resetRows);
+        assertNotNull(resetStats.counterDrainUahPerHr);
+        assertEquals(600_000.0, resetStats.counterDrainUahPerHr, 1000.0);
+    }
+
+    @Test public void phase5SimultaneousAndSequentialFfmpegStopCorrelation() {
+        String plA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        String plB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        String interleaved =
+                "[2026-12-25 16:00:01.100 +05:30] [INF] [16] TranscodingJob: Stopping ffmpeg process with q command for \"/cache/" + plA + ".m3u8\"\n"
+                + "[2026-12-25 16:00:01.200 +05:30] [INF] [21] TranscodingJob: Stopping ffmpeg process with q command for \"/cache/" + plB + ".m3u8\"\n"
+                + "[2026-12-25 16:00:01.400 +05:30] [INF] [16] TranscodeManager: FFmpeg exited with code 1\n"
+                + "[2026-12-25 16:00:01.500 +05:30] [INF] [21] TranscodeManager: FFmpeg exited with code 0\n";
+        Map<String, TranscodeLogTracker.CorrelatedStop> sim = TranscodeLogTracker.parseCorrelatedFfmpegStops(interleaved);
+        assertEquals(Integer.valueOf(1), sim.get(plA).exitCode);
+        assertEquals(Integer.valueOf(0), sim.get(plB).exitCode);
+
+        // Same playlist sequential stops: closest stop timestamp matches each job accurately
+        String seq =
+                "[2026-12-25 15:28:00.515 +05:30] [INF] [16] TranscodingJob: Stopping ffmpeg process with q command for \"/cache/" + plA + ".m3u8\"\n"
+                + "[2026-12-25 15:28:00.863 +05:30] [INF] [16] TranscodeManager: FFmpeg exited with code 0\n"
+                + "[2026-12-25 15:28:20.100 +05:30] [INF] [16] TranscodingJob: Stopping ffmpeg process with q command for \"/cache/" + plA + ".m3u8\"\n"
+                + "[2026-12-25 15:28:20.400 +05:30] [INF] [16] TranscodeManager: FFmpeg exited with code 1\n";
+        Map<String, java.util.List<TranscodeLogTracker.CorrelatedStop>> hist =
+                TranscodeLogTracker.parseCorrelatedFfmpegStopHistory(seq);
+        assertEquals(2, hist.get(plA).size());
+        long tFirst = TranscodeLogTracker.parseLogTimestampMs("[2026-12-25 15:28:00.863 +05:30]");
+        long tSecond = TranscodeLogTracker.parseLogTimestampMs("[2026-12-25 15:28:20.400 +05:30]");
+        assertEquals(Integer.valueOf(0), TranscodeLogTracker.findClosestStop(hist.get(plA), tFirst).exitCode);
+        assertEquals(Integer.valueOf(1), TranscodeLogTracker.findClosestStop(hist.get(plA), tSecond).exitCode);
     }
 
     private static void deleteRec(File f) {
