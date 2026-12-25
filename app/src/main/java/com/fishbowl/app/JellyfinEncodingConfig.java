@@ -198,14 +198,14 @@ public final class JellyfinEncodingConfig {
         JellyfinController jc = JellyfinController.getInstance();
         boolean serverRunning = jc != null && jc.isRunning();
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        prefs.edit()
+        SharedPreferences.Editor ed = prefs.edit()
                 .putString(KEY_SHIFT_MODE, target)
                 .putBoolean(KEY_EXP_MC_ENABLED, true)
                 .putString("hw_accel_mode", HW_ACCEL_MEDIACODEC)
                 .putString(KEY_LAST_SHIFT_NOTE, SHIFT_AUTO.equals(target) ? "Auto mode active (HW when healthy)" : "Manual hardware mode")
-                .putBoolean(KEY_PENDING_SW_RESTART, false)
-                .putString(KEY_RUNTIME_APPLY_STATE, serverRunning ? APPLY_PENDING_RESTART : APPLY_OFFLINE)
-                .apply();
+                .putString(KEY_RUNTIME_APPLY_STATE, serverRunning ? APPLY_PENDING_RESTART : APPLY_OFFLINE);
+        clearStaleFallbackStateLocked(ed);
+        ed.apply();
         EncodingOptions opts = loadEncodingConfig(context);
         String enc = prefs.getString(KEY_EXP_MC_ENCODERS, "");
         opts.hardwareAccelerationType = HW_ACCEL_MEDIACODEC;
@@ -375,7 +375,12 @@ public final class JellyfinEncodingConfig {
         String dec = active ? prefs.getString(KEY_EXP_MC_DECODERS, "") : "";
         String enc = active ? prefs.getString(KEY_EXP_MC_ENCODERS, "") : "";
         boolean enabled = com.fishbowl.app.core.NativeRuntimeCandidate.applyEnvironment(env, prefix, active, dec, enc);
-        if (!enabled && prefs.getBoolean(KEY_EXP_MC_ENABLED, false)) {
+        if (enabled) {
+            SharedPreferences.Editor ed = prefs.edit()
+                    .putString(KEY_RUNTIME_APPLY_STATE, APPLY_LIVE);
+            clearStaleFallbackStateLocked(ed);
+            ed.apply();
+        } else if (prefs.getBoolean(KEY_EXP_MC_ENABLED, false)) {
             Log.w(TAG, "Opt-in MediaCodec invalidated (runtime/ffmpeg changed); falling back to software and scheduling background re-verify.");
             String shift = getShiftMode(context);
             if (SHIFT_HW.equals(shift) || SHIFT_AUTO.equals(shift)) {
@@ -384,6 +389,16 @@ public final class JellyfinEncodingConfig {
             fallbackToSoftware(context, "mediacodec", "runtime_or_ffmpeg_changed");
         }
         return enabled;
+    }
+
+    private static void clearStaleFallbackStateLocked(SharedPreferences.Editor ed) {
+        ed.putBoolean(KEY_PENDING_SW_RESTART, false)
+                .remove(KEY_LAST_HW_FALLBACK)
+                .remove(KEY_NEEDS_HW_REVERIFY)
+                .remove(KEY_LAST_FALLBACK_RESTART_MS)
+                .remove(KEY_FALLBACK_RESTART_COUNT)
+                .remove(KEY_FALLBACK_RESTART_WINDOW_MS)
+                .remove(KEY_LAST_PENDING_RETRY_MS);
     }
 
     public static synchronized boolean enableVerifiedMediaCodec(
@@ -398,16 +413,15 @@ public final class JellyfinEncodingConfig {
             return false;
         }
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        prefs.edit()
+        SharedPreferences.Editor ed = prefs.edit()
                 .putBoolean(KEY_EXP_MC_ENABLED, true)
                 .putString(KEY_EXP_MC_DECODERS, dec)
                 .putString(KEY_EXP_MC_ENCODERS, enc)
                 .putString(KEY_EXP_MC_FFMPEG_SIG, check.ffmpegSignature)
                 .putLong(KEY_EXP_MC_VERIFIED_AT, System.currentTimeMillis())
-                .remove(KEY_LAST_HW_FALLBACK)
-                .remove(KEY_NEEDS_HW_REVERIFY)
-                .putString("hw_accel_mode", HW_ACCEL_MEDIACODEC)
-                .apply();
+                .putString("hw_accel_mode", HW_ACCEL_MEDIACODEC);
+        clearStaleFallbackStateLocked(ed);
+        ed.apply();
         EncodingOptions opts = loadEncodingConfig(context);
         opts.hardwareAccelerationType = HW_ACCEL_MEDIACODEC;
         opts.enableHardwareEncoding = !enc.isEmpty();

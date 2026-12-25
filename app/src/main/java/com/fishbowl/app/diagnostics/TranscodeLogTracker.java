@@ -37,6 +37,7 @@ public final class TranscodeLogTracker {
     private static final int MAX_STALL_VERIFY_BYTES = 4 * 1024 * 1024;
     private static final int MAX_SERVER_LOG_TAIL_BYTES = 256 * 1024;
     private static final long SCAN_COOLDOWN_MS = 15_000L;
+    private static final long ACTIVE_HW_SCAN_COOLDOWN_MS = 3_000L;
     private static final long IDLE_SCREEN_OFF_COOLDOWN_MS = 60_000L;
 
     private static final String PREF_NAME = "fishbowl_diagnostics";
@@ -48,6 +49,7 @@ public final class TranscodeLogTracker {
     private static final Object SCAN_LOCK = new Object();
     private static final Set<String> SEEN_FILES = new HashSet<>();
     private static long lastScanElapsedMs = 0L;
+    private static long lastFfmpegScanElapsedMs = 0L;
     private static long lastLogDirModifiedMs = -1L;
     private static String lastServerLogSignature = "";
 
@@ -77,6 +79,27 @@ public final class TranscodeLogTracker {
 
     public static void scanIfDue(Context context, boolean idleScreenOff) {
         scan(context, false, idleScreenOff);
+    }
+
+    /**
+     * Fast event-driven scan invoked when a new/updated FFmpeg.*.log appears during active HW
+     * mode. Skips the 256 KiB server log tail read and uses a 3s cooldown so real codec failures
+     * trigger live software fallback in seconds rather than waiting for the 60s idle timer.
+     */
+    public static void scanFfmpegLogsIfDue(Context context) {
+        if (context == null) return;
+        synchronized (SCAN_LOCK) {
+            long now = SystemClock.elapsedRealtime();
+            if (lastFfmpegScanElapsedMs > 0L && now - lastFfmpegScanElapsedMs < ACTIVE_HW_SCAN_COOLDOWN_MS) {
+                return;
+            }
+            lastFfmpegScanElapsedMs = now;
+            File logDir = new File(AppPaths.getJellyfinDataDir(), "log");
+            if (!logDir.isDirectory() || !logDir.canRead()) return;
+            long dirMod = logDir.lastModified();
+            scanFfmpegLogs(context, logDir);
+            lastLogDirModifiedMs = dirMod;
+        }
     }
 
     public static void scan(Context context, boolean force) {

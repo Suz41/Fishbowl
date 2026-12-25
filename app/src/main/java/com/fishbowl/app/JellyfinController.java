@@ -119,6 +119,8 @@ public class JellyfinController {
             });
     private final AtomicInteger launchGeneration = new AtomicInteger(0);
     private ScheduledFuture<?> pendingRecoveryFuture;
+    private ScheduledFuture<?> sustainedUptimeResetFuture;
+    private volatile long runningSinceElapsedMs = 0L;
     private volatile long recoveryBaseDelayMs = 3000L;
 
     /** Health-check scheduler. */
@@ -1029,6 +1031,7 @@ public class JellyfinController {
                     appendLogLocked("Manual restart — crash loop counter reset");
                 }
             }
+            com.fishbowl.app.core.CrashLoopGuard.clear(context != null ? context : appContext);
             stopAndWait();
             waitForPortRelease();
             start(context);
@@ -1089,6 +1092,7 @@ public class JellyfinController {
                     setStateLocked(State.STOPPED);
                 }
             }
+            com.fishbowl.app.core.CrashLoopGuard.clear(context != null ? context : appContext);
             start(context);
         });
     }
@@ -1108,6 +1112,7 @@ public class JellyfinController {
             lastError = null;
             jellyfinProcess = null;
             autoRestartCount.set(0);
+            runningSinceElapsedMs = 0L;
             launchGeneration.incrementAndGet();
             cancelPendingRecoveryLocked();
             setStateLocked(state);
@@ -1636,7 +1641,8 @@ public class JellyfinController {
                     // /health == Healthy + /System/Info/Public JSON + /Users/Public JSON array + /web/index.html 200 HTML.
                     long readyNano = System.nanoTime();
                     lastSuccessfulHealthCheckMs = System.currentTimeMillis();
-                    autoRestartCount.set(0); // successful start resets crash counter
+                    runningSinceElapsedMs = android.os.SystemClock.elapsedRealtime();
+                    scheduleSustainedUptimeResetLocked(generation, ctx);
                     startupProfiler.markReady(readyNano);
                     if (activeTrace != null) activeTrace.genuineReadyNano = readyNano;
                     appendLogLocked("Health=Healthy, PublicInfo, Users/Public & Web UI -> HTTP 200 - server is RUNNING (READY)");
@@ -1857,6 +1863,46 @@ public class JellyfinController {
             pendingRecoveryFuture.cancel(false);
             pendingRecoveryFuture = null;
         }
+        if (sustainedUptimeResetFuture != null) {
+            sustainedUptimeResetFuture.cancel(false);
+            sustainedUptimeResetFuture = null;
+        }
+    }
+
+    private void scheduleSustainedUptimeResetLocked(final int generation, final Context ctx) {
+        if (sustainedUptimeResetFuture != null) {
+            sustainedUptimeResetFuture.cancel(false);
+        }
+        final Context effectiveCtx = ctx != null ? ctx.getApplicationContext() : appContext;
+        sustainedUptimeResetFuture = recoveryScheduler.schedule(() -> {
+            synchronized (JellyfinController.this) {
+                if (stopRequested || currentState != State.RUNNING || generation != launchGeneration.get()) {
+                    return;
+                }
+                long elapsed = runningSinceElapsedMs > 0L
+                        ? android.os.SystemClock.elapsedRealtime() - runningSinceElapsedMs : 0L;
+                if (com.fishbowl.app.core.CrashLoopGuard.shouldResetOnSustainedUptime(
+                        elapsed, com.fishbowl.app.core.CrashLoopGuard.DEFAULT_SUSTAINED_UPTIME_RESET_MS)) {
+                    autoRestartCount.set(0);
+                    com.fishbowl.app.core.CrashLoopGuard.clear(effectiveCtx);
+                }
+                sustainedUptimeResetFuture = null;
+            }
+        }, com.fishbowl.app.core.CrashLoopGuard.DEFAULT_SUSTAINED_UPTIME_RESET_MS, TimeUnit.MILLISECONDS);
+    }
+
+    public void enterCrashLoopForExternalGuard(Context ctx, String reason) {
+        setContext(ctx);
+        synchronized (this) {
+            launchGeneration.incrementAndGet();
+            cancelPendingRecoveryLocked();
+            runningSinceElapsedMs = 0L;
+            lastError = (reason != null && !reason.isEmpty())
+                    ? reason
+                    : "CRASH LOOP DETECTED — repeated unexpected restarts. Auto-restart disabled.";
+            appendLogLocked("ERROR: " + lastError);
+            setStateLocked(State.CRASH_LOOP);
+        }
     }
 
     void setRecoveryBaseDelayMsForTest(long delayMs) {
@@ -1912,7 +1958,11 @@ public class JellyfinController {
         }
 
         int attempt = autoRestartCount.incrementAndGet();
-        if (attempt > MAX_AUTO_RESTARTS) {
+        com.fishbowl.app.core.CrashLoopGuard.Decision guard =
+                com.fishbowl.app.core.CrashLoopGuard.recordUnexpectedRestart(
+                        ctx != null ? ctx : appContext, System.currentTimeMillis(), recoveryBaseDelayMs);
+        int effectiveAttempt = Math.max(attempt, guard.attemptsInWindow);
+        if (attempt > MAX_AUTO_RESTARTS || !guard.allowRestart) {
             // Check if database was malformed and attempt last-resort healing before locking
             try {
                 boolean healed = BackupRestoreManager.verifyAndHealJellyfinDatabase(ctx != null ? ctx : appContext);
@@ -1922,6 +1972,7 @@ public class JellyfinController {
                         appendLogLocked("Last-resort database healing succeeded. Retrying server launch...");
                     }
                     autoRestartCount.set(0);
+                    com.fishbowl.app.core.CrashLoopGuard.clear(ctx != null ? ctx : appContext);
                     launchServer(ctx);
                     return;
                 }
@@ -1930,22 +1981,25 @@ public class JellyfinController {
             synchronized (this) {
                 if (stopRequested || failedGeneration != launchGeneration.get()) return;
                 lastError = "CRASH LOOP DETECTED — " + MAX_AUTO_RESTARTS
-                        + " consecutive crashes. Auto-restart disabled.";
+                        + " unexpected restarts within 10 min. Auto-restart disabled.";
                 appendLogLocked("ERROR: " + lastError);
                 setStateLocked(State.CRASH_LOOP);
             }
             return;
         }
 
-        final long delayMs = recoveryBaseDelayMs * attempt;
+        final long delayMs = com.fishbowl.app.core.CrashLoopGuard.backoffDelayMs(
+                effectiveAttempt, recoveryBaseDelayMs,
+                com.fishbowl.app.core.CrashLoopGuard.DEFAULT_MAX_DELAY_MS);
         synchronized (this) {
             if (stopRequested || failedGeneration != launchGeneration.get()) return;
             cancelPendingRecoveryLocked();
             JSONObject retry = DiagnosticHistory.entry("jellyfin_auto_restart_scheduled");
-            DiagnosticHistory.put(retry, "attempt", attempt);
+            DiagnosticHistory.put(retry, "attempt", effectiveAttempt);
             DiagnosticHistory.put(retry, "delayMs", delayMs);
+            DiagnosticHistory.put(retry, "windowAttempts", guard.attemptsInWindow);
             DiagnosticHistory.eventAsync(ctx != null ? ctx : appContext, retry);
-            appendLogLocked("Auto-restart attempt " + attempt + "/" + MAX_AUTO_RESTARTS + " (scheduled in " + (delayMs / 1000) + "s)");
+            appendLogLocked("Auto-restart attempt " + effectiveAttempt + "/" + MAX_AUTO_RESTARTS + " (scheduled in " + (delayMs / 1000) + "s)");
             pendingRecoveryFuture = recoveryScheduler.schedule(() -> executor.execute(() -> {
                 synchronized (JellyfinController.this) {
                     if (stopRequested || failedGeneration != launchGeneration.get()) {
