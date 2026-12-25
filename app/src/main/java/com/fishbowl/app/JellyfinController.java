@@ -1250,6 +1250,7 @@ public class JellyfinController {
 
             File filesDir    = AppPaths.getFilesDir();
             File prefixDir   = AppPaths.getPrefixDir();
+            File nativeLibDir = com.fishbowl.app.core.NativeExecutables.nativeLibraryDir(effectiveCtx);
             File dotnetBin   = new File(prefixDir, "lib/dotnet/dotnet");
             File jellyfinDll = new File(prefixDir, "lib/jellyfin/jellyfin.dll");
             File ffmpegBin   = new File(prefixDir, "opt/jellyfin/bin/ffmpeg");
@@ -1265,16 +1266,30 @@ public class JellyfinController {
             if (InstallJournal.getJournalFile(filesDir).exists()) {
                 InstallJournal.recoverIfNeeded(filesDir);
             }
+            // Keep opt/jellyfin/bin/{ffmpeg,ffprobe} linked to the current APK's nativeLibraryDir.
+            com.fishbowl.app.core.NativeExecutables.LinkSyncResult linkResult =
+                    com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(effectiveCtx, prefixDir);
+            if (!linkResult.getOk()) {
+                Log.w(TAG, "Native executable link warnings: " + linkResult.getErrors());
+            }
+            com.fishbowl.app.core.NativeExecutables.CompatibilityResult compat =
+                    com.fishbowl.app.core.NativeExecutables.checkCompatibility(
+                            nativeLibDir, prefixDir, JellyfinBootstrapper.getInstalledRuntimeManifest(), false);
+            if (!compat.getCompatible()) {
+                throw new RuntimeException("Incompatible native runtime (" + compat.getReason() + ")");
+            }
             // §2: Always verify core runtime binaries exist before launch
-            if (!dotnetBin.exists()) {
-                throw new RuntimeException("dotnet executable not found: " + dotnetBin.getAbsolutePath());
+            if (!com.fishbowl.app.core.NativeExecutables.isDotnetRuntimePresent(nativeLibDir, prefixDir)) {
+                throw new RuntimeException("dotnet host/runtime not found: " + dotnetBin.getAbsolutePath());
             }
             if (!jellyfinDll.exists()) {
                 throw new RuntimeException("jellyfin.dll not found: " + jellyfinDll.getAbsolutePath());
             }
-            if (!ffmpegBin.exists()) {
-                throw new RuntimeException("ffmpeg not found: " + ffmpegBin.getAbsolutePath());
+            File resolvedFfmpeg = com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(effectiveCtx, prefixDir);
+            if (!resolvedFfmpeg.exists()) {
+                throw new RuntimeException("ffmpeg not found: " + resolvedFfmpeg.getAbsolutePath());
             }
+            ffmpegBin = resolvedFfmpeg;
             JellyfinBootstrapper.ensureNativeLibrarySymlinksIfNeeded();
             benchJournalSymlinkMs = elapsedMsSince(jsStart);
 
@@ -1371,10 +1386,9 @@ public class JellyfinController {
                 appendLogLocked("Automatic GC high memory threshold: " + gcThreshold + "%");
             }
 
-            // §2: Direct ProcessBuilder, no shell invocation, explicit arguments
-            ProcessBuilder pb = new ProcessBuilder(
-                    dotnetBin.getAbsolutePath(),
-                    jellyfinDll.getAbsolutePath(),
+            // §2: Direct ProcessBuilder, no shell invocation, explicit arguments.
+            // Gate A (Phase 6): prefer nativeLibraryDir/libdotnethost.so + libhostfxr.so for API 29+ W^X compliance.
+            java.util.List<String> jfArgs = java.util.Arrays.asList(
                     "--nonetchange",
                     "--ffmpeg", ffmpegBin.getAbsolutePath(),
                     "--datadir", dataDir.getAbsolutePath(),
@@ -1382,6 +1396,14 @@ public class JellyfinController {
                     "--cachedir", cacheDir.getAbsolutePath(),
                     "--logdir", logDir.getAbsolutePath()
             );
+            java.util.List<String> launchCmd = com.fishbowl.app.core.NativeExecutables.buildDotnetCommand(
+                    nativeLibDir, prefixDir, jellyfinDll, jfArgs);
+            synchronized (this) {
+                appendLogLocked("Native exec mode: " + compat.getExecutionMode()
+                        + " (hostfxr=" + (compat.getHostfxrVersion() != null ? compat.getHostfxrVersion() : "n/a")
+                        + ", ffmpeg=" + ffmpegBin.getName() + ")");
+            }
+            ProcessBuilder pb = new ProcessBuilder(launchCmd);
 
             // §2: Set required environment variables every time
             Map<String, String> env = pb.environment();

@@ -155,6 +155,14 @@ android {
     packagingOptions {
         jniLibs {
             useLegacyPackaging true
+            // Preserve Fishbowl's patched FFmpeg/FFprobe binaries and native .NET launcher intact.
+            keepDebugSymbols += ["**/libffmpeg.so", "**/libffprobe.so", "**/libdotnethost.so"]
+        }
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs += "$buildDir/generated/nativeExecutables/jniLibs"
         }
     }
 
@@ -191,6 +199,119 @@ task versionName {
         print android.defaultConfig.versionName
     }
 }
+
+/**
+ * Gate A (Phase 6): Packages Fishbowl's verified executables into `jniLibs/arm64-v8a` so Android
+ * extracts them to `applicationInfo.nativeLibraryDir` (required for execve() on targetSdk >= 29):
+ * - `libdotnethost.so`: compiled from `app/src/main/native/dotnethost.c` with 16 KiB PT_LOAD align.
+ * - `libffmpeg.so` & `libffprobe.so`: extracted directly from `app/src/main/assets/runtime-native.tar.xz`
+ *   (no duplicate binaries committed to Git; byte-for-byte identical to the verified runtime bundle).
+ */
+tasks.register("prepareNativeExecutables") {
+    def launcherSrc = file("src/main/native/dotnethost.c")
+    def runtimeArchive = file("src/main/assets/runtime-native.tar.xz")
+    def outRoot = file("$buildDir/generated/nativeExecutables/jniLibs")
+    inputs.file(launcherSrc)
+    inputs.file(runtimeArchive)
+    outputs.dir(outRoot)
+
+    doLast {
+        def arm64Out = new File(outRoot, "arm64-v8a")
+        arm64Out.mkdirs()
+
+        // 1. Resolve Android NDK (prefer project-configured ndkVersion, fall back to any installed NDK).
+        def ndkDir = null
+        try {
+            def configured = android.ndkDirectory
+            if (configured != null && configured.isDirectory()) ndkDir = configured
+        } catch (Throwable ignored) {}
+        if (ndkDir == null) {
+            def envNdk = System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT")
+            if (envNdk && file(envNdk).isDirectory()) ndkDir = file(envNdk)
+        }
+        if (ndkDir == null) {
+            def sdkDir = android.sdkDirectory
+            def ndkParent = sdkDir != null ? new File(sdkDir, "ndk") : null
+            if (ndkParent != null && ndkParent.isDirectory()) {
+                def dirs = ndkParent.listFiles()?.findAll { it.isDirectory() }?.sort { a, b -> b.name <=> a.name }
+                if (dirs && !dirs.isEmpty()) ndkDir = dirs[0]
+            }
+        }
+        if (ndkDir == null || !ndkDir.isDirectory()) {
+            throw new GradleException("Android NDK not found; required to compile libdotnethost.so (set ANDROID_NDK_HOME or install ndkVersion ${android.ndkVersion}).")
+        }
+
+        def osName = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT)
+        def isWindows = osName.contains("windows")
+        def hostTag = isWindows ? "windows-x86_64" : (osName.contains("mac") ? "darwin-x86_64" : "linux-x86_64")
+        def binDir = new File(ndkDir, "toolchains/llvm/prebuilt/${hostTag}/bin")
+        def ext = isWindows ? ".cmd" : ""
+        def clang = new File(binDir, "aarch64-linux-android21-clang${ext}")
+        if (!clang.isFile()) {
+            clang = new File(binDir, "aarch64-linux-android24-clang${ext}")
+        }
+        if (!clang.isFile()) {
+            clang = new File(binDir, "aarch64-linux-android29-clang${ext}")
+        }
+        if (!clang.isFile()) {
+            throw new GradleException("NDK clang compiler not found under ${binDir.absolutePath}")
+        }
+
+        def runTool = { List<String> cmd, String label ->
+            def pb = new ProcessBuilder(cmd).redirectErrorStream(true)
+            def proc = pb.start()
+            def output = proc.inputStream.getText("UTF-8")
+            int rc = proc.waitFor()
+            if (rc != 0) {
+                throw new GradleException("${label} failed (exit ${rc}):\n${output}")
+            }
+        }
+
+        def outHost = new File(arm64Out, "libdotnethost.so")
+        runTool([
+                clang.absolutePath,
+                "-O2", "-fPIE", "-pie",
+                "-Wl,-z,max-page-size=16384",
+                launcherSrc.absolutePath,
+                "-o", outHost.absolutePath,
+                "-ldl"
+        ], "clang libdotnethost.so")
+
+        // 2. Extract patched ffmpeg and ffprobe from runtime-native.tar.xz without duplicating them in Git.
+        def tmpExtract = new File(buildDir, "tmp/nativeExecExtract")
+        if (tmpExtract.exists()) tmpExtract.deleteDir()
+        tmpExtract.mkdirs()
+        runTool([
+                "tar", "-xJf", runtimeArchive.absolutePath,
+                "-C", tmpExtract.absolutePath,
+                "opt/jellyfin/bin/ffmpeg",
+                "opt/jellyfin/bin/ffprobe"
+        ], "tar extract ffmpeg/ffprobe")
+        def verifyElf64 = { File f, String label ->
+            if (!f.isFile() || f.length() < 65536L) {
+                throw new GradleException("Missing or truncated extracted ${label}: ${f.absolutePath}")
+            }
+            def magic = new byte[6]
+            f.withInputStream { it.read(magic) }
+            if (magic[0] != (byte) 0x7F || magic[1] != (byte) 'E' || magic[2] != (byte) 'L' || magic[3] != (byte) 'F' || magic[4] != (byte) 2 || magic[5] != (byte) 1) {
+                throw new GradleException("${label} is not a little-endian ELF64 binary: ${f.absolutePath}")
+            }
+        }
+        def extractedFfmpeg = new File(tmpExtract, "opt/jellyfin/bin/ffmpeg")
+        def extractedFfprobe = new File(tmpExtract, "opt/jellyfin/bin/ffprobe")
+        verifyElf64(extractedFfmpeg, "ffmpeg")
+        verifyElf64(extractedFfprobe, "ffprobe")
+
+        java.nio.file.Files.copy(extractedFfmpeg.toPath(), new File(arm64Out, "libffmpeg.so").toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        java.nio.file.Files.copy(extractedFfprobe.toPath(), new File(arm64Out, "libffprobe.so").toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        tmpExtract.deleteDir()
+        logger.lifecycle("[prepareNativeExecutables] Packaged libdotnethost.so (${outHost.length()} B), libffmpeg.so (${new File(arm64Out, 'libffmpeg.so').length()} B), libffprobe.so (${new File(arm64Out, 'libffprobe.so').length()} B) from NDK ${ndkDir.name}")
+    }
+}
+
+preBuild.dependsOn(tasks.named("prepareNativeExecutables"))
 
 def validateVersionName(String versionName) {
     // https://semver.org/spec/v2.0.0.html#is-there-a-suggested-regular-expression-regex-to-check-a-semver-string

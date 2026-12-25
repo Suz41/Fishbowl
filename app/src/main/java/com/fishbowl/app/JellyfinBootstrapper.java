@@ -107,10 +107,12 @@ public class JellyfinBootstrapper {
             InstallJournal.recoverIfNeeded(filesDir);
         }
         File marker = new File(filesDir, INITIALIZED_MARKER_FILE);
-        File jellyfinDll = new File(AppPaths.getPrefixDir(), "lib/jellyfin/jellyfin.dll");
-        File dotnetBin = new File(AppPaths.getPrefixDir(), "lib/dotnet/dotnet");
-        File ffmpegBin = new File(AppPaths.getPrefixDir(), "opt/jellyfin/bin/ffmpeg");
-        boolean ready = marker.exists() && jellyfinDll.exists() && dotnetBin.exists() && ffmpegBin.exists();
+        File prefixDir = AppPaths.getPrefixDir();
+        File nativeDir = com.fishbowl.app.core.NativeExecutables.nativeLibraryDir(context);
+        File jellyfinDll = new File(prefixDir, "lib/jellyfin/jellyfin.dll");
+        boolean dotnetOk = com.fishbowl.app.core.NativeExecutables.isDotnetRuntimePresent(nativeDir, prefixDir);
+        File ffmpegBin = com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(context, prefixDir);
+        boolean ready = marker.exists() && jellyfinDll.exists() && dotnetOk && ffmpegBin.exists();
         if (ready) {
             isInitializedCached = true;
         }

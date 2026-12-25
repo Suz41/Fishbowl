@@ -87,7 +87,7 @@ public class AppPathsAndBootstrapperTest {
         assertTrue(new File(AppPaths.getJellyfinLibDir(), "").mkdirs());
         assertTrue(new File(AppPaths.getJellyfinLibDir(), "jellyfin.dll").createNewFile());
         assertTrue(AppPaths.getDotnetBinary().getParentFile().mkdirs());
-        assertTrue(AppPaths.getDotnetBinary().createNewFile());
+        Files.write(AppPaths.getDotnetBinary().toPath(), new byte[]{0x7F, 'E', 'L', 'F'});
         assertTrue(AppPaths.getFfmpegBinary().getParentFile().mkdirs());
         assertTrue(AppPaths.getFfmpegBinary().createNewFile());
 

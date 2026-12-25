@@ -512,7 +512,7 @@ object StagedInstall {
         if (runProcessSmokeCheck && isAndroidArm64Runtime()) {
             callback?.onProgress("Running binary smoke verification...", 92)
             val tSmoke0 = System.nanoTime()
-            val smoke = ElfCheck.runSmokeChecks(tx.stageDir)
+            val smoke = ElfCheck.runSmokeChecks(tx.stageDir, 10L, nativeLibDir)
             smokeMs = (System.nanoTime() - tSmoke0) / 1_000_000L
             if (!smoke.success) {
                 val err = "Runtime smoke check failed (${smoke.message})"
@@ -585,6 +585,7 @@ object StagedInstall {
         val swapMs = (System.nanoTime() - tSwap0) / 1_000_000L
 
         RuntimePackageStore.writeInstalledManifest(manifest)
+        com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(nativeLibDir, tx.livePrefix)
         runCatching { File(tx.filesDir, INITIALIZED_MARKER_FILE).createNewFile() }
 
         val deferCleanup = keepBackupUntilReadinessVerified && hadHealthyBackup && tx.backupDir.exists()

@@ -249,7 +249,8 @@ public final class PerformanceSampler {
                     if (count <= 0) continue;
                     int end = 0;
                     while (end < count && buffer[end] != 0) end++;
-                    if (!binary.equals(new String(buffer, 0, end, StandardCharsets.UTF_8))) continue;
+                    String arg0 = new String(buffer, 0, end, StandardCharsets.UTF_8);
+                    if (!binary.equals(arg0) && !arg0.endsWith("/libffmpeg.so")) continue;
                 }
                 result.put(process(pid, current));
             } catch (Exception ignored) {}

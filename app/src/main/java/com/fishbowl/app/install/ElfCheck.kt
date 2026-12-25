@@ -366,9 +366,18 @@ object ElfCheck {
      */
     @JvmStatic
     @JvmOverloads
-    fun runSmokeChecks(prefixRoot: File, timeoutSeconds: Long = 10L): SmokeResult {
-        val ffmpegBin = File(prefixRoot, "opt/jellyfin/bin/ffmpeg")
-        val dotnetBin = File(prefixRoot, "lib/dotnet/dotnet")
+    fun runSmokeChecks(
+        prefixRoot: File,
+        timeoutSeconds: Long = 10L,
+        nativeLibraryDir: File? = null
+    ): SmokeResult {
+        val ffmpegBin = com.fishbowl.app.core.NativeExecutables.resolveFfmpegLibraryBinary(nativeLibraryDir)
+            ?: File(prefixRoot, "opt/jellyfin/bin/ffmpeg")
+        val dotnetHost = com.fishbowl.app.core.NativeExecutables.resolveDotnetHostBinary(nativeLibraryDir)
+        val hostfxr = com.fishbowl.app.core.NativeExecutables.resolveHostFxrLibrary(prefixRoot)
+        val jellyfinDll = File(prefixRoot, "lib/jellyfin/jellyfin.dll")
+        val dotnetRoot = File(prefixRoot, "lib/dotnet")
+        val dotnetBin = File(dotnetRoot, "dotnet")
         val ldPath = listOf(
             File(prefixRoot, "lib").absolutePath,
             File(prefixRoot, "opt/jellyfin/lib").absolutePath
@@ -380,7 +389,16 @@ object ElfCheck {
                 runBinaryCheck(ffmpegBin, listOf("-version"), ldPath, timeoutSeconds)
             }
             val f2: Future<Boolean> = pool.submit<Boolean> {
-                runBinaryCheck(dotnetBin, listOf("--info"), ldPath, timeoutSeconds)
+                if (dotnetHost != null && hostfxr != null && jellyfinDll.isFile) {
+                    runBinaryCheck(
+                        dotnetHost,
+                        listOf(dotnetRoot.absolutePath, hostfxr.absolutePath, jellyfinDll.absolutePath, "--version"),
+                        ldPath,
+                        timeoutSeconds
+                    )
+                } else {
+                    runBinaryCheck(dotnetBin, listOf("--info"), ldPath, timeoutSeconds)
+                }
             }
             val ffmpegOk = runCatching { f1.get(timeoutSeconds + 2L, TimeUnit.SECONDS) }.getOrDefault(false)
             val dotnetOk = runCatching { f2.get(timeoutSeconds + 2L, TimeUnit.SECONDS) }.getOrDefault(false)

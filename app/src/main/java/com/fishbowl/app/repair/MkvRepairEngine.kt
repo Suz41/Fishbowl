@@ -245,6 +245,22 @@ object MkvRepairEngine {
     }
 
     @JvmStatic
+    fun resolveFFmpegBinary(context: Context?): File {
+        val prefix = AppPaths.prefixDir
+        val resolved = com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(context, prefix)
+        if (resolved.exists()) return resolved
+        return resolveFFmpegBinary()
+    }
+
+    @JvmStatic
+    fun resolveFFprobeBinary(context: Context?): File {
+        val prefix = AppPaths.prefixDir
+        val resolved = com.fishbowl.app.core.NativeExecutables.resolveFfprobeExecutable(context, prefix)
+        if (resolved.exists()) return resolved
+        return resolveFFprobeBinary()
+    }
+
+    @JvmStatic
     fun resolveFFprobeBinary(): File {
         val ffmpeg = resolveFFmpegBinary()
         val sibling = ffmpeg.parentFile?.let { File(it, "ffprobe") }

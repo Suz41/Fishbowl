@@ -126,7 +126,7 @@ public final class BenchmarkRunner {
             String unsafe = unsafeReason(context);
             if (unsafe != null) { result.status = unsafe; return result; }
             List<String> command = new ArrayList<>();
-            command.add(AppPaths.getFfmpegBinary().getAbsolutePath());
+            command.add(com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(context, AppPaths.getPrefixDir()).getAbsolutePath());
             command.addAll(args);
             ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
             NativeRuntimeEnvironment.apply(builder.environment(), AppPaths.getPrefixDir(), true);
