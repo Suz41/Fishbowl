@@ -93,6 +93,12 @@ public class JellyfinServerService extends Service implements JellyfinController
             updateNotificationState();
         }
     }
+    private static volatile int activePlaybackSessionCount = 0;
+
+    public static int getActivePlaybackSessionCount() {
+        return activePlaybackSessionCount;
+    }
+
     private volatile java.util.List<com.fishbowl.app.devices.PlaybackSession> activePlaybackSessions = java.util.Collections.emptyList();
     private volatile String notifAnchorKey = "";
     private volatile long notifAnchorTicks = 0L;
@@ -132,6 +138,7 @@ public class JellyfinServerService extends Service implements JellyfinController
         public void run() {
             if (!playbackMonitorActive || controller == null || !controller.isRunning()) {
                 activePlaybackSessions = java.util.Collections.emptyList();
+                activePlaybackSessionCount = 0;
                 cancelLegacyPlaybackNotification();
                 return;
             }
@@ -1080,6 +1087,10 @@ public class JellyfinServerService extends Service implements JellyfinController
                 if (activeTranscodes > 0 && JellyfinEncodingConfig.isActiveEngineHw(getApplicationContext())) {
                     com.fishbowl.app.diagnostics.TranscodeLogTracker.scanIfDue(getApplicationContext(), false);
                 }
+                if (JellyfinEncodingConfig.isPendingSoftwareRestart(getApplicationContext())) {
+                    JellyfinEncodingConfig.retryPendingSoftwareFallbackIfNeeded(
+                            getApplicationContext(), activePlaybackSessionCount, activeTranscodes, System.currentTimeMillis());
+                }
                 JellyfinEncodingConfig.evaluateAutoShift(getApplicationContext(), activeTranscodes,
                         thermal, ram.getTotalBytes(), ram.getAvailBytes(), lowMemory, System.currentTimeMillis());
                 boolean suppressed = HostMaintenance.underPressure();
@@ -1134,6 +1145,7 @@ public class JellyfinServerService extends Service implements JellyfinController
             }
             if (destroyed || !playbackMonitorActive || !controller.isRunning()) return;
             hasActive = !active.isEmpty();
+            activePlaybackSessionCount = active.size();
             long pollNowElapsed = android.os.SystemClock.elapsedRealtime();
             if (hasActive) {
                 idleSinceElapsedMs = 0L;

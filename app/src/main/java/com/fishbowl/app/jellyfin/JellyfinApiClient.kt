@@ -2008,6 +2008,140 @@ object JellyfinApiClient {
         }
     }
 
+    @JvmStatic
+    fun getEncodingConfiguration(context: Context?): ApiResult<JSONObject> {
+        return executeAuthenticated(context, "GET", "/System/Configuration/encoding", null) { body ->
+            if (body.isBlank()) throw IllegalStateException("Empty encoding configuration response")
+            JSONObject(body)
+        }
+    }
+
+    /**
+     * Patches only Jellyfin hardware-acceleration fields in an existing EncodingOptions JSON
+     * payload so every unrelated field (tonemapping, CRF, presets, fonts, queues, extensions,
+     * seek strategy) is preserved verbatim.
+     */
+    @JvmStatic
+    fun patchEncodingJsonForMode(
+        currentJson: JSONObject,
+        hwAccelType: String,
+        enableHardwareEncoding: Boolean,
+        allowHevcEncoding: Boolean,
+        allowAv1Encoding: Boolean
+    ): JSONObject {
+        val patched = JSONObject(currentJson.toString())
+        patched.put("HardwareAccelerationType", hwAccelType)
+        patched.put("EnableHardwareEncoding", enableHardwareEncoding)
+        patched.put("AllowHevcEncoding", allowHevcEncoding)
+        patched.put("AllowAv1Encoding", allowAv1Encoding)
+        return patched
+    }
+
+    @JvmStatic
+    fun patchEncodingJsonForSoftwareFallback(currentJson: JSONObject): JSONObject {
+        return patchEncodingJsonForMode(
+            currentJson = currentJson,
+            hwAccelType = "none",
+            enableHardwareEncoding = false,
+            allowHevcEncoding = false,
+            allowAv1Encoding = false
+        )
+    }
+
+    /**
+     * Applies updated encoding fields to the running Jellyfin instance via authenticated
+     * GET -> patch -> POST /System/Configuration/encoding -> GET readback verification.
+     * Avoids restarting the server and never interrupts healthy clients.
+     */
+    @JvmStatic
+    fun applyLiveEncodingMode(
+        context: Context?,
+        hwAccelType: String,
+        enableHardwareEncoding: Boolean,
+        allowHevcEncoding: Boolean,
+        allowAv1Encoding: Boolean
+    ): ApiResult<Boolean> {
+        val current = getEncodingConfiguration(context)
+        if (!current.success || current.data == null) {
+            return ApiResult(
+                success = false,
+                statusCode = current.statusCode,
+                authStatus = current.authStatus,
+                data = false,
+                errorMessage = current.errorMessage.ifEmpty { "Could not read live encoding config." }
+            )
+        }
+
+        val curType = current.data.optString("HardwareAccelerationType", "")
+        val curHwEnc = current.data.optBoolean("EnableHardwareEncoding", false)
+        val curHevc = current.data.optBoolean("AllowHevcEncoding", false)
+        val curAv1 = current.data.optBoolean("AllowAv1Encoding", false)
+        if (curType.equals(hwAccelType, ignoreCase = true)
+            && curHwEnc == enableHardwareEncoding
+            && curHevc == allowHevcEncoding
+            && curAv1 == allowAv1Encoding
+        ) {
+            return ApiResult(true, current.statusCode, AuthStatus.READY, true)
+        }
+
+        val patched = patchEncodingJsonForMode(
+            current.data, hwAccelType, enableHardwareEncoding, allowHevcEncoding, allowAv1Encoding
+        )
+        val post = executeAuthenticated(
+            context, "POST", "/System/Configuration/encoding", patched.toString()
+        ) { true }
+        if (!post.success) {
+            return ApiResult(
+                success = false,
+                statusCode = post.statusCode,
+                authStatus = post.authStatus,
+                data = false,
+                errorMessage = post.errorMessage.ifEmpty { "Failed to apply live encoding config." }
+            )
+        }
+
+        val verify = getEncodingConfiguration(context)
+        if (!verify.success || verify.data == null) {
+            return ApiResult(
+                success = false,
+                statusCode = verify.statusCode,
+                authStatus = verify.authStatus,
+                data = false,
+                errorMessage = verify.errorMessage.ifEmpty { "Live encoding config readback failed." }
+            )
+        }
+        val appliedType = verify.data.optString("HardwareAccelerationType", "")
+        val appliedHwEnc = verify.data.optBoolean("EnableHardwareEncoding", true)
+        val appliedHevc = verify.data.optBoolean("AllowHevcEncoding", true)
+        val appliedAv1 = verify.data.optBoolean("AllowAv1Encoding", true)
+        val matched = appliedType.equals(hwAccelType, ignoreCase = true)
+            && appliedHwEnc == enableHardwareEncoding
+            && appliedHevc == allowHevcEncoding
+            && appliedAv1 == allowAv1Encoding
+        return if (matched) {
+            ApiResult(true, verify.statusCode, AuthStatus.READY, true)
+        } else {
+            ApiResult(
+                success = false,
+                statusCode = verify.statusCode,
+                authStatus = AuthStatus.FAILED,
+                data = false,
+                errorMessage = "Readback mismatch: type=$appliedType hwEnc=$appliedHwEnc"
+            )
+        }
+    }
+
+    @JvmStatic
+    fun applyLiveSoftwareEncodingFallback(context: Context?): ApiResult<Boolean> {
+        return applyLiveEncodingMode(
+            context = context,
+            hwAccelType = "none",
+            enableHardwareEncoding = false,
+            allowHevcEncoding = false,
+            allowAv1Encoding = false
+        )
+    }
+
     private fun <T> executeAuthenticated(
         context: Context?,
         method: String,

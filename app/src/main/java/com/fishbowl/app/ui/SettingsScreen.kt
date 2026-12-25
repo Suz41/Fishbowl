@@ -810,15 +810,44 @@ class SettingsScreen(
         if (targetMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_SW) {
             com.fishbowl.app.JellyfinEncodingConfig.setManualSoftwareMode(appCtx)
             refreshResourceSummary()
-            Toast.makeText(activity, "Switched to manual SW mode.", Toast.LENGTH_SHORT).show()
+            if (controller?.isRunning == true) {
+                bgExecutor.execute {
+                    val liveOk = com.fishbowl.app.JellyfinEncodingConfig.syncLiveModeIfRunning(
+                        appCtx, com.fishbowl.app.JellyfinEncodingConfig.HW_ACCEL_NONE, false, false, false
+                    )
+                    activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        refreshResourceSummary()
+                        val msg = if (liveOk) "Switched to manual SW mode (live)." else "Switched to manual SW mode (restart to apply)."
+                        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } else {
+                Toast.makeText(activity, "Switched to manual SW mode.", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         val wasEnvReady = com.fishbowl.app.JellyfinEncodingConfig.isOptInMediaCodecActive(appCtx)
         if (com.fishbowl.app.JellyfinEncodingConfig.isVerifiedForCurrentFfmpeg(appCtx)) {
             com.fishbowl.app.JellyfinEncodingConfig.setShiftModeWithVerified(appCtx, targetMode, null)
             refreshResourceSummary()
-            val restartHint = if (!wasEnvReady && controller?.isRunning == true) " Restart server to activate HW." else ""
-            Toast.makeText(activity, "Mode set to ${targetMode.uppercase(java.util.Locale.ROOT)}.$restartHint", Toast.LENGTH_LONG).show()
+            if (wasEnvReady && controller?.isRunning == true) {
+                bgExecutor.execute {
+                    val enc = com.fishbowl.app.JellyfinEncodingConfig.loadEncodingConfig(appCtx)
+                    val liveOk = com.fishbowl.app.JellyfinEncodingConfig.syncLiveModeIfRunning(
+                        appCtx, enc.hardwareAccelerationType, enc.enableHardwareEncoding, enc.allowHevcEncoding, enc.allowAv1Encoding
+                    )
+                    activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        refreshResourceSummary()
+                        val hint = if (liveOk) " (live)" else " Restart server to activate HW."
+                        Toast.makeText(activity, "Mode set to ${targetMode.uppercase(java.util.Locale.ROOT)}.$hint", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } else {
+                val restartHint = if (!wasEnvReady && controller?.isRunning == true) " Restart server to activate HW." else ""
+                Toast.makeText(activity, "Mode set to ${targetMode.uppercase(java.util.Locale.ROOT)}.$restartHint", Toast.LENGTH_LONG).show()
+            }
             return
         }
         shiftVerifyBusy = true
@@ -862,6 +891,10 @@ class SettingsScreen(
         ) && com.fishbowl.app.JellyfinEncodingConfig.isOptInMediaCodecActive(appCtx)
         val lastNote = com.fishbowl.app.JellyfinEncodingConfig.getLastShiftNote(appCtx)
         val lastFallback = com.fishbowl.app.JellyfinEncodingConfig.getLastHwFallbackReason(appCtx)
+        val applyLabel = com.fishbowl.app.JellyfinEncodingConfig.formatFallbackApplyLabel(
+            com.fishbowl.app.JellyfinEncodingConfig.getRuntimeApplyState(appCtx)
+        )
+        val pendingSwRestart = com.fishbowl.app.JellyfinEncodingConfig.isPendingSoftwareRestart(appCtx)
         hwAccelStatusTv?.text = buildString {
             when {
                 !backendOk -> append("Backend not installed · Software only")
@@ -879,11 +912,14 @@ class SettingsScreen(
                 }
                 else -> append("Manual SW · VP9/AV1/HDR always stay on software")
             }
-            if (lastNote.isNotEmpty() && shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_AUTO) {
+            if (lastNote.isNotEmpty() && (shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_AUTO || lastFallback.isNotEmpty())) {
                 append("\n").append(lastNote)
             }
             if (lastFallback.isNotEmpty()) {
                 append("\nLast auto-fallback: ").append(lastFallback)
+                if (applyLabel.isNotEmpty()) append(" [").append(applyLabel).append("]")
+            } else if (pendingSwRestart && applyLabel.isNotEmpty()) {
+                append("\nRuntime apply: ").append(applyLabel)
             }
         }
         styleShiftPill(shiftAutoBtn, shiftMode == com.fishbowl.app.JellyfinEncodingConfig.SHIFT_AUTO, backendOk)

@@ -183,4 +183,76 @@ public class JellyfinEncodingConfigTest {
         assertTrue(merged.contains("<EncoderAppPathDisplay>/data/user/0/com.fishbowl.app/files/usr/opt/jellyfin/bin/ffmpeg</EncoderAppPathDisplay>"));
         assertTrue(merged.contains("<string>mkv</string>"));
     }
+
+    @Test
+    public void fallbackShiftModeAndApplyActionGuardRestartsAndClients() {
+        assertEquals("auto", JellyfinEncodingConfig.resolveFallbackShiftMode("auto"));
+        assertEquals("sw", JellyfinEncodingConfig.resolveFallbackShiftMode("hw"));
+        assertEquals("sw", JellyfinEncodingConfig.resolveFallbackShiftMode("sw"));
+
+        assertEquals("AUTO → SW", JellyfinEncodingConfig.formatEngineBadge(
+                JellyfinEncodingConfig.resolveFallbackShiftMode("auto"), "none"));
+        assertEquals("SW", JellyfinEncodingConfig.formatEngineBadge(
+                JellyfinEncodingConfig.resolveFallbackShiftMode("hw"), "none"));
+
+        long t0 = 1_000_000_000L;
+        assertEquals(JellyfinEncodingConfig.FallbackApplyAction.APPLIED_OFFLINE,
+                JellyfinEncodingConfig.decideFallbackApplyAction(false, false, 0, t0, 0L, 0, 0L));
+        assertEquals(JellyfinEncodingConfig.FallbackApplyAction.APPLIED_LIVE,
+                JellyfinEncodingConfig.decideFallbackApplyAction(true, true, 3, t0, t0 - 1000L, 5, t0));
+        assertEquals(JellyfinEncodingConfig.FallbackApplyAction.DEFERRED_ACTIVE_CLIENTS,
+                JellyfinEncodingConfig.decideFallbackApplyAction(true, false, 1, t0, 0L, 0, 0L));
+        assertEquals(JellyfinEncodingConfig.FallbackApplyAction.RESTART_NOW,
+                JellyfinEncodingConfig.decideFallbackApplyAction(true, false, 0, t0, 0L, 0, 0L));
+        // Cooldown blocks rapid repeated restart even with zero active clients.
+        assertEquals(JellyfinEncodingConfig.FallbackApplyAction.SKIPPED_LOOP_GUARD,
+                JellyfinEncodingConfig.decideFallbackApplyAction(
+                        true, false, 0, t0 + 60_000L, t0, 1, t0));
+        // Hourly cap blocks third restart within the same 60-minute window.
+        assertEquals(JellyfinEncodingConfig.FallbackApplyAction.SKIPPED_LOOP_GUARD,
+                JellyfinEncodingConfig.decideFallbackApplyAction(
+                        true, false, 0, t0 + 20L * 60_000L, t0, 2, t0));
+        // After the 60-minute window resets, restart is allowed again when idle.
+        assertEquals(JellyfinEncodingConfig.FallbackApplyAction.RESTART_NOW,
+                JellyfinEncodingConfig.decideFallbackApplyAction(
+                        true, false, 0, t0 + 61L * 60_000L, t0, 2, t0));
+
+        assertEquals("applied live", JellyfinEncodingConfig.formatFallbackApplyLabel(JellyfinEncodingConfig.APPLY_LIVE));
+        assertEquals("pending restart (active playback)", JellyfinEncodingConfig.formatFallbackApplyLabel(JellyfinEncodingConfig.APPLY_DEFERRED));
+        assertEquals("pending restart (loop guard)", JellyfinEncodingConfig.formatFallbackApplyLabel(JellyfinEncodingConfig.APPLY_SKIPPED_LOOP));
+    }
+
+    @Test
+    public void patchEncodingJsonForSoftwareFallbackPreservesUnrelatedFields() throws Exception {
+        org.json.JSONObject input = new org.json.JSONObject()
+                .put("HardwareAccelerationType", "mediacodec")
+                .put("EnableHardwareEncoding", true)
+                .put("AllowHevcEncoding", true)
+                .put("AllowAv1Encoding", true)
+                .put("TonemappingAlgorithm", "bt2390")
+                .put("H264Crf", 23)
+                .put("H265Crf", 28)
+                .put("EncoderPreset", "auto")
+                .put("FallbackFontPath", "/system/fonts")
+                .put("HlsAudioSeekStrategy", "TrimCopiedAudio")
+                .put("AllowOnDemandMetadataBasedKeyframeExtractionForExtensions",
+                        new org.json.JSONArray().put("mkv"));
+
+        org.json.JSONObject patched = com.fishbowl.app.jellyfin.JellyfinApiClient
+                .patchEncodingJsonForSoftwareFallback(input);
+
+        assertEquals("none", patched.getString("HardwareAccelerationType"));
+        assertFalse(patched.getBoolean("EnableHardwareEncoding"));
+        assertFalse(patched.getBoolean("AllowHevcEncoding"));
+        assertFalse(patched.getBoolean("AllowAv1Encoding"));
+        assertEquals("bt2390", patched.getString("TonemappingAlgorithm"));
+        assertEquals(23, patched.getInt("H264Crf"));
+        assertEquals(28, patched.getInt("H265Crf"));
+        assertEquals("auto", patched.getString("EncoderPreset"));
+        assertEquals("/system/fonts", patched.getString("FallbackFontPath"));
+        assertEquals("TrimCopiedAudio", patched.getString("HlsAudioSeekStrategy"));
+        assertEquals("mkv", patched.getJSONArray("AllowOnDemandMetadataBasedKeyframeExtractionForExtensions").getString(0));
+        // Input object must remain unmutated.
+        assertEquals("mediacodec", input.getString("HardwareAccelerationType"));
+    }
 }

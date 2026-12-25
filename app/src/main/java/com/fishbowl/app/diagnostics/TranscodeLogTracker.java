@@ -33,7 +33,8 @@ import java.util.regex.Pattern;
 public final class TranscodeLogTracker {
     private static final int MAX_FFMPEG_FILES = 12;
     private static final int MAX_HEAD_BYTES = 64 * 1024;
-    private static final int MAX_TAIL_BYTES = 4 * 1024;
+    private static final int MAX_TAIL_BYTES = 16 * 1024;
+    private static final int MAX_STALL_VERIFY_BYTES = 4 * 1024 * 1024;
     private static final int MAX_SERVER_LOG_TAIL_BYTES = 256 * 1024;
     private static final long SCAN_COOLDOWN_MS = 15_000L;
     private static final long IDLE_SCREEN_OFF_COOLDOWN_MS = 60_000L;
@@ -146,6 +147,15 @@ public final class TranscodeLogTracker {
             String tail = readSlice(f, tailOffset, MAX_TAIL_BYTES);
             JSONObject parsed = parseFfmpegLog(f.getName(), f.lastModified(), f.length(), head, tail);
             if (parsed != null) {
+                if ("mediacodec_hls_no_segments".equals(parsed.optString("failureCategory"))) {
+                    HlsJobScope scope = extractHlsJobScope(extractCommandLine(head));
+                    if (hasJobMediaSegmentBeforeQuitInFile(f, scope.segmentPrefix, scope.initFilename)) {
+                        DiagnosticHistory.put(parsed, "exitStatus", "graceful_stop_unconfirmed");
+                        parsed.remove("failureCategory");
+                        DiagnosticHistory.put(parsed, "openedSegmentsTail",
+                                Math.max(1, parsed.optInt("openedSegmentsTail", 0)));
+                    }
+                }
                 DiagnosticHistory.put(parsed, "dedupKey", dedupKey);
                 DiagnosticHistory.event(context, parsed);
                 String failedHwCodec = detectFailedMediaCodec(parsed);
@@ -243,6 +253,7 @@ public final class TranscodeLogTracker {
         String audioChannels = extractFlag(afterInput, "-ac");
         String audioBitrate = formatBitrate(extractFlag(afterInput, "-ab", "-b:a"));
         String hlsTime = extractFlag(afterInput, "-hls_time");
+        HlsJobScope hlsScope = extractHlsJobScope(cmdLine);
         List<Integer> mappedIndices = extractMappedIndices(afterInput);
 
         String sourceVideoCodec = "";
@@ -279,8 +290,8 @@ public final class TranscodeLogTracker {
         Double speedX = BenchmarkRunner.lastNumber(safeTail, "speed");
         Double fps = BenchmarkRunner.lastNumber(safeTail, "fps");
         Double frames = BenchmarkRunner.lastNumber(safeTail, "frame");
-        int openedSegments = countOpenedSegments(safeTail);
-        int openedBeforeQuit = countOpenedSegmentsBeforeQuit(safeTail);
+        int openedSegments = countOpenedSegments(safeTail, hlsScope.segmentPrefix, hlsScope.initFilename);
+        int openedBeforeQuit = countOpenedSegmentsBeforeQuit(safeTail, hlsScope.segmentPrefix, hlsScope.initFilename);
         boolean hlsNoSegments = isMediaCodecHlsStall(vcodec, hlsTime, frames, openedSegments, openedBeforeQuit, gracefulQuit, hasError);
 
         String jobClass = classifyJob(vcodec, acodec, hasError);
@@ -362,15 +373,127 @@ public final class TranscodeLogTracker {
         return count;
     }
 
+    static final class HlsJobScope {
+        final String segmentPrefix;
+        final String initFilename;
+
+        HlsJobScope(String segmentPrefix, String initFilename) {
+            this.segmentPrefix = segmentPrefix == null ? "" : segmentPrefix;
+            this.initFilename = initFilename == null ? "" : initFilename;
+        }
+    }
+
+    private static String extractCommandLine(String head) {
+        if (head == null || head.isEmpty()) return "";
+        String[] lines = head.split("\n");
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (line.contains("ffmpeg") && line.contains(" -i ")) {
+                return line;
+            }
+        }
+        return "";
+    }
+
+    static HlsJobScope extractHlsJobScope(String cmdLine) {
+        if (cmdLine == null || cmdLine.isEmpty()) return new HlsJobScope("", "");
+        int inputSplit = cmdLine.indexOf(" -i ");
+        String afterInput = inputSplit > 0 ? cmdLine.substring(inputSplit) : cmdLine;
+        String segPattern = extractQuotedFlag(afterInput, "-hls_segment_filename");
+        String prefix = "";
+        if (!segPattern.isEmpty()) {
+            String normalized = normalizePath(segPattern);
+            int pct = normalized.indexOf('%');
+            if (pct > 0) {
+                prefix = normalized.substring(0, pct);
+            } else {
+                int dot = normalized.lastIndexOf('.');
+                prefix = dot > normalized.lastIndexOf('/') ? normalized.substring(0, dot) : normalized;
+            }
+        } else {
+            String playlist = extractQuotedFlag(afterInput, "-y");
+            if (playlist.isEmpty()) {
+                Matcher m = Pattern.compile("\"([^\"]+\\.m3u8)\"|(\\S+\\.m3u8)", Pattern.CASE_INSENSITIVE)
+                        .matcher(afterInput);
+                if (m.find()) {
+                    playlist = m.group(1) != null ? m.group(1) : m.group(2);
+                }
+            }
+            if (!playlist.isEmpty()) {
+                String normalized = normalizePath(playlist);
+                if (normalized.endsWith(".m3u8") && normalized.indexOf('/') >= 0) {
+                    prefix = normalized.substring(0, normalized.length() - 5);
+                }
+            }
+        }
+        String initFlag = extractQuotedFlag(afterInput, "-hls_fmp4_init_filename");
+        String initBase = initFlag.isEmpty() ? "" : baseName(normalizePath(initFlag));
+        return new HlsJobScope(prefix, initBase);
+    }
+
+    static boolean isMediaSegmentPath(String rawPath, String segmentPrefix, String initFilename) {
+        if (rawPath == null || rawPath.isEmpty()) return false;
+        String path = normalizePath(rawPath);
+        String prefix = segmentPrefix == null ? "" : normalizePath(segmentPrefix);
+        String initBase = initFilename == null ? "" : baseName(normalizePath(initFilename));
+        String fileName = baseName(path);
+
+        String ext;
+        if (path.endsWith(".ts")) {
+            ext = ".ts";
+        } else if (path.endsWith(".m4s")) {
+            ext = ".m4s";
+        } else if (path.endsWith(".mp4")) {
+            ext = ".mp4";
+        } else {
+            return false;
+        }
+
+        if (!initBase.isEmpty() && fileName.equals(initBase)) {
+            return false;
+        }
+        if (".mp4".equals(ext) && (fileName.endsWith("-1.mp4")
+                || "init.mp4".equals(fileName)
+                || fileName.endsWith("_init.mp4")
+                || fileName.endsWith("-init.mp4"))) {
+            return false;
+        }
+
+        if (!prefix.isEmpty()) {
+            if (!path.startsWith(prefix)) {
+                return false;
+            }
+            String remainder = path.substring(prefix.length());
+            if (!remainder.endsWith(ext)) {
+                return false;
+            }
+            String indexPart = remainder.substring(0, remainder.length() - ext.length());
+            if (indexPart.isEmpty()) {
+                return false;
+            }
+            for (int i = 0; i < indexPart.length(); i++) {
+                char c = indexPart.charAt(i);
+                if (c < '0' || c > '9') {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     static int countOpenedSegments(String tailText) {
+        return countOpenedSegments(tailText, "", "");
+    }
+
+    static int countOpenedSegments(String tailText, String segmentPrefix, String initFilename) {
         if (tailText == null || tailText.isEmpty()) return 0;
         int count = 0;
         int idx = 0;
         while ((idx = tailText.indexOf("Opening '", idx)) != -1) {
             int end = tailText.indexOf("' for writing", idx);
             if (end != -1) {
-                String path = tailText.substring(idx + 9, end).toLowerCase(Locale.US);
-                if (path.endsWith(".ts") || path.endsWith(".m4s")) {
+                String path = tailText.substring(idx + 9, end);
+                if (isMediaSegmentPath(path, segmentPrefix, initFilename)) {
                     count++;
                 }
             }
@@ -380,10 +503,114 @@ public final class TranscodeLogTracker {
     }
 
     static int countOpenedSegmentsBeforeQuit(String tailText) {
+        return countOpenedSegmentsBeforeQuit(tailText, "", "");
+    }
+
+    static int countOpenedSegmentsBeforeQuit(String tailText, String segmentPrefix, String initFilename) {
         if (tailText == null || tailText.isEmpty()) return 0;
         int quitIdx = tailText.indexOf("[q] command received");
         String beforeQuit = quitIdx >= 0 ? tailText.substring(0, quitIdx) : tailText;
-        return countOpenedSegments(beforeQuit);
+        return countOpenedSegments(beforeQuit, segmentPrefix, initFilename);
+    }
+
+    static boolean hasJobMediaSegmentBeforeQuitInFile(File file, String segmentPrefix, String initFilename) {
+        if (file == null || !file.isFile() || file.length() <= 0L) return false;
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line;
+            long readBytes = 0L;
+            while ((line = reader.readLine()) != null) {
+                readBytes += line.length() + 1L;
+                if (readBytes > MAX_STALL_VERIFY_BYTES) break;
+                int quitIdx = line.indexOf("[q] command received");
+                String slice = quitIdx >= 0 ? line.substring(0, quitIdx) : line;
+                if (countOpenedSegments(slice, segmentPrefix, initFilename) > 0) {
+                    return true;
+                }
+                if (quitIdx >= 0) {
+                    return false;
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    private static String normalizePath(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'"))) {
+            if (s.length() >= 2) s = s.substring(1, s.length() - 1);
+        }
+        return s.replace('\\', '/').toLowerCase(Locale.US);
+    }
+
+    private static String baseName(String normalizedPath) {
+        int slash = normalizedPath.lastIndexOf('/');
+        return slash >= 0 ? normalizedPath.substring(slash + 1) : normalizedPath;
+    }
+
+    private static String extractQuotedFlag(String cmdLine, String flag) {
+        if (cmdLine == null || cmdLine.isEmpty() || flag == null || flag.isEmpty()) return "";
+        int pos = 0;
+        int len = cmdLine.length();
+        while (pos < len) {
+            while (pos < len && Character.isWhitespace(cmdLine.charAt(pos))) pos++;
+            if (pos >= len) break;
+            String token = readNextToken(cmdLine, pos);
+            int nextPos = skipNextToken(cmdLine, pos);
+            if (flag.equals(token) && nextPos < len) {
+                int valStart = nextPos;
+                while (valStart < len && Character.isWhitespace(cmdLine.charAt(valStart))) valStart++;
+                if (valStart < len) {
+                    String val = readNextToken(cmdLine, valStart);
+                    if (!val.startsWith("-")) return val;
+                }
+            }
+            pos = nextPos;
+        }
+        return "";
+    }
+
+    private static String readNextToken(String s, int start) {
+        int i = start;
+        int len = s.length();
+        StringBuilder sb = new StringBuilder();
+        boolean inDouble = false;
+        boolean inSingle = false;
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c == '"' && !inSingle) {
+                inDouble = !inDouble;
+            } else if (c == '\'' && !inDouble) {
+                inSingle = !inSingle;
+            } else if (Character.isWhitespace(c) && !inDouble && !inSingle) {
+                break;
+            } else {
+                sb.append(c);
+            }
+            i++;
+        }
+        return sb.toString();
+    }
+
+    private static int skipNextToken(String s, int start) {
+        int i = start;
+        int len = s.length();
+        boolean inDouble = false;
+        boolean inSingle = false;
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c == '"' && !inSingle) {
+                inDouble = !inDouble;
+            } else if (c == '\'' && !inDouble) {
+                inSingle = !inSingle;
+            } else if (Character.isWhitespace(c) && !inDouble && !inSingle) {
+                break;
+            }
+            i++;
+        }
+        return i;
     }
 
     static boolean isMediaCodecHlsStall(String vcodec, String hlsTimeSec, Double frames,

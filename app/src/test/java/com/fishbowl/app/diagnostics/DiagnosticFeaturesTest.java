@@ -382,6 +382,110 @@ public class DiagnosticFeaturesTest {
         assertTrue(TranscodeLogTracker.shouldTriggerFallbackForLog(500L, 0L));
     }
 
+    @Test public void recognizesFmp4Mp4AndM4sSegmentsScopedToJobWithoutFalseFallback() {
+        String prefix = "/data/data/com.fishbowl.app/files/home/.cache/jellyfin/transcodes/6fd8f3b55d4a78874629569b64d8e044";
+        String fmp4Head = "/data/user/0/com.fishbowl.app/files/usr/opt/jellyfin/bin/ffmpeg "
+                + "-c:v h264_mediacodec -ndk_codec 1 -i file:\"/storage/Movies/sample.mp4\" "
+                + "-codec:v:0 h264_mediacodec -b:v 4000000 -ndk_codec 1 -ndk_async 1 "
+                + "-f hls -hls_time 3 -hls_segment_type fmp4 "
+                + "-hls_fmp4_init_filename \"6fd8f3b55d4a78874629569b64d8e044-1.mp4\" "
+                + "-hls_segment_filename \"" + prefix + "%d.mp4\" "
+                + "-y \"" + prefix + ".m3u8\"\n";
+
+        // Healthy 5-min fMP4 job: init (-1.mp4) excluded, media segments 93..97.mp4 counted.
+        String fmp4HealthyTail = "[hls @ 0x1] Opening '" + prefix + "-1.mp4' for writing\n"
+                + "[hls @ 0x1] Opening '" + prefix + "93.mp4' for writing\n"
+                + "[hls @ 0x1] Opening '" + prefix + "97.mp4' for writing\n"
+                + "[q] command received. Exiting.\n"
+                + "frame= 7000 fps= 34 q=-0.0 Lsize=N/A time=00:04:51.16 speed=1.43x\n";
+        JSONObject healthyFmp4 = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-25_13-36-28_abc_111.log", 5000L, 65536L, fmp4Head, fmp4HealthyTail);
+        assertNotNull(healthyFmp4);
+        assertEquals("graceful_stop_unconfirmed", healthyFmp4.optString("exitStatus"));
+        assertEquals("", TranscodeLogTracker.detectFailedMediaCodec(healthyFmp4));
+        assertEquals(2, healthyFmp4.optInt("openedSegmentsTail"));
+
+        // Seek job starting at index 200: 208.mp4 counted before [q], no false fallback.
+        String seekTail = "[hls @ 0x1] Opening '" + prefix + "208.mp4' for writing\n"
+                + "[q] command received. Exiting.\n"
+                + "frame= 911 fps= 34 q=-0.0 Lsize=N/A time=00:00:37.49 speed=1.39x\n";
+        JSONObject healthySeek = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-25_13-39-52_abc_112.log", 5001L, 32768L, fmp4Head, seekTail);
+        assertNotNull(healthySeek);
+        assertEquals("graceful_stop_unconfirmed", healthySeek.optString("exitStatus"));
+        assertEquals("", TranscodeLogTracker.detectFailedMediaCodec(healthySeek));
+
+        // Genuine fMP4 stall: init (-1.mp4) and unrelated job segment before [q] MUST NOT mask 0 media segments!
+        String otherJobPrefix = "/data/data/com.fishbowl.app/files/home/.cache/jellyfin/transcodes/other999";
+        String stalledFmp4Tail = "[hls @ 0x1] Opening '" + prefix + "-1.mp4' for writing\n"
+                + "[hls @ 0x1] Opening '" + otherJobPrefix + "5.mp4' for writing\n"
+                + "[hls @ 0x1] Opening '" + prefix + "init.mp4' for writing\n"
+                + "[hls @ 0x1] Opening '" + prefix + "_init.mp4' for writing\n"
+                + "[q] command received. Exiting.\n"
+                + "[hls @ 0x1] Opening '" + prefix + "0.mp4' for writing\n"
+                + "frame= 420 fps= 34 q=-0.0 Lsize=N/A time=00:00:17.50 speed=1.39x\n";
+        JSONObject stalledFmp4 = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-25_14-00-00_abc_113.log", 5002L, 8192L, fmp4Head, stalledFmp4Tail);
+        assertNotNull(stalledFmp4);
+        assertEquals("error", stalledFmp4.optString("exitStatus"));
+        assertEquals("mediacodec_hls_no_segments", stalledFmp4.optString("failureCategory"));
+        assertEquals("h264_mediacodec", TranscodeLogTracker.detectFailedMediaCodec(stalledFmp4));
+        assertEquals(1, stalledFmp4.optInt("openedSegmentsTail"));
+
+        // Cancellation (<240 frames) and normal termination (no [q]) must NOT trigger fallback.
+        String cancelledTail = "[hls @ 0x1] Opening '" + prefix + "-1.mp4' for writing\n"
+                + "[q] command received. Exiting.\nframe= 120 speed=1.40x\n";
+        JSONObject cancelled = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-25_14-01-00_abc_114.log", 5003L, 4096L, fmp4Head, cancelledTail);
+        assertEquals("", TranscodeLogTracker.detectFailedMediaCodec(cancelled));
+
+        String normalEofTail = "[hls @ 0x1] Opening '" + prefix + "-1.mp4' for writing\n"
+                + "frame= 500 speed=1.40x\n";
+        JSONObject normalEof = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-25_14-02-00_abc_115.log", 5004L, 4096L, fmp4Head, normalEofTail);
+        assertEquals("", TranscodeLogTracker.detectFailedMediaCodec(normalEof));
+
+        // Preserve .ts and .m4s detection scoped to the job pattern.
+        String m4sHead = "/bin/ffmpeg -i file:\"x.mkv\" -codec:v:0 hevc_mediacodec -f hls -hls_time 3 "
+                + "-hls_segment_filename \"/cache/job_%03d.m4s\" -y \"/cache/job.m3u8\"\n";
+        String m4sTail = "[hls @ 0x1] Opening '/cache/job_000.m4s' for writing\n"
+                + "[hls @ 0x1] Opening '/cache/other_001.m4s' for writing\n"
+                + "[q] command received. Exiting.\nframe= 400 speed=1.50x\n";
+        JSONObject m4sOk = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-25_14-03-00_abc_116.log", 5005L, 4096L, m4sHead, m4sTail);
+        assertEquals("graceful_stop_unconfirmed", m4sOk.optString("exitStatus"));
+        assertEquals(1, m4sOk.optInt("openedSegmentsTail"));
+
+        // Direct path helper assertions.
+        assertTrue(TranscodeLogTracker.isMediaSegmentPath(prefix + "0.mp4", prefix, "6fd8f3b55d4a78874629569b64d8e044-1.mp4"));
+        assertFalse(TranscodeLogTracker.isMediaSegmentPath(prefix + "-1.mp4", prefix, "6fd8f3b55d4a78874629569b64d8e044-1.mp4"));
+        assertFalse(TranscodeLogTracker.isMediaSegmentPath(prefix + "0-init.mp4", prefix, ""));
+        assertFalse(TranscodeLogTracker.isMediaSegmentPath("/storage/Movies/sample.mp4", prefix, ""));
+        assertTrue(TranscodeLogTracker.isMediaSegmentPath("/cache/job_007.ts", "/cache/job_", ""));
+        assertFalse(TranscodeLogTracker.isMediaSegmentPath("/cache/job_abc.ts", "/cache/job_", ""));
+
+        // File-level verification: an early media segment pushed past the 16 KiB tail still prevents false fallback.
+        try {
+            File tmp = java.nio.file.Files.createTempFile("fb-hls-verify-", ".log").toFile();
+            try {
+                StringBuilder sb = new StringBuilder();
+                sb.append(fmp4Head);
+                sb.append("[hls @ 0x1] Opening '").append(prefix).append("0.mp4' for writing\n");
+                for (int i = 0; i < 400; i++) {
+                    sb.append("[aac @ 0x2] padding warning line number ").append(i).append(" xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n");
+                }
+                sb.append("[q] command received. Exiting.\nframe= 600 speed=1.40x\n");
+                java.nio.file.Files.write(tmp.toPath(), sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                TranscodeLogTracker.HlsJobScope scope = TranscodeLogTracker.extractHlsJobScope(fmp4Head.trim());
+                assertTrue(TranscodeLogTracker.hasJobMediaSegmentBeforeQuitInFile(tmp, scope.segmentPrefix, scope.initFilename));
+            } finally {
+                tmp.delete();
+            }
+        } catch (Exception e) {
+            fail("Unexpected temp file error: " + e.getMessage());
+        }
+    }
+
     private static void deleteRec(File f) {
         if (f.isDirectory()) {
             File[] kids = f.listFiles();

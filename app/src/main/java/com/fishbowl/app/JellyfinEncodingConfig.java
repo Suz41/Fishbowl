@@ -31,7 +31,32 @@ public final class JellyfinEncodingConfig {
     private static final String KEY_LAST_SHIFT_MS = "transcode_last_shift_ms";
     private static final String KEY_LAST_SHIFT_NOTE = "transcode_last_shift_note";
     private static final String KEY_NEEDS_HW_REVERIFY = "needs_hw_reverify";
+    private static final String KEY_RUNTIME_APPLY_STATE = "hw_fallback_apply_state";
+    private static final String KEY_PENDING_SW_RESTART = "pending_sw_restart";
+    private static final String KEY_LAST_FALLBACK_RESTART_MS = "last_fallback_restart_ms";
+    private static final String KEY_FALLBACK_RESTART_COUNT = "fallback_restart_count";
+    private static final String KEY_FALLBACK_RESTART_WINDOW_MS = "fallback_restart_window_ms";
+    private static final String KEY_LAST_PENDING_RETRY_MS = "last_pending_sw_retry_ms";
     private static final long AUTO_SHIFT_COOLDOWN_MS = 180_000L;
+    static final long FALLBACK_RESTART_COOLDOWN_MS = 10L * 60_000L;
+    static final long FALLBACK_RESTART_WINDOW_MS = 60L * 60_000L;
+    static final int MAX_FALLBACK_RESTARTS_PER_HOUR = 2;
+    private static final long PENDING_RETRY_INTERVAL_MS = 60_000L;
+
+    public static final String APPLY_OFFLINE = "applied_offline";
+    public static final String APPLY_LIVE = "applied_live";
+    public static final String APPLY_RESTARTING = "restarting";
+    public static final String APPLY_DEFERRED = "restart_deferred_active_clients";
+    public static final String APPLY_SKIPPED_LOOP = "restart_skipped_loop_guard";
+    public static final String APPLY_PENDING_RESTART = "pending_restart";
+
+    enum FallbackApplyAction {
+        APPLIED_OFFLINE,
+        APPLIED_LIVE,
+        RESTART_NOW,
+        DEFERRED_ACTIVE_CLIENTS,
+        SKIPPED_LOOP_GUARD
+    }
 
     public static final String SHIFT_AUTO = "auto";
     public static final String SHIFT_HW = "hw";
@@ -109,18 +134,54 @@ public final class JellyfinEncodingConfig {
 
     public static synchronized boolean setManualSoftwareMode(Context context) {
         if (context == null) return false;
+        JellyfinController jc = JellyfinController.getInstance();
+        boolean serverRunning = jc != null && jc.isRunning();
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         prefs.edit()
                 .putString(KEY_SHIFT_MODE, SHIFT_SW)
                 .putBoolean(KEY_EXP_MC_ENABLED, false)
                 .putString("hw_accel_mode", HW_ACCEL_NONE)
                 .putString(KEY_LAST_SHIFT_NOTE, "Manual software mode")
+                .putBoolean(KEY_PENDING_SW_RESTART, false)
+                .putString(KEY_RUNTIME_APPLY_STATE, serverRunning ? APPLY_PENDING_RESTART : APPLY_OFFLINE)
                 .apply();
         EncodingOptions opts = loadEncodingConfig(context);
         opts.hardwareAccelerationType = HW_ACCEL_NONE;
         opts.enableHardwareEncoding = false;
+        opts.allowHevcEncoding = false;
+        opts.allowAv1Encoding = false;
         boolean ok = saveEncodingXml(opts);
         com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
+        return ok;
+    }
+
+    /**
+     * Pushes the requested encoding mode to a running Jellyfin server via its authenticated
+     * live HTTP API (must be called off the main thread).
+     */
+    public static boolean syncLiveModeIfRunning(Context context, String hwAccelType,
+                                                boolean enableHardwareEncoding,
+                                                boolean allowHevcEncoding,
+                                                boolean allowAv1Encoding) {
+        if (context == null) return false;
+        JellyfinController jc = JellyfinController.getInstance();
+        if (jc == null || !jc.isRunning()) return false;
+        com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<Boolean> res =
+                com.fishbowl.app.jellyfin.JellyfinApiClient.applyLiveEncodingMode(
+                        context, hwAccelType, enableHardwareEncoding, allowHevcEncoding, allowAv1Encoding);
+        boolean ok = res.getSuccess() && Boolean.TRUE.equals(res.getData());
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        if (ok) {
+            prefs.edit()
+                    .putBoolean(KEY_PENDING_SW_RESTART, false)
+                    .putString(KEY_RUNTIME_APPLY_STATE, APPLY_LIVE)
+                    .apply();
+        } else if (HW_ACCEL_NONE.equalsIgnoreCase(hwAccelType)) {
+            prefs.edit()
+                    .putBoolean(KEY_PENDING_SW_RESTART, true)
+                    .putString(KEY_RUNTIME_APPLY_STATE, APPLY_PENDING_RESTART)
+                    .apply();
+        }
         return ok;
     }
 
@@ -134,12 +195,16 @@ public final class JellyfinEncodingConfig {
         } else if (!isVerifiedForCurrentFfmpeg(context)) {
             return false;
         }
+        JellyfinController jc = JellyfinController.getInstance();
+        boolean serverRunning = jc != null && jc.isRunning();
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         prefs.edit()
                 .putString(KEY_SHIFT_MODE, target)
                 .putBoolean(KEY_EXP_MC_ENABLED, true)
                 .putString("hw_accel_mode", HW_ACCEL_MEDIACODEC)
                 .putString(KEY_LAST_SHIFT_NOTE, SHIFT_AUTO.equals(target) ? "Auto mode active (HW when healthy)" : "Manual hardware mode")
+                .putBoolean(KEY_PENDING_SW_RESTART, false)
+                .putString(KEY_RUNTIME_APPLY_STATE, serverRunning ? APPLY_PENDING_RESTART : APPLY_OFFLINE)
                 .apply();
         EncodingOptions opts = loadEncodingConfig(context);
         String enc = prefs.getString(KEY_EXP_MC_ENCODERS, "");
@@ -255,6 +320,51 @@ public final class JellyfinEncodingConfig {
                 .getString(KEY_LAST_HW_FALLBACK, "");
     }
 
+    public static String getRuntimeApplyState(Context context) {
+        if (context == null) return "";
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_RUNTIME_APPLY_STATE, "");
+    }
+
+    public static boolean isPendingSoftwareRestart(Context context) {
+        if (context == null) return false;
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_PENDING_SW_RESTART, false);
+    }
+
+    public static String formatFallbackApplyLabel(String applyState) {
+        if (APPLY_LIVE.equals(applyState)) return "applied live";
+        if (APPLY_OFFLINE.equals(applyState)) return "offline (next start SW)";
+        if (APPLY_RESTARTING.equals(applyState)) return "restarting to apply SW";
+        if (APPLY_DEFERRED.equals(applyState)) return "pending restart (active playback)";
+        if (APPLY_SKIPPED_LOOP.equals(applyState)) return "pending restart (loop guard)";
+        if (APPLY_PENDING_RESTART.equals(applyState)) return "pending restart";
+        return "";
+    }
+
+    static String resolveFallbackShiftMode(String currentShiftMode) {
+        return SHIFT_AUTO.equals(currentShiftMode) ? SHIFT_AUTO : SHIFT_SW;
+    }
+
+    static FallbackApplyAction decideFallbackApplyAction(
+            boolean serverRunning, boolean liveApiUpdated, int activePlaybackCount,
+            long nowMs, long lastFallbackRestartMs, int restartsInWindow, long windowStartMs) {
+        if (!serverRunning) return FallbackApplyAction.APPLIED_OFFLINE;
+        if (liveApiUpdated) return FallbackApplyAction.APPLIED_LIVE;
+        int effectiveCount = (windowStartMs <= 0L || nowMs - windowStartMs >= FALLBACK_RESTART_WINDOW_MS)
+                ? 0 : restartsInWindow;
+        if (effectiveCount >= MAX_FALLBACK_RESTARTS_PER_HOUR) {
+            return FallbackApplyAction.SKIPPED_LOOP_GUARD;
+        }
+        if (lastFallbackRestartMs > 0L && nowMs - lastFallbackRestartMs < FALLBACK_RESTART_COOLDOWN_MS) {
+            return FallbackApplyAction.SKIPPED_LOOP_GUARD;
+        }
+        if (activePlaybackCount > 0) {
+            return FallbackApplyAction.DEFERRED_ACTIVE_CLIENTS;
+        }
+        return FallbackApplyAction.RESTART_NOW;
+    }
+
     public static boolean applyOptInEnv(Context context, java.util.Map<String, String> env, File prefix) {
         if (context == null) {
             com.fishbowl.app.core.NativeRuntimeCandidate.applySafeEnvironment(env, prefix);
@@ -324,37 +434,247 @@ public final class JellyfinEncodingConfig {
 
     /**
      * Fail-closed automatic fallback when a real MediaCodec transcode/decode fails at runtime.
-     * Switches encoding.xml back to software and disables opt-in until re-verified.
+     * Updates prefs and encoding.xml, then applies SW mode live via authenticated Jellyfin API
+     * (restarting only as a loop-guarded last resort when live update fails and no clients are active).
      */
     public static synchronized void fallbackToSoftware(Context context, String failingCodec, String reason) {
         if (context == null) return;
         String safeCodec = (failingCodec == null || failingCodec.isEmpty()) ? "mediacodec" : failingCodec;
         String safeReason = (reason == null || reason.isEmpty()) ? "runtime_error" : reason;
-        String stamp = new java.text.SimpleDateFormat("MMM d HH:mm", Locale.US).format(new java.util.Date());
+        long nowMs = System.currentTimeMillis();
+        String stamp = new java.text.SimpleDateFormat("MMM d HH:mm", Locale.US).format(new java.util.Date(nowMs));
+        String noteStamp = new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(nowMs));
+
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         boolean wasActive = prefs.getBoolean(KEY_EXP_MC_ENABLED, false);
+        String prevShiftMode = getShiftMode(context);
+        String newShiftMode = resolveFallbackShiftMode(prevShiftMode);
+        String prevApplyState = prefs.getString(KEY_RUNTIME_APPLY_STATE, "");
+        boolean prevPending = prefs.getBoolean(KEY_PENDING_SW_RESTART, false);
+
         EncodingOptions opts = loadEncodingConfig(context);
         boolean xmlWasHw = HW_ACCEL_MEDIACODEC.equalsIgnoreCase(opts.hardwareAccelerationType);
-        prefs.edit()
+        boolean changedState = wasActive || xmlWasHw || !newShiftMode.equals(prevShiftMode);
+        if (!changedState && APPLY_LIVE.equals(prevApplyState) && !prevPending) {
+            return;
+        }
+
+        JellyfinController jc = JellyfinController.getInstance();
+        boolean serverRunning = jc != null && jc.isRunning();
+
+        SharedPreferences.Editor ed = prefs.edit()
                 .putBoolean(KEY_EXP_MC_ENABLED, false)
                 .putString(KEY_EXP_MC_DECODERS, "")
                 .putString(KEY_EXP_MC_ENCODERS, "")
+                .remove(KEY_NEEDS_HW_REVERIFY)
+                .putString(KEY_SHIFT_MODE, newShiftMode)
+                .putLong(KEY_LAST_SHIFT_MS, nowMs)
                 .putString(KEY_LAST_HW_FALLBACK, stamp + " · " + safeCodec + " (" + safeReason + ")")
-                .putString("hw_accel_mode", HW_ACCEL_NONE)
-                .apply();
-        if (xmlWasHw) {
+                .putString("hw_accel_mode", HW_ACCEL_NONE);
+        if (!serverRunning) {
+            ed.putBoolean(KEY_PENDING_SW_RESTART, false)
+                    .putString(KEY_RUNTIME_APPLY_STATE, APPLY_OFFLINE)
+                    .putString(KEY_LAST_SHIFT_NOTE, noteStamp + " · Auto-fell back to SW (" + safeCodec + ": " + safeReason + " · offline)");
+        } else {
+            ed.putString(KEY_RUNTIME_APPLY_STATE, APPLY_PENDING_RESTART)
+                    .putString(KEY_LAST_SHIFT_NOTE, noteStamp + " · Auto-fell back to SW (" + safeCodec + ": " + safeReason + ")");
+        }
+        ed.apply();
+
+        if (xmlWasHw || opts.enableHardwareEncoding || opts.allowHevcEncoding || opts.allowAv1Encoding) {
             opts.hardwareAccelerationType = HW_ACCEL_NONE;
             opts.enableHardwareEncoding = false;
+            opts.allowHevcEncoding = false;
+            opts.allowAv1Encoding = false;
             saveEncodingXml(opts);
         }
         com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
-        if (wasActive || xmlWasHw) {
-            org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("hw_fallback_to_sw");
-            com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "codec", safeCodec);
-            com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "reason", safeReason);
-            com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(context, evt);
-            Log.w(TAG, "Auto-fell back from " + safeCodec + " to software: " + safeReason);
+
+        final Context appCtx = context.getApplicationContext();
+        final boolean shouldLogEvent = changedState;
+        if (!serverRunning) {
+            if (shouldLogEvent) {
+                emitFallbackEvent(appCtx, safeCodec, safeReason, APPLY_OFFLINE, false);
+            }
+            return;
         }
+
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            new Thread(() -> applySoftwareFallbackToRunningServer(
+                    appCtx, safeCodec, safeReason, noteStamp, nowMs, shouldLogEvent),
+                    "fb-sw-fallback").start();
+            return;
+        }
+        applySoftwareFallbackToRunningServer(appCtx, safeCodec, safeReason, noteStamp, nowMs, shouldLogEvent);
+    }
+
+    private static void applySoftwareFallbackToRunningServer(
+            Context context, String safeCodec, String safeReason,
+            String noteStamp, long nowMs, boolean emitEvent) {
+        JellyfinController jc = JellyfinController.getInstance();
+        boolean serverRunning = jc != null && jc.isRunning();
+        boolean liveOk = false;
+        String liveErr = "";
+        if (serverRunning) {
+            com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<Boolean> liveRes =
+                    com.fishbowl.app.jellyfin.JellyfinApiClient.applyLiveSoftwareEncodingFallback(context);
+            liveOk = liveRes.getSuccess() && Boolean.TRUE.equals(liveRes.getData());
+            if (!liveOk) {
+                liveErr = liveRes.getErrorMessage();
+            }
+        }
+
+        int activePlayback = 0;
+        if (serverRunning && !liveOk) {
+            activePlayback = countActivePlaybackSessions(context);
+        }
+
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        long lastRestartMs = prefs.getLong(KEY_LAST_FALLBACK_RESTART_MS, 0L);
+        int restartsInWindow = prefs.getInt(KEY_FALLBACK_RESTART_COUNT, 0);
+        long windowStartMs = prefs.getLong(KEY_FALLBACK_RESTART_WINDOW_MS, 0L);
+
+        FallbackApplyAction action = decideFallbackApplyAction(
+                serverRunning, liveOk, activePlayback, nowMs, lastRestartMs, restartsInWindow, windowStartMs);
+        String applyState;
+        boolean pendingRestart;
+        switch (action) {
+            case APPLIED_OFFLINE:
+                applyState = APPLY_OFFLINE;
+                pendingRestart = false;
+                break;
+            case APPLIED_LIVE:
+                applyState = APPLY_LIVE;
+                pendingRestart = false;
+                break;
+            case RESTART_NOW:
+                applyState = APPLY_RESTARTING;
+                pendingRestart = false;
+                break;
+            case DEFERRED_ACTIVE_CLIENTS:
+                applyState = APPLY_DEFERRED;
+                pendingRestart = true;
+                break;
+            case SKIPPED_LOOP_GUARD:
+            default:
+                applyState = APPLY_SKIPPED_LOOP;
+                pendingRestart = true;
+                break;
+        }
+
+        String label = formatFallbackApplyLabel(applyState);
+        SharedPreferences.Editor ed = prefs.edit()
+                .putString(KEY_RUNTIME_APPLY_STATE, applyState)
+                .putBoolean(KEY_PENDING_SW_RESTART, pendingRestart)
+                .putString(KEY_LAST_SHIFT_NOTE, noteStamp + " · Auto-fell back to SW ("
+                        + safeCodec + ": " + safeReason + (label.isEmpty() ? "" : " · " + label) + ")");
+        if (action == FallbackApplyAction.RESTART_NOW) {
+            int nextCount = (windowStartMs <= 0L || nowMs - windowStartMs >= FALLBACK_RESTART_WINDOW_MS)
+                    ? 1 : (restartsInWindow + 1);
+            long nextWindowStart = (windowStartMs <= 0L || nowMs - windowStartMs >= FALLBACK_RESTART_WINDOW_MS)
+                    ? nowMs : windowStartMs;
+            ed.putLong(KEY_LAST_FALLBACK_RESTART_MS, nowMs)
+                    .putInt(KEY_FALLBACK_RESTART_COUNT, nextCount)
+                    .putLong(KEY_FALLBACK_RESTART_WINDOW_MS, nextWindowStart);
+        }
+        ed.apply();
+
+        if (action == FallbackApplyAction.RESTART_NOW && jc != null) {
+            Log.w(TAG, "Live SW encoding API update failed (" + liveErr + "); restarting idle server once.");
+            jc.restart(context);
+        } else if (action == FallbackApplyAction.DEFERRED_ACTIVE_CLIENTS) {
+            Log.w(TAG, "Live SW encoding API update failed (" + liveErr + "); deferring restart while "
+                    + activePlayback + " client(s) active.");
+        } else if (action == FallbackApplyAction.SKIPPED_LOOP_GUARD) {
+            Log.w(TAG, "Live SW encoding API update failed (" + liveErr + "); restart skipped by loop guard.");
+        }
+
+        if (emitEvent || liveOk) {
+            emitFallbackEvent(context, safeCodec, safeReason, applyState, liveOk);
+        }
+    }
+
+    public static void retryPendingSoftwareFallbackIfNeeded(
+            Context context, int activePlaybackCount, int activeTranscodes, long nowMs) {
+        if (context == null) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_PENDING_SW_RESTART, false)) return;
+        long lastTry = prefs.getLong(KEY_LAST_PENDING_RETRY_MS, 0L);
+        if (lastTry > 0L && nowMs - lastTry < PENDING_RETRY_INTERVAL_MS) return;
+        prefs.edit().putLong(KEY_LAST_PENDING_RETRY_MS, nowMs).apply();
+
+        JellyfinController jc = JellyfinController.getInstance();
+        boolean serverRunning = jc != null && jc.isRunning();
+        if (!serverRunning) {
+            prefs.edit()
+                    .putBoolean(KEY_PENDING_SW_RESTART, false)
+                    .putString(KEY_RUNTIME_APPLY_STATE, APPLY_OFFLINE)
+                    .apply();
+            return;
+        }
+        com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<Boolean> liveRes =
+                com.fishbowl.app.jellyfin.JellyfinApiClient.applyLiveSoftwareEncodingFallback(context);
+        if (liveRes.getSuccess() && Boolean.TRUE.equals(liveRes.getData())) {
+            String noteStamp = new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(nowMs));
+            prefs.edit()
+                    .putBoolean(KEY_PENDING_SW_RESTART, false)
+                    .putString(KEY_RUNTIME_APPLY_STATE, APPLY_LIVE)
+                    .putString(KEY_LAST_SHIFT_NOTE, noteStamp + " · SW fallback applied live")
+                    .apply();
+            Log.i(TAG, "Deferred SW fallback applied live via Jellyfin API.");
+            return;
+        }
+        long lastRestartMs = prefs.getLong(KEY_LAST_FALLBACK_RESTART_MS, 0L);
+        int restartsInWindow = prefs.getInt(KEY_FALLBACK_RESTART_COUNT, 0);
+        long windowStartMs = prefs.getLong(KEY_FALLBACK_RESTART_WINDOW_MS, 0L);
+        int effectiveActive = Math.max(activePlaybackCount, activeTranscodes);
+        FallbackApplyAction action = decideFallbackApplyAction(
+                true, false, effectiveActive, nowMs, lastRestartMs, restartsInWindow, windowStartMs);
+        if (action == FallbackApplyAction.RESTART_NOW && jc != null) {
+            int nextCount = (windowStartMs <= 0L || nowMs - windowStartMs >= FALLBACK_RESTART_WINDOW_MS)
+                    ? 1 : (restartsInWindow + 1);
+            long nextWindowStart = (windowStartMs <= 0L || nowMs - windowStartMs >= FALLBACK_RESTART_WINDOW_MS)
+                    ? nowMs : windowStartMs;
+            prefs.edit()
+                    .putBoolean(KEY_PENDING_SW_RESTART, false)
+                    .putString(KEY_RUNTIME_APPLY_STATE, APPLY_RESTARTING)
+                    .putLong(KEY_LAST_FALLBACK_RESTART_MS, nowMs)
+                    .putInt(KEY_FALLBACK_RESTART_COUNT, nextCount)
+                    .putLong(KEY_FALLBACK_RESTART_WINDOW_MS, nextWindowStart)
+                    .apply();
+            Log.w(TAG, "Retrying deferred SW fallback via controlled idle restart.");
+            jc.restart(context);
+        } else if (action == FallbackApplyAction.DEFERRED_ACTIVE_CLIENTS) {
+            prefs.edit().putString(KEY_RUNTIME_APPLY_STATE, APPLY_DEFERRED).apply();
+        } else {
+            prefs.edit().putString(KEY_RUNTIME_APPLY_STATE, APPLY_SKIPPED_LOOP).apply();
+        }
+    }
+
+    private static int countActivePlaybackSessions(Context context) {
+        try {
+            com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<java.util.List<com.fishbowl.app.jellyfin.JellyfinApiClient.SessionInfo>> res =
+                    com.fishbowl.app.jellyfin.JellyfinApiClient.getSessions(context);
+            if (res.getSuccess() && res.getData() != null) {
+                int count = 0;
+                for (com.fishbowl.app.jellyfin.JellyfinApiClient.SessionInfo s : res.getData()) {
+                    if (s != null && s.getNowPlaying() != null) count++;
+                }
+                return count;
+            }
+        } catch (Throwable ignored) {}
+        return JellyfinServerService.getActivePlaybackSessionCount();
+    }
+
+    private static void emitFallbackEvent(Context context, String codec, String reason,
+                                          String applyState, boolean liveVerified) {
+        org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("hw_fallback_to_sw");
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "codec", codec);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "reason", reason);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "applyState", applyState);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "liveVerified", liveVerified);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(context, evt);
+        Log.w(TAG, "Auto-fell back from " + codec + " to software: " + reason + " (" + applyState + ")");
     }
 
     public static final class EncodingOptions {
