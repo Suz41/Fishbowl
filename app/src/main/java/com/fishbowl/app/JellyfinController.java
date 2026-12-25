@@ -1179,7 +1179,7 @@ public class JellyfinController {
             appendLogLocked("Launching Jellyfin server process");
         }
 
-        // Reclaim stale port only if the single fast pre-check saw port 8096 open.
+        // Reclaim stale port or stray jellyfin.dll processes (and any orphan transcode FFmpeg) before launch.
         if (portAlreadyOpen) {
             synchronized (this) {
                 appendLogLocked("launchServer: Port 8096 occupied by external or unmanaged process. Reclaiming port before launch...");
@@ -1192,7 +1192,25 @@ public class JellyfinController {
                 }
             } catch (Throwable ignored) {}
             waitForPortRelease();
+        } else {
+            try {
+                int stray = com.fishbowl.app.process.ProcessPortHelper.terminateDuplicateJellyfinProcesses();
+                if (stray > 0) {
+                    synchronized (this) {
+                        appendLogLocked("launchServer: Terminated " + stray + " stray jellyfin.dll process(es) before launch");
+                    }
+                }
+            } catch (Throwable ignored) {}
         }
+        try {
+            int orphans = com.fishbowl.app.process.ProcessPortHelper.cleanupOrphanJellyfinFfmpeg(
+                    java.util.Collections.emptySet());
+            if (orphans > 0) {
+                synchronized (this) {
+                    appendLogLocked("launchServer: Cleaned " + orphans + " orphan FFmpeg transcode process(es)");
+                }
+            }
+        } catch (Throwable ignored) {}
 
         synchronized (this) {
             if (stopRequested || generation != launchGeneration.get()) return;
@@ -1567,8 +1585,16 @@ public class JellyfinController {
                     }
                 }
 
-                // Dispatch crash recovery asynchronously through the serialized command executor
+                // Clean up any orphaned FFmpeg transcode jobs left behind by unexpected termination.
                 if (shouldRecover) {
+                    try {
+                        int orphans = com.fishbowl.app.process.ProcessPortHelper.cleanupOrphanJellyfinFfmpeg();
+                        if (orphans > 0) {
+                            synchronized (JellyfinController.this) {
+                                appendLogLocked("Cleaned up " + orphans + " orphan FFmpeg process(es) after unexpected exit");
+                            }
+                        }
+                    } catch (Throwable ignored) {}
                     dispatchCrashRecovery(generation, ctx);
                 }
 
@@ -1809,6 +1835,10 @@ public class JellyfinController {
         DiagnosticHistory.put(stopEvent, "forceKillRequested", !exited);
         DiagnosticHistory.eventAsync(appContext, stopEvent);
         BackupRestoreManager.autoBackupJellyfinDatabase(appContext);
+        try {
+            int orphans = com.fishbowl.app.process.ProcessPortHelper.cleanupOrphanJellyfinFfmpeg();
+            if (orphans > 0) Log.i(TAG, "Cleaned up " + orphans + " orphan FFmpeg process(es) after stop");
+        } catch (Throwable ignored) {}
         if (!portStillBound) {
             try {
                 int removed = com.fishbowl.app.core.HostMaintenance.pruneSegments(
@@ -1924,6 +1954,14 @@ public class JellyfinController {
     }
 
     private void handleCrashRecovery(final int failedGeneration, final Context ctx) {
+        try {
+            int orphans = com.fishbowl.app.process.ProcessPortHelper.cleanupOrphanJellyfinFfmpeg();
+            if (orphans > 0) {
+                synchronized (this) {
+                    appendLogLocked("Crash recovery cleaned " + orphans + " orphan FFmpeg process(es)");
+                }
+            }
+        } catch (Throwable ignored) {}
         if (getAvailableInternalStorageMb() < 50 || (lastError != null && lastError.contains("STORAGE IS FULL"))) {
             synchronized (this) {
                 if (stopRequested || failedGeneration != launchGeneration.get()) return;
@@ -1963,18 +2001,24 @@ public class JellyfinController {
                         ctx != null ? ctx : appContext, System.currentTimeMillis(), recoveryBaseDelayMs);
         int effectiveAttempt = Math.max(attempt, guard.attemptsInWindow);
         if (attempt > MAX_AUTO_RESTARTS || !guard.allowRestart) {
-            // Check if database was malformed and attempt last-resort healing before locking
+            // Only attempt last-resort DB healing when the database is actually missing or corrupted.
+            // Previously verifyAndHealJellyfinDatabase() returned true on healthy databases, which
+            // cleared CrashLoopGuard and bypassed CRASH_LOOP completely (infinite restart loop).
             try {
-                boolean healed = BackupRestoreManager.verifyAndHealJellyfinDatabase(ctx != null ? ctx : appContext);
-                if (healed) {
-                    synchronized (this) {
-                        if (stopRequested || failedGeneration != launchGeneration.get()) return;
-                        appendLogLocked("Last-resort database healing succeeded. Retrying server launch...");
+                File dbFile = new File(AppPaths.getHomeDir(), ".local/share/jellyfin/data/jellyfin.db");
+                boolean dbNeedsRepair = !dbFile.exists() || !BackupRestoreManager.isDatabaseHealthy(dbFile);
+                if (dbNeedsRepair) {
+                    boolean healed = BackupRestoreManager.verifyAndHealJellyfinDatabase(ctx != null ? ctx : appContext);
+                    if (healed) {
+                        synchronized (this) {
+                            if (stopRequested || failedGeneration != launchGeneration.get()) return;
+                            appendLogLocked("Last-resort database healing succeeded. Retrying server launch...");
+                        }
+                        autoRestartCount.set(0);
+                        com.fishbowl.app.core.CrashLoopGuard.clear(ctx != null ? ctx : appContext);
+                        launchServer(ctx);
+                        return;
                     }
-                    autoRestartCount.set(0);
-                    com.fishbowl.app.core.CrashLoopGuard.clear(ctx != null ? ctx : appContext);
-                    launchServer(ctx);
-                    return;
                 }
             } catch (Throwable ignored) {}
 

@@ -19,7 +19,7 @@ object ProcessPortHelper {
 
     private const val TAG = "ProcessPortHelper"
     const val JELLYFIN_PORT = 8096
-    private val JELLYFIN_PATTERNS = arrayOf("jellyfin.dll", "jellyfin")
+    private val JELLYFIN_PATTERNS = arrayOf("jellyfin.dll")
     private val NUMERIC_PID_REGEX = Regex("\\d+")
 
     @JvmStatic
@@ -161,6 +161,144 @@ object ProcessPortHelper {
             }
         }
         return !isPortOccupied(port)
+    }
+
+    @JvmStatic
+    fun isJellyfinServerCmdline(cmdline: String?): Boolean {
+        if (cmdline.isNullOrBlank()) return false
+        return cmdline.lowercase(Locale.ROOT).contains("jellyfin.dll")
+    }
+
+    /**
+     * Pure classifier ensuring orphan FFmpeg cleanup only targets Jellyfin transcoding jobs
+     * writing under `.cache/jellyfin/transcodes`, never MKV repair or benchmark probes, and
+     * never a child still parented to a live `jellyfin.dll` process.
+     */
+    @JvmStatic
+    fun isOrphanJellyfinFfmpeg(cmdline: String?, ppid: Int, activeJellyfinPids: Set<Int>): Boolean {
+        if (cmdline.isNullOrBlank()) return false
+        val lower = cmdline.lowercase(Locale.ROOT).replace('\\', '/')
+        if (!lower.contains("ffmpeg")) return false
+        if (!lower.contains(".cache/jellyfin/transcodes")) return false
+        if (ppid > 0 && activeJellyfinPids.contains(ppid)) return false
+        return true
+    }
+
+    @JvmStatic
+    fun findJellyfinServerPids(): Set<Int> {
+        val result = HashSet<Int>()
+        try {
+            val myPid = Process.myPid()
+            val files = File("/proc").listFiles() ?: return result
+            val buf = ByteArray(2048)
+            for (file in files) {
+                if (!file.isDirectory) continue
+                val name = file.name
+                if (!NUMERIC_PID_REGEX.matches(name)) continue
+                val pid = name.toIntOrNull() ?: continue
+                if (pid == myPid) continue
+                val cmdline = readProcCmdline(file, buf)
+                if (isJellyfinServerCmdline(cmdline)) {
+                    result.add(pid)
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Error scanning jellyfin.dll PIDs: ${t.message}")
+        }
+        return result
+    }
+
+    /**
+     * Terminates any stray `jellyfin.dll` server processes (excluding `excludePid`) so crash
+     * recovery can never leave duplicate server instances running even if port 8096 was not yet bound.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun terminateDuplicateJellyfinProcesses(excludePid: Int = -1): Int {
+        var terminated = 0
+        val pids = findJellyfinServerPids()
+        for (pid in pids) {
+            if (excludePid > 0 && pid == excludePid) continue
+            Log.w(TAG, "Terminating duplicate/stale jellyfin.dll PID $pid")
+            terminatePidGracefully(pid)
+            terminated++
+        }
+        return terminated
+    }
+
+    /**
+     * Safely cleans up orphaned Jellyfin FFmpeg transcode processes left behind if Jellyfin
+     * received SIGKILL / crashed unexpectedly. Preserves MKV repair FFmpeg and live children.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun cleanupOrphanJellyfinFfmpeg(activeJellyfinPids: Set<Int> = findJellyfinServerPids()): Int {
+        var cleaned = 0
+        try {
+            val myPid = Process.myPid()
+            val files = File("/proc").listFiles() ?: return 0
+            val buf = ByteArray(4096)
+            for (file in files) {
+                if (!file.isDirectory) continue
+                val name = file.name
+                if (!NUMERIC_PID_REGEX.matches(name)) continue
+                val pid = name.toIntOrNull() ?: continue
+                if (pid == myPid) continue
+                val cmdline = readProcCmdline(file, buf)
+                if (cmdline.isEmpty()) continue
+                val ppid = readProcPpid(file)
+                if (isOrphanJellyfinFfmpeg(cmdline, ppid, activeJellyfinPids)) {
+                    Log.w(TAG, "Cleaning up orphan Jellyfin FFmpeg PID $pid (ppid=$ppid)")
+                    terminatePidGracefully(pid)
+                    cleaned++
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Error cleaning orphan Jellyfin FFmpeg: ${t.message}")
+        }
+        return cleaned
+    }
+
+    private fun readProcCmdline(procDir: File, buf: ByteArray): String {
+        val cmdlineFile = File(procDir, "cmdline")
+        if (!cmdlineFile.exists() || !cmdlineFile.canRead()) return ""
+        return try {
+            val read = FileInputStream(cmdlineFile).use { fis -> fis.read(buf) }
+            if (read <= 0) "" else String(buf, 0, read, StandardCharsets.UTF_8).replace('\u0000', ' ')
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    internal fun parsePpidFromStatus(statusText: String?): Int {
+        if (statusText.isNullOrBlank()) return -1
+        for (line in statusText.lineSequence()) {
+            if (line.startsWith("PPid:")) {
+                return line.substringAfter("PPid:").trim().toIntOrNull() ?: -1
+            }
+        }
+        return -1
+    }
+
+    private fun readProcPpid(procDir: File): Int {
+        val statusFile = File(procDir, "status")
+        if (!statusFile.exists() || !statusFile.canRead()) return -1
+        return try {
+            val text = statusFile.readText(StandardCharsets.UTF_8)
+            parsePpidFromStatus(text)
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    private fun terminatePidGracefully(pid: Int) {
+        try { Process.sendSignal(pid, 15) } catch (_: Throwable) {}
+        try { Thread.sleep(150L) } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        if (File("/proc/$pid").exists()) {
+            terminatePid(pid)
+        }
     }
 
     private fun terminatePid(pid: Int) {

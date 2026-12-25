@@ -116,6 +116,30 @@ public class HostMaintenanceTest {
         assertTrue(keep.exists());
     }
 
+    @Test public void pruneSegmentsAlsoCleansFmp4MediaAndInitSegments() throws Exception {
+        File dir = temp.newFolder(".cache", "jellyfin", "transcodes");
+        String id = "3dfa8c466dee2f91c72add10d09c38da";
+        long now = System.currentTimeMillis();
+        File initMp4 = new File(dir, id + "-1.mp4");
+        File segMp4 = new File(dir, id + "208.mp4");
+        File m3u8 = new File(dir, id + ".m3u8");
+        File userMovie = new File(dir, "movie.mp4");
+        Files.write(initMp4.toPath(), new byte[100]);
+        Files.write(segMp4.toPath(), new byte[100]);
+        Files.write(m3u8.toPath(), new byte[50]);
+        Files.write(userMovie.toPath(), new byte[100]);
+        assertTrue(initMp4.setLastModified(now - 90_000_000L));
+        assertTrue(segMp4.setLastModified(now - 90_000_000L));
+        assertTrue(m3u8.setLastModified(now - 90_000_000L));
+        assertTrue(userMovie.setLastModified(now - 90_000_000L));
+
+        assertEquals(3, HostMaintenance.pruneSegments(temp.getRoot(), now));
+        assertFalse(initMp4.exists());
+        assertFalse(segMp4.exists());
+        assertFalse(m3u8.exists());
+        assertTrue(userMovie.exists());
+    }
+
     @Test public void pruneUnusedRuntimeArtifactsRemovesOnlyStaticAndStaleTempFiles() throws Exception {
         long now = System.currentTimeMillis();
         File filesDir = temp.newFolder("files");

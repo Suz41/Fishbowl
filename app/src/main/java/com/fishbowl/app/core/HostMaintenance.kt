@@ -59,7 +59,7 @@ object HostMaintenance {
     @JvmStatic fun pruneSegments(home: File, now: Long, maxBytes: Long, targetBytes: Long): Int {
         val dir = File(home, ".cache/jellyfin/transcodes")
         if (!dir.isDirectory || dir.canonicalFile != File(home.canonicalFile, ".cache/jellyfin/transcodes")) return 0
-        val segment = Regex("[0-9a-fA-F]{32}[0-9]*[.](ts|m4s|m3u8)")
+        val segment = Regex("[0-9a-fA-F]{32}(?:-1|[0-9]*)[.](ts|m4s|mp4|m3u8)")
         var removed = 0
         val remaining = mutableListOf<File>()
         for (file in dir.listFiles().orEmpty()) {

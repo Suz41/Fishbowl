@@ -56,4 +56,29 @@ public class ProcessPortHelperTest {
         ProcessPortHelper.killProcessByPattern(null);
         ProcessPortHelper.killProcessByPattern("");
     }
+
+    @Test
+    public void testOrphanJellyfinFfmpegClassifierProtectsMkvRepairAndLiveChildren() {
+        String jfTranscode = "/data/user/0/com.fishbowl.app/files/usr/opt/jellyfin/bin/ffmpeg -i movie.mkv -hls_segment_filename /data/data/com.fishbowl.app/files/home/.cache/jellyfin/transcodes/abc%d.mp4";
+        String mkvRepair = "/data/user/0/com.fishbowl.app/files/usr/opt/jellyfin/bin/ffmpeg -i /storage/Movies/a.mkv -c copy /data/data/com.fishbowl.app/files/mkv_repair_tmp/.repair_1.tmp.mkv";
+        String benchProbe = "/data/user/0/com.fishbowl.app/files/usr/opt/jellyfin/bin/ffmpeg -f lavfi -i testsrc2 -f null -";
+
+        java.util.Set<Integer> liveServer = java.util.Collections.singleton(7286);
+        java.util.Set<Integer> noServer = java.util.Collections.emptySet();
+
+        // Reparented (ppid=1) Jellyfin transcode -> orphan -> clean up.
+        Assert.assertTrue(ProcessPortHelper.isOrphanJellyfinFfmpeg(jfTranscode, 1, liveServer));
+        // Dead server (empty active set) -> orphan -> clean up.
+        Assert.assertTrue(ProcessPortHelper.isOrphanJellyfinFfmpeg(jfTranscode, 7286, noServer));
+        // Active child of live jellyfin.dll -> MUST NOT kill.
+        Assert.assertFalse(ProcessPortHelper.isOrphanJellyfinFfmpeg(jfTranscode, 7286, liveServer));
+        // MKV repair and benchmark probes -> MUST NOT kill.
+        Assert.assertFalse(ProcessPortHelper.isOrphanJellyfinFfmpeg(mkvRepair, 1, noServer));
+        Assert.assertFalse(ProcessPortHelper.isOrphanJellyfinFfmpeg(benchProbe, 1, noServer));
+
+        // Strict server cmdline check never matches opt/jellyfin/bin/ffmpeg.
+        Assert.assertTrue(ProcessPortHelper.isJellyfinServerCmdline("/data/usr/lib/dotnet/dotnet /data/usr/lib/jellyfin/jellyfin.dll --datadir /data"));
+        Assert.assertFalse(ProcessPortHelper.isJellyfinServerCmdline(mkvRepair));
+        Assert.assertFalse(ProcessPortHelper.isJellyfinServerCmdline(jfTranscode));
+    }
 }
