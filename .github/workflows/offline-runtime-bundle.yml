@@ -1,7 +1,7 @@
 name: Offline runtime bundle & benchmark
 on:
   push:
-    branches: [feature/offline-runtime-installation]
+    branches: [feature/offline-runtime-installation, feature/playback-engine-optimization]
     paths:
       - '.github/workflows/offline-runtime-bundle.yml'
       - 'scripts/prune-runtime-artifacts.py'
@@ -11,12 +11,12 @@ on:
       native_run_id:
         description: 'Run ID of verified android-native-integration-arm64 artifact'
         required: false
-        default: '51342532627'
+        default: '51618647725'
         type: string
       managed_run_id:
         description: 'Run ID of verified jellyfin-managed-integration artifact'
         required: false
-        default: '51543672943'
+        default: '51618647725'
         type: string
       xz_level:
         description: 'XZ compression preset (6 recommended for 4 GB RAM devices)'
@@ -47,8 +47,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/in/native" "$RUNNER_TEMP/in/managed"
-          NATIVE_RUN="${{ inputs.native_run_id || '51342532627' }}"
-          MANAGED_RUN="${{ inputs.managed_run_id || '51543672943' }}"
+          NATIVE_RUN="${{ inputs.native_run_id || '51618647725' }}"
+          MANAGED_RUN="${{ inputs.managed_run_id || '51618647725' }}"
           gh run download "$NATIVE_RUN" -n android-native-integration-arm64 -D "$RUNNER_TEMP/in/native"
           gh run download "$MANAGED_RUN" -n jellyfin-managed-integration -D "$RUNNER_TEMP/in/managed"
           (cd "$RUNNER_TEMP/in/native" && sha256sum -c native-integration-candidate.tar.gz.sha256)
@@ -69,12 +69,49 @@ jobs:
           tar -xzf "$RUNNER_TEMP/in/native/native-integration-candidate.tar.gz" -C "$NAT"
           tar -xzf "$RUNNER_TEMP/in/managed/jellyfin-managed-candidate.tar.gz" -C "$MGD"
 
-          # Verify baseline offline archive before pulling jellyfin-web / fallback TLS / Mono helper
-          EXPECTED_LEGACY=$(awk '{print tolower($1)}' app/src/main/assets/jellyfin-bootstrap.tar.xz.sha256)
-          ACTUAL_LEGACY=$(cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | sha256sum | awk '{print tolower($1)}')
-          test "$EXPECTED_LEGACY" = "$ACTUAL_LEGACY"
-          cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | python3 -c '
-          import sys, tarfile, os
+          # Extract carried-over web/TLS/fonts/Mono assets from verified bundled split-component archives
+          # (fallback to legacy jellyfin-bootstrap.tar.xz.part_* if present on older branches).
+          EXPECTED_LEGACY="split-components"
+          if [ -f app/src/main/assets/runtime-bundle-manifest.json ]; then
+            EXPECTED_LEGACY=$(python3 -c '
+          import hashlib, json, os, sys, tarfile
+          dest = sys.argv[1]
+          manifest = json.load(open("app/src/main/assets/runtime-bundle-manifest.json", encoding="utf-8"))
+          src_web = manifest.get("components", {}).get("jellyfinWeb", {}).get("source", "split-components")
+          def verify_and_extract(arch_id, prefixes):
+              rec = next((a for a in manifest["archives"] if a["id"] == arch_id), None)
+              if not rec:
+                  return
+              parts = [os.path.join("app/src/main/assets", p["name"]) for p in rec["parts"]]
+              h = hashlib.sha256()
+              for p in parts:
+                  with open(p, "rb") as f:
+                      for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                          h.update(chunk)
+              actual = h.hexdigest().lower()
+              expected = rec["archiveSha256"].lower()
+              assert actual == expected, f"{arch_id} sha256 mismatch: {actual} != {expected}"
+              data_path = parts[0]
+              if len(parts) > 1:
+                  raise RuntimeError(f"Multi-part {arch_id} not expected in split bundle")
+              with tarfile.open(data_path, mode="r:xz") as tf:
+                  for m in tf:
+                      clean = m.name.lstrip("./")
+                      if not clean:
+                          continue
+                      if any(clean == p or clean.startswith(p + "/") for p in prefixes):
+                          m.name = clean
+                          tf.extract(m, path=dest, set_attrs=False)
+          verify_and_extract("web", ("lib/jellyfin/jellyfin-web",))
+          verify_and_extract("native", ("etc/tls/cert.pem", "etc/fonts", "lib/libMonoPosixHelper.so"))
+          print(src_web)
+          ' "$LEG")
+          else
+            EXPECTED_LEGACY=$(awk '{print tolower($1)}' app/src/main/assets/jellyfin-bootstrap.tar.xz.sha256)
+            ACTUAL_LEGACY=$(cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | sha256sum | awk '{print tolower($1)}')
+            test "$EXPECTED_LEGACY" = "$ACTUAL_LEGACY"
+            cat app/src/main/assets/jellyfin-bootstrap.tar.xz.part_* | python3 -c '
+          import sys, tarfile
           dest = sys.argv[1]
           prefixes = ("lib/jellyfin/jellyfin-web", "etc/tls/cert.pem", "etc/fonts", "lib/libMonoPosixHelper.so")
           with tarfile.open(fileobj=sys.stdin.buffer, mode="r|xz") as tf:
@@ -86,6 +123,7 @@ jobs:
                       m.name = clean
                       tf.extract(m, path=dest, set_attrs=False)
           ' "$LEG"
+          fi
 
           # Start from verified native Android Bionic runtime (.NET/ASP.NET 10.0.16-2, FFmpeg 8.1.3-2, SQLite 3.55.0, OpenSSL 3.5.10)
           cp -a "$NAT/usr/." "$USR/"
@@ -175,11 +213,11 @@ jobs:
             "jellyfinVersion": "12.4.0",
             "runtimeTag": "jellyfin-12.4.0-dotnet10.0.16-2-ffmpeg8.1.3-2-sqlite3.55.0-openssl3.5.10-arm64",
             "components": {
-              "jellyfinServer": { "version": "12.4.0", "sourceCommit": "83d0d0e7f76e23e2e085c8ff67d28b772d35967d", "managedCiRun": "${{ inputs.managed_run_id || '51543672943' }}", "efCompiledModel": true, "pluginDiscoveryCache": true, "lazyPluginDeps": true, "deferredInit": true, "setupServerSkip": true, "migrationFastPath": true, "ffmpegCapsCache": true, "splashscreenCache": true, "mediacodecBackend": true },
-              "jellyfinWeb": { "version": "12.4.0", "source": "bundled-baseline-${EXPECTED_LEGACY}" },
-              "dotnetRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64", "nativeCiRun": "${{ inputs.native_run_id || '51342532627' }}" },
+              "jellyfinServer": { "version": "12.4.0", "sourceCommit": "83d0d0e7f76e23e2e085c8ff67d28b772d35967d", "managedCiRun": "${{ inputs.managed_run_id || '51618647725' }}", "efCompiledModel": true, "pluginDiscoveryCache": true, "lazyPluginDeps": true, "deferredInit": true, "setupServerSkip": true, "migrationFastPath": true, "ffmpegCapsCache": true, "splashscreenCache": true, "mediacodecBackend": true, "mediacodecAsync": true },
+              "jellyfinWeb": { "version": "12.4.0", "source": "${EXPECTED_LEGACY}" },
+              "dotnetRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64", "nativeCiRun": "${{ inputs.native_run_id || '51618647725' }}" },
               "aspnetcoreRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64" },
-              "ffmpeg": { "version": "8.1.3-2", "extraVersion": "Jellyfin-Fishbowl-8.1.3-2", "mediacodecCompiled": true, "v4l2m2mEnabled": false },
+              "ffmpeg": { "version": "8.1.3-2", "extraVersion": "Jellyfin-Fishbowl-8.1.3-2", "mediacodecCompiled": true, "mediacodecHlsPatch": true, "v4l2m2mEnabled": false },
               "sqlite": { "version": "3.55.0", "library": "libe_sqlite3.so" },
               "openssl": { "version": "3.5.10", "libraries": ["libssl.so.3", "libcrypto.so.3"] }
             }
