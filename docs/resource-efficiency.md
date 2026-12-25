@@ -84,18 +84,31 @@ Runtime versions preserved and verified on device:
 
 ## Verification Status
 
+All verification below ran on SM6450 (`I2219`, Android 16 / API 36, `10BE6M0LZ0000CK`) at commit `3b41821faf0f1aceb55f96370ef6874ca5d50597` after the earlier phone call ended (`mCallState=0`, unlocked, USB powered, `94%`, `vbat 33.0-34.0 C`, `skin 39.0-44.0 C`, `Thermal Status: 1-2`).
+
 | Check | Status | Notes |
 | --- | --- | --- |
 | Unit tests (`:app:testDebugUnitTest`) | PASS | `42` suites, `339` tests, `0` failures, `0` errors, `0` skipped |
 | Debug APK build (`:app:assembleDebug`) | PASS | `Fishbowl-v1.4.11-beta.1-debug-arm64-v8a.apk`, `201,667,547` bytes, SHA-256 `D17DAFB8D6C1A140B2446CAD36EB423F19526CF64E19206547B1DC2E5828D8D4` |
+| GitHub Actions CI (`3b41821f`) | PASS | `Linter Bot 51787917341` (`2m47s`), `Build Bot 51787917338` (`6m33s`); initial `8bf3ab81` CI also passed |
 | Runtime assets check (`app/src/main/assets`) | PASS | 5 split-component files only (`115,772,360` B), zero duplicates |
-| Upgrade install (`adb install -r`) | PASS | Non-destructive update succeeded; DB (`6,557,696` B), media folders, transcode cache (`4.0K`, empty except `.jellyfin-transcode`), and verified `auto`/`mediacodec`/`applied_live` config preserved |
+| Upgrade install (`adb install -r`) | PASS | Preserved DB (`6,557,696` B), media folders, transcode cache (`4.0K`), and `auto`/`mediacodec`/`applied_live` config |
 | Device runtime binary verification | PASS | FFmpeg `8.1.3-Jellyfin-Fishbowl-8.1.3-2`, .NET/ASP.NET `10.0.16`, `libe_sqlite3.so`, `libssl.so.3`, `libcrypto.so.3` |
-| Read-only existing log/ring audit | PASS | Confirmed `appPid=19103 launchGeneration=8` contains `9895`, `1552155`, `1558224` ms; `61` legacy FFmpeg events collapse to `41` distinct keys; `16` Trakt 422 lines map to `8` real `TraktApi` rejections; `Charge counter: 5,082,164 uAh`, `vbat: 33.0 C`, `skin: 39.0-41.0 C` (`Thermal Status: 1`) |
-| 3x cold / 3x warm starts & 4-endpoint readiness | BLOCKED | Active Instagram voice call (`RtcCallActivity`, `USAGE_VOICE_COMMUNICATION`, `GAIN_TRANSIENT`) held foreground throughout verification window; UI/screen untouched per safety rule |
-| 70s settled idle sample & live `BatteryManager` fields | BLOCKED | Deferred until active phone call ends |
-| Short playback / transcode / HLS / seek / HW->DP | BLOCKED | Deferred until active phone call ends |
-| Live Trakt re-scan & final running server state | BLOCKED | Deferred until active phone call ends (`0` Jellyfin / `0` FFmpeg processes currently running) |
+| Cold startups (`3/3` completed, 4 endpoints `200/200/200/200`) | PASS | `23.22s` (first-after-upgrade full DB verify `14,228ms`, `http 8,524ms`), `8.19s` (`fast`, `pre 117ms`, `http 8,070ms`), `8.91s` (`fast`, `pre 140ms`, `http 8,764ms`). Note: first two script attempts timed out before tapping Start due to `2.5s` post-`force-stop` wait; fixed with `5s` wait |
+| Warm startups (`3/3` completed + final restart, `200/200/200/200`) | PASS | `7.70s` (`pre 33ms`), `7.58s` (`pre 37ms`), `7.11s` (`pre 27ms`), final `7.79s` (`4EP 8.03s`). Warm median `7.58s` vs Phase 4 `9.00s` (`-1.42s`) |
+| Startup event dedup & anomaly preservation | PASS | `7` new `startup_http_ready` == `7` new `startup_core_complete` (all carry `serverPid`, `startupKind`, `fastPath`, `recovery`); historical `19103:8` (`1,552,155ms`, `1,558,224ms`) remain preserved |
+| Settled idle resource & health sample | PASS | Live `samples.json` idle Jellyfin CPU `0.44%` and `0.50%` (Phase 4 ref `0.52%`); health latency `5-22ms` (`13.0ms` avg across 4 samples vs Phase 4 `33ms`); `RAM+Swap` `268.6-297.8 MiB` (`281.7-312.3 MB` vs Phase 4 `345 MB`; fresh boot starts mostly resident before Android swaps cold pages out); external `70.6s` post-warm `/proc/stat` included startup tail (`app 0.46%`, `jf 0.79%`, `Threads 57 / 22`, `VmHWM 181.7 / 232.7 MiB`) |
+| Live `BatteryManager` counters | PASS | Captured `batteryStatus="charging"`, `batteryVoltageMv=4346-4351`, `batteryChargeCounterUah=4,637,034->4,648,448` (`+4.67 mAh` in 60s), `batteryCurrentNowUa=+230,716..+366,521` idle charging and `-824,901` during active transcode; unsupported `batteryEnergyCounterNwh` omitted cleanly |
+| Direct Play (`HTTP 206`) | PASS | `65,536 B` in `0.172s` on real item `0df16d6da9e267b344ccf1a5da9e5f17` |
+| Audio-only / remux HLS TS (`v=copy`, `a=copy` triggered by API profile) | PASS | `AO_SEG0 HTTP 200` (`6,084,056 B` in `1.744s`), `AO_STOP 204`, logged `container_remux` (`6.52x`, `mpegts`) |
+| HW H.264 MPEG-TS HLS + seek (`start_number 10`) | PASS | `TS_SEG0 HTTP 200` (`1,259,600 B` in `3.112s`), `TS_SEEK10 HTTP 200` (`1,503,624 B` in `4.211s`), `TS_STOP 204`; logged `h264_mediacodec` (`3.29x` start#0, `3.33x` seek#10, `isSeekOrResume=true`) |
+| HW H.264 fMP4 HLS | PASS | `MP4_INIT HTTP 200` (`1,525 B` in `2.780s`), `MP4_SEG0 HTTP 200` (`1,212,894 B` in `0.017s`), `MP4_STOP 204`; logged `h264_mediacodec` `fmp4` (`3.32x`) |
+| Direct FFmpeg `hevc_mediacodec` & `libx264` smoke | PASS | `HEVC_HW_OK` (`33,231 B`), `SW_X264_OK` (`53,896 B`), temp files deleted |
+| Live FFmpeg job dedup & stop correlation | PASS | All `8/8` historical `15:20-15:28` jobs re-parsed cleanly with `exitCode=0`, `stopCorrelation=graceful_quit_exit_0`, `isSeekOrResume`, `startNumber`, and `hlsPlaylistId`; all `4/4` new `19:31` jobs appeared exactly once with `jobKey` and zero false `hw_fallback_to_sw` |
+| Live `Trakt.dll` HTTP 422 dedup | PASS | Tail `256 KiB` had `6` raw `422` lines and `3` `Trakt.Api.TraktApi` rejections; `server_log_issues` recorded exact `trakt422Count=3`, `traktSource="third_party_plugin_trakt_dll"`, `fontDirWarnCount=0` |
+| Graceful shutdown, cache cleanup & final server state | PASS | Stops completed in `490-561ms` (avg `518ms`), `0` leftover `jellyfin.dll`/`ffmpeg`; transcode cache `4.0K` (`.jellyfin-transcode` only); final healthy state left running (`Fishbowl PID 21505`, `Jellyfin PID 22164`, `0` FFmpeg, `200/200/200/200` in `9-34ms`, `auto`/`mediacodec`/`applied_live`) |
+| Live HW-to-Direct-Play client session transition | UNIT-VERIFIED / PENDING-CLIENT | Covered by unit tests (`PlaybackReportTracker`); live Samsung TV / Litefin session switch not re-run during automated API smoke tests |
+| Audio-transcode-specific `a=aac` live API test | PENDING | API query matched `container_remux` (`v=copy, a=copy`) for this item's source stream; historical `15:20` `audio_only_transcode` (`v=copy, a=aac`) re-parsed cleanly (`exitCode=0`) |
 | 30-60 min endurance, real LMK, live Wi-Fi switch | PENDING | Deferred to manual user validation |
 
 ## Preserved Baseline and Restrictions
