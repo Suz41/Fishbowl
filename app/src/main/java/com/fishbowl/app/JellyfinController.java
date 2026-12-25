@@ -186,6 +186,8 @@ public class JellyfinController {
     private volatile long benchProcessStartMs = 0L;
     private volatile long benchPrelaunchMs = 0L;
     private volatile boolean benchFastPathUsed = false;
+    private int coreCompleteReportedGen = -1;
+    private boolean internalRestartInGen = false;
     private volatile String lastStartupTimingSummary = "";
     private static final long MAX_STARTUP_DEADLINE_MS = 90_000L;
     private static final long HEALTH_RESPONSE_DEADLINE_MS = 45_000L;
@@ -354,6 +356,9 @@ public class JellyfinController {
         DiagnosticHistory.put(entry, "directoryPrepMs", benchDirEnvMs);
         DiagnosticHistory.put(entry, "processStartMs", benchProcessStartMs);
         DiagnosticHistory.put(entry, "fastPath", benchFastPathUsed);
+        DiagnosticHistory.put(entry, "recovery", autoRestartCount.get() > 0);
+        int jfPidForEntry = getDiagnosticProcessId();
+        DiagnosticHistory.put(entry, "serverPid", jfPidForEntry > 0 ? jfPidForEntry : null);
         if (!benchFastPathSkipReason.isEmpty()) {
             DiagnosticHistory.put(entry, "fastPathSkipReason", benchFastPathSkipReason);
         }
@@ -1157,6 +1162,8 @@ public class JellyfinController {
                 jellyfinProcess = null;
             }
             generation = launchGeneration.incrementAndGet();
+            coreCompleteReportedGen = -1;
+            internalRestartInGen = false;
             cancelPendingRecoveryLocked();
             startupStartTimeMs = System.currentTimeMillis();
             // Retries have their own request-to-ready interval; do not include prior failed attempt/backoff.
@@ -1475,18 +1482,43 @@ public class JellyfinController {
                     final String logLine = line;
                     synchronized (JellyfinController.this) {
                         appendLogLocked(logLine);
+                        if (process == jellyfinProcess
+                                && logLine.contains("Preparing the database for shutdown...")) {
+                            internalRestartInGen = true;
+                            JSONObject ir = DiagnosticHistory.entry("jellyfin_internal_restart");
+                            DiagnosticHistory.put(ir, "launchGeneration", launchGeneration.get());
+                            DiagnosticHistory.put(ir, "serverPid", diagnosticProcessId > 0 ? diagnosticProcessId : null);
+                            DiagnosticHistory.put(ir, "msFromLaunch", elapsedMsSince(processLaunchedNano));
+                            DiagnosticHistory.eventAsync(appContext, ir);
+                        }
                         if (process == jellyfinProcess && logLine.contains("Core startup complete")) {
                             long coreNano = System.nanoTime();
-                            StartupProfiler.Trace trace = activeTrace;
-                            if (trace != null) trace.coreCompleteNano = coreNano;
-                            JSONObject core = DiagnosticHistory.entry("startup_core_complete");
-                            DiagnosticHistory.put(core, "launchGeneration", launchGeneration.get());
-                            DiagnosticHistory.put(core, "msFromLaunch", elapsedMsSince(processLaunchedNano));
-                            if (trace != null) {
-                                DiagnosticHistory.put(core, "startupKind", trace.startupKind());
-                                DiagnosticHistory.put(core, "totalFromRequestMs", trace.deltaMs(trace.startPressedNano, coreNano));
+                            int gen = launchGeneration.get();
+                            long msFromLaunch = elapsedMsSince(processLaunchedNano);
+                            if (internalRestartInGen || coreCompleteReportedGen == gen) {
+                                JSONObject irc = DiagnosticHistory.entry("jellyfin_internal_restart_complete");
+                                DiagnosticHistory.put(irc, "launchGeneration", gen);
+                                DiagnosticHistory.put(irc, "serverPid", diagnosticProcessId > 0 ? diagnosticProcessId : null);
+                                DiagnosticHistory.put(irc, "msFromLaunch", msFromLaunch);
+                                DiagnosticHistory.put(irc, "reason",
+                                        internalRestartInGen ? "in_process_restart" : "duplicate_in_generation");
+                                DiagnosticHistory.eventAsync(appContext, irc);
+                            } else {
+                                coreCompleteReportedGen = gen;
+                                StartupProfiler.Trace trace = activeTrace;
+                                if (trace != null) trace.coreCompleteNano = coreNano;
+                                JSONObject core = DiagnosticHistory.entry("startup_core_complete");
+                                DiagnosticHistory.put(core, "launchGeneration", gen);
+                                DiagnosticHistory.put(core, "serverPid", diagnosticProcessId > 0 ? diagnosticProcessId : null);
+                                DiagnosticHistory.put(core, "msFromLaunch", msFromLaunch);
+                                DiagnosticHistory.put(core, "fastPath", benchFastPathUsed);
+                                DiagnosticHistory.put(core, "recovery", autoRestartCount.get() > 0);
+                                if (trace != null) {
+                                    DiagnosticHistory.put(core, "startupKind", trace.startupKind());
+                                    DiagnosticHistory.put(core, "totalFromRequestMs", trace.deltaMs(trace.startPressedNano, coreNano));
+                                }
+                                DiagnosticHistory.eventAsync(appContext, core);
                             }
-                            DiagnosticHistory.eventAsync(appContext, core);
                         }
                         if (process == jellyfinProcess && logLine.contains("SplashscreenPostScanTask")
                                 && logLine.contains("completed after")) {
@@ -1953,6 +1985,10 @@ public class JellyfinController {
         }
     }
 
+    public static boolean shouldAttemptLastResortDbHeal(boolean dbExists, boolean dbHealthy) {
+        return !dbExists || !dbHealthy;
+    }
+
     private void handleCrashRecovery(final int failedGeneration, final Context ctx) {
         try {
             int orphans = com.fishbowl.app.process.ProcessPortHelper.cleanupOrphanJellyfinFfmpeg();
@@ -2006,7 +2042,8 @@ public class JellyfinController {
             // cleared CrashLoopGuard and bypassed CRASH_LOOP completely (infinite restart loop).
             try {
                 File dbFile = new File(AppPaths.getHomeDir(), ".local/share/jellyfin/data/jellyfin.db");
-                boolean dbNeedsRepair = !dbFile.exists() || !BackupRestoreManager.isDatabaseHealthy(dbFile);
+                boolean dbNeedsRepair = shouldAttemptLastResortDbHeal(
+                        dbFile.exists(), dbFile.exists() && BackupRestoreManager.isDatabaseHealthy(dbFile));
                 if (dbNeedsRepair) {
                     boolean healed = BackupRestoreManager.verifyAndHealJellyfinDatabase(ctx != null ? ctx : appContext);
                     if (healed) {

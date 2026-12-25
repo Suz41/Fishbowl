@@ -24,11 +24,37 @@ import java.util.concurrent.Executors;
 public final class DiagnosticHistory {
     private static final String TAG = "DiagnosticHistory";
     private static final Object LOCK = new Object();
+    private static final long CORE_INIT_ANOMALY_MS = 120_000L;
+    private static final java.util.Map<String, CachedRing> RING_CACHE = new java.util.HashMap<>();
+    private static final java.util.Map<String, CachedObj> OBJ_CACHE = new java.util.HashMap<>();
     private static final ExecutorService EVENTS = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "FishbowlDiagnosticEvents");
         t.setDaemon(true);
         return t;
     });
+
+    private static final class CachedRing {
+        final JSONArray data;
+        final long lastModified;
+        final long length;
+        CachedRing(JSONArray data, long lastModified, long length) {
+            this.data = data;
+            this.lastModified = lastModified;
+            this.length = length;
+        }
+    }
+
+    private static final class CachedObj {
+        final JSONObject data;
+        final long lastModified;
+        final long length;
+        CachedObj(JSONObject data, long lastModified, long length) {
+            this.data = data;
+            this.lastModified = lastModified;
+            this.length = length;
+        }
+    }
+
     private DiagnosticHistory() {}
 
     public static JSONObject entry(String type) {
@@ -55,10 +81,26 @@ public final class DiagnosticHistory {
 
     private static JSONArray read(AtomicFile file) throws Exception {
         try {
-            if (!file.getBaseFile().exists() && !new File(file.getBaseFile().getPath() + ".bak").exists()) {
+            File base = file.getBaseFile();
+            String key = base.getAbsolutePath();
+            boolean exists = base.exists();
+            if (!exists && !new File(base.getPath() + ".bak").exists()) {
+                RING_CACHE.remove(key);
                 return new JSONArray();
             }
-            return new JSONArray(new String(file.readFully(), StandardCharsets.UTF_8));
+            long mod = exists ? base.lastModified() : -1L;
+            long len = exists ? base.length() : -1L;
+            if (exists) {
+                CachedRing cached = RING_CACHE.get(key);
+                if (cached != null && cached.lastModified == mod && cached.length == len) {
+                    return cached.data;
+                }
+            }
+            JSONArray parsed = new JSONArray(new String(file.readFully(), StandardCharsets.UTF_8));
+            if (base.exists()) {
+                RING_CACHE.put(key, new CachedRing(parsed, base.lastModified(), base.length()));
+            }
+            return parsed;
         } catch (java.io.FileNotFoundException e) {
             return new JSONArray();
         }
@@ -92,6 +134,8 @@ public final class DiagnosticHistory {
                 stream = target.startWrite();
                 stream.write(next.toString().getBytes(StandardCharsets.UTF_8));
                 target.finishWrite(stream);
+                File base = target.getBaseFile();
+                RING_CACHE.put(base.getAbsolutePath(), new CachedRing(next, base.lastModified(), base.length()));
                 return true;
             } catch (Exception e) {
                 if (stream != null && target != null) target.failWrite(stream);
@@ -108,10 +152,26 @@ public final class DiagnosticHistory {
 
     private static JSONObject readObject(AtomicFile file) {
         try {
-            if (!file.getBaseFile().exists() && !new File(file.getBaseFile().getPath() + ".bak").exists()) {
+            File base = file.getBaseFile();
+            String key = base.getAbsolutePath();
+            boolean exists = base.exists();
+            if (!exists && !new File(base.getPath() + ".bak").exists()) {
+                OBJ_CACHE.remove(key);
                 return new JSONObject();
             }
-            return new JSONObject(new String(file.readFully(), StandardCharsets.UTF_8));
+            long mod = exists ? base.lastModified() : -1L;
+            long len = exists ? base.length() : -1L;
+            if (exists) {
+                CachedObj cached = OBJ_CACHE.get(key);
+                if (cached != null && cached.lastModified == mod && cached.length == len) {
+                    return cached.data;
+                }
+            }
+            JSONObject parsed = new JSONObject(new String(file.readFully(), StandardCharsets.UTF_8));
+            if (base.exists()) {
+                OBJ_CACHE.put(key, new CachedObj(parsed, base.lastModified(), base.length()));
+            }
+            return parsed;
         } catch (Exception ignored) {
             return new JSONObject();
         }
@@ -123,6 +183,8 @@ public final class DiagnosticHistory {
             stream = target.startWrite();
             stream.write(obj.toString().getBytes(StandardCharsets.UTF_8));
             target.finishWrite(stream);
+            File base = target.getBaseFile();
+            OBJ_CACHE.put(base.getAbsolutePath(), new CachedObj(obj, base.lastModified(), base.length()));
         } catch (Exception e) {
             if (stream != null) target.failWrite(stream);
             Log.w(TAG, "Could not persist baselines", e);
@@ -229,6 +291,11 @@ public final class DiagnosticHistory {
             synchronized (LOCK) { maybeCaptureBaselineLocked(context, "events", item); }
         }
     }
+    public static void eventUpsert(Context context, String idKey, JSONObject item) {
+        if (upsert(context, "events", LIMIT_EVENTS, idKey, item)) {
+            synchronized (LOCK) { maybeCaptureBaselineLocked(context, "events", item); }
+        }
+    }
     public static void sample(Context context, JSONObject item) {
         if (append(context, "samples", LIMIT_SAMPLES, item)) {
             synchronized (LOCK) { maybeCaptureBaselineLocked(context, "samples", item); }
@@ -272,6 +339,8 @@ public final class DiagnosticHistory {
                 stream = target.startWrite();
                 stream.write(next.toString().getBytes(StandardCharsets.UTF_8));
                 target.finishWrite(stream);
+                File base = target.getBaseFile();
+                RING_CACHE.put(base.getAbsolutePath(), new CachedRing(next, base.lastModified(), base.length()));
                 return true;
             } catch (Exception e) {
                 if (stream != null && target != null) target.failWrite(stream);
@@ -343,6 +412,9 @@ public final class DiagnosticHistory {
             for (String ring : new String[]{"events", "samples", "benchmarks", "reports", "baselines"}) {
                 try {
                     AtomicFile target = file(context, ring);
+                    String key = target.getBaseFile().getAbsolutePath();
+                    RING_CACHE.remove(key);
+                    OBJ_CACHE.remove(key);
                     target.delete();
                 } catch (RuntimeException ignored) {}
             }
@@ -495,7 +567,10 @@ public final class DiagnosticHistory {
                 if (e == null) continue;
                 String t = e.optString("type", "");
                 if ("startup_http_ready".equals(t) && latestHttp == null) latestHttp = e;
-                else if ("startup_core_complete".equals(t) && latestCore == null) latestCore = e;
+                else if ("startup_core_complete".equals(t) && latestCore == null
+                        && e.optDouble("msFromLaunch", -1.0) <= CORE_INIT_ANOMALY_MS) {
+                    latestCore = e;
+                }
                 else if ("library_scan_completed".equals(t) && latestScan == null) latestScan = e;
                 else if ("splashscreen_post_scan".equals(t) && latestSplash == null) latestSplash = e;
             }
@@ -763,6 +838,7 @@ public final class DiagnosticHistory {
             java.util.List<JSONObject> startEvents = new java.util.ArrayList<>();
             java.util.List<Double> startSecs = new java.util.ArrayList<>();
             int lmk = 0, crashes = 0, anrs = 0, restarts = 0, ffmpegJobCount = 0;
+            java.util.Set<String> seenFfmpegJobs = new java.util.HashSet<>();
             JSONObject lastCore = null, lastScan = null, prevScan = null, lastSplash = null;
             for (int i = 0; i < events.length(); i++) {
                 JSONObject e = events.optJSONObject(i);
@@ -772,7 +848,7 @@ public final class DiagnosticHistory {
                     startEvents.add(e);
                     startSecs.add(e.optDouble("totalMs") / 1000.0);
                 } else if ("startup_core_complete".equals(t)) {
-                    lastCore = e;
+                    if (e.optDouble("msFromLaunch", -1.0) <= CORE_INIT_ANOMALY_MS) lastCore = e;
                 } else if ("library_scan_completed".equals(t)) {
                     prevScan = lastScan;
                     lastScan = e;
@@ -786,7 +862,9 @@ public final class DiagnosticHistory {
                 } else if ("restart_scheduled".equals(t) || "native_exit_unexpected".equals(t)) {
                     restarts++;
                 } else if ("ffmpeg_job_observed".equals(t)) {
-                    ffmpegJobCount++;
+                    if (seenFfmpegJobs.add(ffmpegJobIdentity(e))) {
+                        ffmpegJobCount++;
+                    }
                 }
             }
 
@@ -794,16 +872,10 @@ public final class DiagnosticHistory {
                 double latestSec = startSecs.get(startSecs.size() - 1);
                 com.fishbowl.app.core.StartupProfiler.Stats httpStats =
                         com.fishbowl.app.core.StartupProfiler.computeStats(startSecs);
-                java.util.List<Double> coreSecs = new java.util.ArrayList<>();
-                for (int i = 0; i < events.length(); i++) {
-                    JSONObject e = events.optJSONObject(i);
-                    if (e != null && "startup_core_complete".equals(e.optString("type"))
-                            && e.has("msFromLaunch") && !e.isNull("msFromLaunch")) {
-                        coreSecs.add(e.optDouble("msFromLaunch") / 1000.0);
-                    }
-                }
+                StartupCoreFilter coreFilter = filterValidStartupCoreEvents(events);
                 com.fishbowl.app.core.StartupProfiler.Stats coreStats =
-                        com.fishbowl.app.core.StartupProfiler.computeStats(coreSecs);
+                        com.fishbowl.app.core.StartupProfiler.computeStats(coreFilter.validSeconds);
+                if (coreFilter.lastValidEvent != null) lastCore = coreFilter.lastValidEvent;
                 String note = httpStats != null
                         ? String.format(java.util.Locale.US, "Min %.2fs · Med %.2fs · P95 %.2fs · %d starts",
                                 httpStats.min, httpStats.median, httpStats.p95, httpStats.count)
@@ -959,10 +1031,11 @@ public final class DiagnosticHistory {
                         "On", "Off",
                         0));
             }
-            Double drain = computeUnpluggedDrainPerHour(samples);
-            String batVal = drain != null ? String.format(java.util.Locale.US, "%.1f%% per hour", drain) : "Need 5+ min unplugged";
+            BatteryDrainStats bds = computeBatteryDrainStats(samples);
+            String batVal = formatBatteryDrainValue(bds);
             String batNote = "Unplugged " + chgOffN + " min · Charging " + chgOnN + " min"
-                    + (peakTemp > 0 ? String.format(java.util.Locale.US, " · Peak temp %.1f C", peakTemp) : "");
+                    + (peakTemp > 0 ? String.format(java.util.Locale.US, " · Peak bat %.1f C", peakTemp) : "")
+                    + " · Therm uses skin headroom";
             memoryPowerRows.add(new MetricRow("Battery & Temp", batVal, batNote,
                     peakTemp >= 42.0 ? 2 : 0));
 
@@ -1002,7 +1075,7 @@ public final class DiagnosticHistory {
             TranscodeLogTracker.LogIssueCounts logCounts = TranscodeLogTracker.getCachedLogIssueCounts(context);
             if (ffmpegJobCount > 0 || logCounts.scannedAtMs > 0L) {
                 String val = ffmpegJobCount + " FFmpeg job" + (ffmpegJobCount == 1 ? "" : "s")
-                        + (logCounts.trakt422Count > 0 ? " · " + logCounts.trakt422Count + " Trakt errors" : "");
+                        + (logCounts.trakt422Count > 0 ? " · " + logCounts.trakt422Count + " Trakt.dll 422s" : "");
                 String note = logCounts.fontDirWarnCount > 0
                         ? "Font path warnings: " + logCounts.fontDirWarnCount + " (fallback active)"
                         : "Short jobs do not prove client playback";
@@ -1181,15 +1254,69 @@ public final class DiagnosticHistory {
         return sb.toString();
     }
 
+    static final class StartupCoreFilter {
+        final java.util.List<Double> validSeconds = new java.util.ArrayList<>();
+        int duplicateOrRestartCount = 0;
+        int anomalousCount = 0;
+        double maxFlaggedSec = 0.0;
+        JSONObject lastValidEvent = null;
+    }
+
+    static StartupCoreFilter filterValidStartupCoreEvents(JSONArray events) {
+        StartupCoreFilter result = new StartupCoreFilter();
+        if (events == null) return result;
+        java.util.Set<String> seenGenKeys = new java.util.HashSet<>();
+        for (int i = 0; i < events.length(); i++) {
+            JSONObject e = events.optJSONObject(i);
+            if (e == null || !"startup_core_complete".equals(e.optString("type", ""))) continue;
+            if (!e.has("msFromLaunch") || e.isNull("msFromLaunch")) continue;
+            double ms = e.optDouble("msFromLaunch", -1.0);
+            if (Double.isNaN(ms) || Double.isInfinite(ms) || ms < 0.0) {
+                result.anomalousCount++;
+                continue;
+            }
+            double sec = ms / 1000.0;
+            int appPid = e.optInt("appPid", -1);
+            int gen = e.optInt("launchGeneration", -1);
+            if (appPid > 0 && gen > 0) {
+                String genKey = appPid + ":" + gen;
+                if (!seenGenKeys.add(genKey)) {
+                    result.duplicateOrRestartCount++;
+                    result.maxFlaggedSec = Math.max(result.maxFlaggedSec, sec);
+                    continue;
+                }
+            }
+            if (ms > CORE_INIT_ANOMALY_MS) {
+                result.anomalousCount++;
+                result.maxFlaggedSec = Math.max(result.maxFlaggedSec, sec);
+                continue;
+            }
+            result.validSeconds.add(sec);
+            result.lastValidEvent = e;
+        }
+        return result;
+    }
+
+    static String ffmpegJobIdentity(JSONObject e) {
+        if (e == null) return "";
+        String jk = nonEmpty(e, "jobKey");
+        if (!jk.isEmpty()) return jk;
+        return nonEmpty(e, "logStamp") + "|" + nonEmpty(e, "category") + "|"
+                + nonEmpty(e, "vcodec") + "|" + nonEmpty(e, "acodec");
+    }
+
     static String buildStartupAndShutdownStats(JSONArray events) {
         if (events == null || events.length() == 0) return "";
         java.util.List<Double> allHttp = new java.util.ArrayList<>();
         java.util.List<Double> coldHttp = new java.util.ArrayList<>();
         java.util.List<Double> warmHttp = new java.util.ArrayList<>();
-        java.util.List<Double> coreInit = new java.util.ArrayList<>();
+        java.util.List<Double> recoveryHttp = new java.util.ArrayList<>();
+        java.util.List<Double> serverHttpOnly = new java.util.ArrayList<>();
         java.util.List<Double> fastHttp = new java.util.ArrayList<>();
         java.util.List<Double> fullHttp = new java.util.ArrayList<>();
-        int fgStarts = 0, bgStarts = 0, failCount = 0;
+        java.util.Set<String> seenHttpGenKeys = new java.util.HashSet<>();
+        int dupHttpCount = 0;
+        int fgStarts = 0, bgStarts = 0, failCount = 0, internalRestarts = 0;
         java.util.List<String> recentStarts = new java.util.ArrayList<>();
         java.util.List<Double> stopDurations = new java.util.ArrayList<>();
         int forceKills = 0;
@@ -1203,12 +1330,23 @@ public final class DiagnosticHistory {
             if (e == null) continue;
             String t = e.optString("type", "");
             if ("startup_http_ready".equals(t) && e.has("totalMs") && !e.isNull("totalMs")) {
+                int appPid = e.optInt("appPid", -1);
+                int gen = e.optInt("launchGeneration", -1);
+                if (appPid > 0 && gen > 0 && !seenHttpGenKeys.add(appPid + ":" + gen)) {
+                    dupHttpCount++;
+                    continue;
+                }
                 lastStart = e;
                 double sec = e.optDouble("totalMs") / 1000.0;
                 allHttp.add(sec);
+                if (e.has("httpMsFromLaunch") && !e.isNull("httpMsFromLaunch")) {
+                    double hSec = e.optDouble("httpMsFromLaunch") / 1000.0;
+                    if (hSec >= 0.0) serverHttpOnly.add(hSec);
+                }
                 String kind = nonEmpty(e, "startupKind");
                 if ("warm".equals(kind)) warmHttp.add(sec);
                 else if ("cold".equals(kind)) coldHttp.add(sec);
+                if (e.optBoolean("recovery", false)) recoveryHttp.add(sec);
                 boolean fast = e.optBoolean("fastPath", false);
                 if (fast) fastHttp.add(sec); else fullHttp.add(sec);
                 String ctx = "n/a";
@@ -1216,10 +1354,11 @@ public final class DiagnosticHistory {
                     if (e.optBoolean("appInForeground")) { fgStarts++; ctx = "FG"; }
                     else { bgStarts++; ctx = "BG"; }
                 }
-                String tag = kind.isEmpty() ? (fast ? "fast" : "full") : (kind + "/" + (fast ? "fast" : "full"));
+                String recTag = e.optBoolean("recovery", false) ? "/rec" : "";
+                String tag = (kind.isEmpty() ? (fast ? "fast" : "full") : (kind + "/" + (fast ? "fast" : "full"))) + recTag;
                 recentStarts.add(String.format(java.util.Locale.US, "%.2fs(%s/%s)", sec, tag, ctx));
-            } else if ("startup_core_complete".equals(t) && e.has("msFromLaunch") && !e.isNull("msFromLaunch")) {
-                coreInit.add(e.optDouble("msFromLaunch") / 1000.0);
+            } else if ("jellyfin_internal_restart".equals(t) || "jellyfin_internal_restart_complete".equals(t)) {
+                internalRestarts++;
             } else if ("startup_bg_complete".equals(t)) {
                 lastBg = e;
             } else if ("startup_resource_snapshot".equals(t)) {
@@ -1235,6 +1374,7 @@ public final class DiagnosticHistory {
                 }
             }
         }
+        StartupCoreFilter coreFilter = filterValidStartupCoreEvents(events);
         StringBuilder sb = new StringBuilder();
         if (!allHttp.isEmpty()) {
             com.fishbowl.app.core.StartupProfiler.Stats allStats =
@@ -1245,15 +1385,48 @@ public final class DiagnosticHistory {
             if (fgStarts > 0 || bgStarts > 0) sb.append(" · FG ").append(fgStarts).append(" / BG ").append(bgStarts);
             sb.append('\n');
             sb.append(allStats.formatLine("HTTP Ready")).append('\n');
+            com.fishbowl.app.core.StartupProfiler.Stats launchHttpStats =
+                    com.fishbowl.app.core.StartupProfiler.computeStats(serverHttpOnly);
+            if (launchHttpStats != null) sb.append(launchHttpStats.formatLine("Server Ready")).append('\n');
             com.fishbowl.app.core.StartupProfiler.Stats warmStats =
                     com.fishbowl.app.core.StartupProfiler.computeStats(warmHttp);
             com.fishbowl.app.core.StartupProfiler.Stats coldStats =
                     com.fishbowl.app.core.StartupProfiler.computeStats(coldHttp);
+            com.fishbowl.app.core.StartupProfiler.Stats recStats =
+                    com.fishbowl.app.core.StartupProfiler.computeStats(recoveryHttp);
             com.fishbowl.app.core.StartupProfiler.Stats coreStats =
-                    com.fishbowl.app.core.StartupProfiler.computeStats(coreInit);
+                    com.fishbowl.app.core.StartupProfiler.computeStats(coreFilter.validSeconds);
             if (coldStats != null) sb.append(coldStats.formatLine("Cold Ready")).append('\n');
             if (warmStats != null) sb.append(warmStats.formatLine("Warm Ready")).append('\n');
+            if (recStats != null) sb.append(recStats.formatLine("Recovery  ")).append('\n');
             if (coreStats != null) sb.append(coreStats.formatLine("Core Init ")).append('\n');
+            if (coreFilter.duplicateOrRestartCount > 0 || coreFilter.anomalousCount > 0
+                    || dupHttpCount > 0 || internalRestarts > 0) {
+                sb.append("Flagged startup records: ");
+                boolean first = true;
+                if (coreFilter.duplicateOrRestartCount > 0) {
+                    sb.append(coreFilter.duplicateOrRestartCount).append(" duplicate/in-process Core Init");
+                    first = false;
+                }
+                if (coreFilter.anomalousCount > 0) {
+                    if (!first) sb.append(" · ");
+                    sb.append(coreFilter.anomalousCount).append(" anomalous Core Init (>120s/invalid)");
+                    first = false;
+                }
+                if (coreFilter.maxFlaggedSec > 0.0) {
+                    sb.append(String.format(java.util.Locale.US, " [max %.2fs excluded]", coreFilter.maxFlaggedSec));
+                }
+                if (dupHttpCount > 0) {
+                    if (!first) sb.append(" · ");
+                    sb.append(dupHttpCount).append(" dup HTTP Ready");
+                    first = false;
+                }
+                if (internalRestarts > 0) {
+                    if (!first) sb.append(" · ");
+                    sb.append(internalRestarts).append(" internal restart event(s)");
+                }
+                sb.append('\n');
+            }
             if (!fastHttp.isEmpty() || !fullHttp.isEmpty()) {
                 sb.append("Fast vs Full: ");
                 if (!fastHttp.isEmpty()) sb.append(String.format(java.util.Locale.US, "fast %.2fs (%d)",
@@ -1407,16 +1580,20 @@ public final class DiagnosticHistory {
                 JSONObject r = reports.optJSONObject(i);
                 if (r == null) continue;
                 String mode = r.optString("overallMode", "");
-                if ("Direct Play".equals(mode) || "Direct Stream".equals(mode)) {
-                    dpN++; dpStall += r.optInt("stallEvents");
+                boolean hadVideoTranscode = r.optBoolean("hadHwVideoTranscode", false)
+                        || r.optBoolean("hadSwVideoTranscode", false)
+                        || r.optLong("hwVideoTranscodeMs", 0L) > 0L
+                        || r.optLong("swVideoTranscodeMs", 0L) > 0L;
+                if (!hadVideoTranscode && ("Direct Play".equals(mode) || "Direct Stream".equals(mode))) {
+                    dpN++; dpStall += stalls_safe(r);
                     if (r.has("combinedPssPeakKiB") && !r.isNull("combinedPssPeakKiB")) {
                         dpPss += r.optDouble("combinedPssPeakKiB") / 1024.0; dpPssN++;
                     }
                     if (r.has("batteryTempPeakC") && !r.isNull("batteryTempPeakC")) {
                         dpTemp += r.optDouble("batteryTempPeakC"); dpTempN++;
                     }
-                } else if ("Transcoding".equals(mode)) {
-                    trN++; trStall += r.optInt("stallEvents");
+                } else if ("Transcoding".equals(mode) || hadVideoTranscode) {
+                    trN++; trStall += stalls_safe(r);
                     if (r.has("combinedPssPeakKiB") && !r.isNull("combinedPssPeakKiB")) {
                         trPss += r.optDouble("combinedPssPeakKiB") / 1024.0; trPssN++;
                     }
@@ -1566,11 +1743,28 @@ public final class DiagnosticHistory {
             if (!br.isEmpty()) sb.append(' ').append(br);
         }
         if (!hls.isEmpty()) sb.append(" · hls ").append(hls).append('s');
+        if (e.optBoolean("isSeekOrResume", false)) {
+            sb.append(" · seek");
+            if (e.has("startNumber") && !e.isNull("startNumber")) {
+                sb.append("#").append(e.optInt("startNumber"));
+            }
+        }
+        String playlistId = nonEmpty(e, "hlsPlaylistId");
+        if (!playlistId.isEmpty()) {
+            sb.append(" · pl=").append(playlistId.length() > 6 ? playlistId.substring(0, 6) : playlistId);
+        }
         if (e.has("speedX") && !e.isNull("speedX")) {
             sb.append(String.format(java.util.Locale.US, " · %.2fx", e.optDouble("speedX")));
         }
+        if (e.has("exitCode") && !e.isNull("exitCode")) {
+            sb.append(" · exit=").append(e.optInt("exitCode"));
+        }
         if (!exit.isEmpty()) sb.append(" · ").append(exit);
         return sb.toString();
+    }
+
+    private static int stalls_safe(JSONObject r) {
+        return r != null ? r.optInt("stallEvents") : 0;
     }
 
     private static void appendBucketDelta(StringBuilder sb, String label, JSONArray samples,
@@ -1658,35 +1852,124 @@ public final class DiagnosticHistory {
         return String.format(java.util.Locale.US, "%dm %02ds", m, s);
     }
 
-    static Double computeUnpluggedDrainPerHour(JSONArray samples) {
-        if (samples == null || samples.length() < 2) return null;
-        double totalDrop = 0.0;
-        long totalMs = 0L;
+    static final class BatteryDrainStats {
+        final long unpluggedMs;
+        final long pluggedMs;
+        final long idleUnpluggedMs;
+        final long playingUnpluggedMs;
+        final double totalDropPct;
+        final Double overallDrainPerHr;
+        final Double idleDrainPerHr;
+        final Double playingDrainPerHr;
+        final Double counterDrainUahPerHr;
+        final String confidence;
+
+        BatteryDrainStats(long unpluggedMs, long pluggedMs, long idleUnpluggedMs, long playingUnpluggedMs,
+                          double totalDropPct, Double overallDrainPerHr, Double idleDrainPerHr,
+                          Double playingDrainPerHr, Double counterDrainUahPerHr, String confidence) {
+            this.unpluggedMs = unpluggedMs;
+            this.pluggedMs = pluggedMs;
+            this.idleUnpluggedMs = idleUnpluggedMs;
+            this.playingUnpluggedMs = playingUnpluggedMs;
+            this.totalDropPct = totalDropPct;
+            this.overallDrainPerHr = overallDrainPerHr;
+            this.idleDrainPerHr = idleDrainPerHr;
+            this.playingDrainPerHr = playingDrainPerHr;
+            this.counterDrainUahPerHr = counterDrainUahPerHr;
+            this.confidence = confidence;
+        }
+    }
+
+    static BatteryDrainStats computeBatteryDrainStats(JSONArray samples) {
+        if (samples == null || samples.length() < 2) {
+            return new BatteryDrainStats(0L, 0L, 0L, 0L, 0.0, null, null, null, null, "insufficient");
+        }
+        double totalDrop = 0.0, idleDrop = 0.0, playDrop = 0.0;
+        long totalMs = 0L, pluggedMs = 0L, idleMs = 0L, playMs = 0L;
+        long counterDropUah = 0L, counterMs = 0L;
         Double prevPct = null;
+        Long prevCounter = null;
         long prevTime = 0L;
+        boolean prevPlugged = true;
+        boolean prevPlaying = false;
         for (int i = 0; i < samples.length(); i++) {
             JSONObject s = samples.optJSONObject(i);
             if (s == null) continue;
             JSONObject dev = s.optJSONObject("device");
-            if (dev == null || !dev.has("plugged") || dev.isNull("plugged") || dev.optBoolean("plugged")) {
-                prevPct = null;
-                continue;
-            }
-            if (!dev.has("batteryPercent") || dev.isNull("batteryPercent")) {
-                prevPct = null;
-                continue;
-            }
-            double pct = dev.optDouble("batteryPercent");
             long t = s.optLong("timeMs");
-            if (prevPct != null && t > prevTime && t - prevTime <= 180_000L && prevPct >= pct) {
-                totalDrop += (prevPct - pct);
-                totalMs += (t - prevTime);
+            if (dev == null || !dev.has("plugged") || dev.isNull("plugged")) {
+                prevPct = null; prevCounter = null; continue;
             }
-            prevPct = pct;
-            prevTime = t;
+            boolean plugged = dev.optBoolean("plugged");
+            boolean playing = s.has("sessionCount") && !s.isNull("sessionCount") && s.optInt("sessionCount") > 0;
+            if (plugged) {
+                if (prevTime > 0L && prevPlugged && t > prevTime && t - prevTime <= 180_000L) {
+                    pluggedMs += (t - prevTime);
+                }
+                prevPlugged = true; prevPct = null; prevCounter = null; prevTime = t;
+                continue;
+            }
+            Double pct = (dev.has("batteryPercent") && !dev.isNull("batteryPercent"))
+                    ? dev.optDouble("batteryPercent") : null;
+            Long counter = (dev.has("batteryChargeCounterUah") && !dev.isNull("batteryChargeCounterUah")
+                    && dev.optLong("batteryChargeCounterUah") > 0L)
+                    ? dev.optLong("batteryChargeCounterUah") : null;
+            if (!prevPlugged && prevTime > 0L && t > prevTime && t - prevTime <= 180_000L) {
+                long dt = t - prevTime;
+                if (prevPct != null && pct != null && prevPct >= pct) {
+                    double dp = prevPct - pct;
+                    totalDrop += dp;
+                    totalMs += dt;
+                    if (prevPlaying || playing) { playDrop += dp; playMs += dt; }
+                    else { idleDrop += dp; idleMs += dt; }
+                }
+                if (prevCounter != null && counter != null && prevCounter >= counter) {
+                    counterDropUah += (prevCounter - counter);
+                    counterMs += dt;
+                }
+            }
+            prevPlugged = false; prevPlaying = playing; prevPct = pct; prevCounter = counter; prevTime = t;
         }
-        if (totalMs < 5L * 60L * 1000L) return null;
-        return totalDrop * 3_600_000.0 / totalMs;
+        Double overallRate = null;
+        String confidence = "insufficient";
+        if (totalMs >= 5L * 60L * 1000L && (totalDrop > 0.0 || totalMs >= 30L * 60L * 1000L)) {
+            overallRate = totalDrop * 3_600_000.0 / totalMs;
+            confidence = totalMs >= 30L * 60L * 1000L ? "good" : "low";
+        }
+        Double idleRate = (idleMs >= 5L * 60L * 1000L && (idleDrop > 0.0 || idleMs >= 30L * 60L * 1000L))
+                ? idleDrop * 3_600_000.0 / idleMs : null;
+        Double playRate = (playMs >= 5L * 60L * 1000L && (playDrop > 0.0 || playMs >= 30L * 60L * 1000L))
+                ? playDrop * 3_600_000.0 / playMs : null;
+        Double counterRate = (counterMs >= 5L * 60L * 1000L && counterDropUah > 0L)
+                ? counterDropUah * 3_600_000.0 / counterMs : null;
+        if ("insufficient".equals(confidence) && counterRate != null) {
+            confidence = "counter_only";
+        }
+        return new BatteryDrainStats(totalMs, pluggedMs, idleMs, playMs, totalDrop,
+                overallRate, idleRate, playRate, counterRate, confidence);
+    }
+
+    static String formatBatteryDrainValue(BatteryDrainStats bds) {
+        if (bds == null) return "insufficient data";
+        if (bds.overallDrainPerHr != null) {
+            String base = String.format(java.util.Locale.US, "%.1f%%/hr (%s confidence)",
+                    bds.overallDrainPerHr, bds.confidence);
+            if (bds.counterDrainUahPerHr != null) {
+                base += String.format(java.util.Locale.US, " · %.0f mAh/hr", bds.counterDrainUahPerHr / 1000.0);
+            }
+            return base;
+        }
+        if (bds.counterDrainUahPerHr != null) {
+            return String.format(java.util.Locale.US, "counter %.0f mAh/hr (%% unchanged)",
+                    bds.counterDrainUahPerHr / 1000.0);
+        }
+        long mins = bds.unpluggedMs / 60_000L;
+        if (mins < 5L) return "insufficient data (need >=5 min unplugged)";
+        return "insufficient data (" + mins + " min unplugged, % unchanged)";
+    }
+
+    static Double computeUnpluggedDrainPerHour(JSONArray samples) {
+        return computeBatteryDrainStats(samples).overallDrainPerHr;
     }
 
     private static void appendBucketAverages(StringBuilder sb, String label, JSONArray samples,
@@ -1908,7 +2191,23 @@ public final class DiagnosticHistory {
                     if (!fmt.isEmpty()) out.append(" · ").append(fmt);
                     out.append('\n');
                     String conv = nonEmpty(r, "conversionSummary");
+                    String peakConv = nonEmpty(r, "peakConversionSummary");
                     if (!conv.isEmpty()) out.append("  Convert: ").append(conv).append('\n');
+                    else if (!peakConv.isEmpty()) out.append("  Prior convert: ").append(peakConv).append('\n');
+                    long dpMs = r.optLong("directPlayMs", 0L);
+                    long dsMs = r.optLong("directStreamMs", 0L);
+                    long aoMs = r.optLong("audioOnlyTranscodeMs", 0L);
+                    long hwMs = r.optLong("hwVideoTranscodeMs", 0L);
+                    long swMs = r.optLong("swVideoTranscodeMs", 0L);
+                    if (dpMs + dsMs + aoMs + hwMs + swMs > 0L) {
+                        java.util.List<String> modes = new java.util.ArrayList<>();
+                        if (dpMs > 0L) modes.add("DP " + formatDurationShort(dpMs));
+                        if (dsMs > 0L) modes.add("Remux " + formatDurationShort(dsMs));
+                        if (aoMs > 0L) modes.add("Audio " + formatDurationShort(aoMs));
+                        if (hwMs > 0L) modes.add("HW " + formatDurationShort(hwMs));
+                        if (swMs > 0L) modes.add("SW " + formatDurationShort(swMs));
+                        out.append("  Modes: ").append(android.text.TextUtils.join(" · ", modes)).append('\n');
+                    }
                     out.append("  Dur ").append(formatDurationShort(r.optLong("durationMs")))
                             .append(" (On ").append(formatDurationShort(r.optLong("screenOnMs")))
                             .append(" / Off ").append(formatDurationShort(r.optLong("screenOffMs")))
@@ -1975,11 +2274,22 @@ public final class DiagnosticHistory {
                 out.append("\nCHARGING ON vs OFF & BATTERY\n");
                 appendBucketAverages(out, "Charging ON : ", samples, "plugged", true);
                 appendBucketAverages(out, "Charging OFF: ", samples, "plugged", false);
-                Double drainPerHr = computeUnpluggedDrainPerHour(samples);
-                out.append("Battery drain (unplugged): ")
-                        .append(drainPerHr != null
-                                ? String.format(java.util.Locale.US, "%.1f%%/hr\n", drainPerHr)
-                                : "need >=5 min unplugged\n");
+                BatteryDrainStats bds = computeBatteryDrainStats(samples);
+                out.append("Battery drain (unplugged): ").append(formatBatteryDrainValue(bds)).append('\n');
+                if (bds.idleDrainPerHr != null || bds.playingDrainPerHr != null) {
+                    out.append("  Split: ");
+                    if (bds.idleDrainPerHr != null) {
+                        out.append(String.format(java.util.Locale.US, "idle %.1f%%/hr (%dm)",
+                                bds.idleDrainPerHr, bds.idleUnpluggedMs / 60_000L));
+                    }
+                    if (bds.idleDrainPerHr != null && bds.playingDrainPerHr != null) out.append(" · ");
+                    if (bds.playingDrainPerHr != null) {
+                        out.append(String.format(java.util.Locale.US, "playing %.1f%%/hr (%dm)",
+                                bds.playingDrainPerHr, bds.playingUnpluggedMs / 60_000L));
+                    }
+                    out.append('\n');
+                }
+                out.append("Thermal note: Android thermalStatus reflects skin headroom, not battery/CPU limits.\n");
 
                 out.append("\nRELIABILITY & NETWORK\n");
                 appendHealthReliability(out, samples, events);
@@ -2008,7 +2318,7 @@ public final class DiagnosticHistory {
                 } else if ("startup_http_ready".equals(t)) {
                     lastHttp = e;
                 } else if ("startup_core_complete".equals(t)) {
-                    lastCore = e;
+                    if (e.optDouble("msFromLaunch", -1.0) <= CORE_INIT_ANOMALY_MS) lastCore = e;
                 } else if ("library_scan_completed".equals(t)) {
                     lastScan = e;
                 } else if ("splashscreen_post_scan".equals(t)) {
@@ -2073,9 +2383,11 @@ public final class DiagnosticHistory {
 
                 // Short-lived FFmpeg job log observations (exit 0 does not prove client playback).
                 java.util.List<String> ffmpegJobs = new java.util.ArrayList<>();
-                for (int i = events.length() - 1; i >= 0 && ffmpegJobs.size() < 6; i--) {
+                java.util.Set<String> seenJobIds = new java.util.HashSet<>();
+                for (int i = events.length() - 1; i >= 0 && ffmpegJobs.size() < 8; i--) {
                     JSONObject ev = events.optJSONObject(i);
                     if (ev != null && "ffmpeg_job_observed".equals(ev.optString("type"))) {
+                        if (!seenJobIds.add(ffmpegJobIdentity(ev))) continue;
                         String line = formatFfmpegJobLine(ev);
                         if (!line.isEmpty()) ffmpegJobs.add(line);
                     }

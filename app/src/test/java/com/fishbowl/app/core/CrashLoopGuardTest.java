@@ -70,4 +70,12 @@ public class CrashLoopGuardTest {
         List<Long> pruned = CrashLoopGuard.pruneWindow(Arrays.asList(1000L, 50_000L, 90_000L), 100_000L, 60_000L);
         assertEquals(Arrays.asList(50_000L, 90_000L), pruned);
     }
+
+    @Test
+    public void healthyDatabaseCannotBypassCrashLoopLastResortHeal() {
+        assertFalse(com.fishbowl.app.JellyfinController.shouldAttemptLastResortDbHeal(true, true));
+        assertTrue(com.fishbowl.app.JellyfinController.shouldAttemptLastResortDbHeal(true, false));
+        assertTrue(com.fishbowl.app.JellyfinController.shouldAttemptLastResortDbHeal(false, false));
+        assertTrue(com.fishbowl.app.JellyfinController.shouldAttemptLastResortDbHeal(false, true));
+    }
 }

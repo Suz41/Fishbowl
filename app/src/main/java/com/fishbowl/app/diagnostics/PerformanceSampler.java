@@ -71,6 +71,16 @@ public final class PerformanceSampler {
                 Long.parseLong(fields[19])};
     }
 
+    static String batteryStatusLabel(int status) {
+        switch (status) {
+            case BatteryManager.BATTERY_STATUS_CHARGING: return "charging";
+            case BatteryManager.BATTERY_STATUS_DISCHARGING: return "discharging";
+            case BatteryManager.BATTERY_STATUS_FULL: return "full";
+            case BatteryManager.BATTERY_STATUS_NOT_CHARGING: return "not_charging";
+            default: return "unknown";
+        }
+    }
+
     static Double cpuPercent(long deltaTicks, long clockTicks, long deltaMs) {
         if (deltaTicks < 0 || clockTicks <= 0 || deltaMs <= 0) return null;
         return deltaTicks * 100_000.0 / clockTicks / deltaMs;
@@ -148,7 +158,7 @@ public final class PerformanceSampler {
             }
         } catch (RuntimeException ignored) {}
         int thermal = -1;
-        try { thermal = new ResourceMonitor(context).getThermalStatus(); }
+        try { thermal = ResourceMonitor.getThermalStatus(context); }
         catch (RuntimeException ignored) {}
         DiagnosticHistory.put(item, "thermalStatus", thermal >= 0 ? thermal : null);
         try {
@@ -157,9 +167,30 @@ public final class PerformanceSampler {
                 int level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
                 int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
                 int temp = battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+                int voltageMv = battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
+                int status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
                 DiagnosticHistory.put(item, "batteryPercent", level >= 0 && scale > 0 ? level * 100.0 / scale : null);
                 DiagnosticHistory.put(item, "batteryTempC", temp != Integer.MIN_VALUE ? temp / 10.0 : null);
+                DiagnosticHistory.put(item, "batteryVoltageMv", voltageMv > 0 ? voltageMv : null);
+                DiagnosticHistory.put(item, "batteryStatus", batteryStatusLabel(status));
                 DiagnosticHistory.put(item, "plugged", battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                BatteryManager bm = (BatteryManager) context.getSystemService(Context.BATTERY_SERVICE);
+                if (bm != null) {
+                    int chargeUah = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+                    if (chargeUah > 0 && chargeUah != Integer.MIN_VALUE) {
+                        DiagnosticHistory.put(item, "batteryChargeCounterUah", chargeUah);
+                    }
+                    long energyNwh = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER);
+                    if (energyNwh > 0L && energyNwh != Long.MIN_VALUE) {
+                        DiagnosticHistory.put(item, "batteryEnergyCounterNwh", energyNwh);
+                    }
+                    int currentNowUa = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+                    if (currentNowUa != Integer.MIN_VALUE && currentNowUa != 0) {
+                        DiagnosticHistory.put(item, "batteryCurrentNowUa", currentNowUa);
+                    }
+                }
             }
         } catch (RuntimeException ignored) {}
         DiagnosticHistory.put(item, "cpuCount", Runtime.getRuntime().availableProcessors());

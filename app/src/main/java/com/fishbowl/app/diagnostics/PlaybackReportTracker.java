@@ -38,15 +38,75 @@ public final class PlaybackReportTracker {
 
     private static final List<String> ACTIVE_SUMMARY_SNAPSHOT = new ArrayList<>();
     private static final Object SNAP_LOCK = new Object();
+    private static final int MAX_MODE_TRANSITIONS = 12;
 
     private final Map<String, ActiveRecord> active = new HashMap<>();
+    private boolean lastScreenInteractive = true;
     private long lastMemSampleElapsedMs = 0L;
     private long lastAppPssKiB = -1L;
     private long lastAppSwapKiB = -1L;
     private long lastJfPssKiB = -1L;
     private long lastJfSwapKiB = -1L;
 
-    private static final class ActiveRecord {
+    static String classifyPlaybackBucket(PlaybackSession pb) {
+        if (pb == null) return "other";
+        if (pb.getVideoMode() == PlaybackSession.StreamMode.TRANSCODING) {
+            return Boolean.TRUE.equals(pb.getHardwareAccel().getEnabled())
+                    ? "hw_video_transcode" : "sw_video_transcode";
+        }
+        if (pb.getOverallMode() == PlaybackSession.PlaybackMode.TRANSCODING
+                && pb.getAudioMode() == PlaybackSession.StreamMode.TRANSCODING) {
+            return "audio_only_transcode";
+        }
+        if (pb.getOverallMode() == PlaybackSession.PlaybackMode.DIRECT_STREAM) {
+            return "direct_stream";
+        }
+        if (pb.getOverallMode() == PlaybackSession.PlaybackMode.DIRECT_PLAY) {
+            return "direct_play";
+        }
+        return "other";
+    }
+
+    static void applyBucketDelta(ActiveRecord rec, long dt) {
+        if (rec == null || dt <= 0L) return;
+        String bucket = rec.currentBucket;
+        if ("hw_video_transcode".equals(bucket)) {
+            rec.hwVideoTranscodeMs += dt;
+            rec.hadHwVideoTranscode = true;
+        } else if ("sw_video_transcode".equals(bucket)) {
+            rec.swVideoTranscodeMs += dt;
+            rec.hadSwVideoTranscode = true;
+        } else if ("audio_only_transcode".equals(bucket)) {
+            rec.audioOnlyTranscodeMs += dt;
+            rec.hadAudioOnlyTranscode = true;
+        } else if ("direct_stream".equals(bucket)) {
+            rec.directStreamMs += dt;
+        } else if ("direct_play".equals(bucket)) {
+            rec.directPlayMs += dt;
+        }
+    }
+
+    static void recordBucketTransition(ActiveRecord rec, String newBucket, String newModeLabel) {
+        if (rec == null || newBucket == null || newBucket.isEmpty()) return;
+        if (rec.currentBucket != null && !rec.currentBucket.equals(newBucket)) {
+            long offsetSec = (rec.screenOnMs + rec.screenOffMs + rec.pausedMs) / 1000L;
+            if (rec.modeTransitions.size() < MAX_MODE_TRANSITIONS) {
+                rec.modeTransitions.add(offsetSec + "s:" + rec.currentBucket + "->" + newBucket);
+            }
+        }
+        rec.currentBucket = newBucket;
+        if ("hw_video_transcode".equals(newBucket)) rec.hadHwVideoTranscode = true;
+        else if ("sw_video_transcode".equals(newBucket)) rec.hadSwVideoTranscode = true;
+        else if ("audio_only_transcode".equals(newBucket)) rec.hadAudioOnlyTranscode = true;
+        if (newModeLabel != null && !newModeLabel.isEmpty()) {
+            if (rec.overallMode != null && !newModeLabel.equals(rec.overallMode)) {
+                rec.modeChanges++;
+            }
+            rec.overallMode = newModeLabel;
+        }
+    }
+
+    static final class ActiveRecord {
         final String reportId = UUID.randomUUID().toString();
         final long startedAtMs = System.currentTimeMillis();
         long lastPollElapsedMs;
@@ -58,12 +118,23 @@ public final class PlaybackReportTracker {
         String clientName;
         String deviceName;
         String overallMode;
+        String currentBucket = "other";
         String formatSummary;
         String conversionSummary;
+        String peakConversionSummary = "";
         String transcodeReasons;
         String subtitleSummary;
         String subtitleMode;
         int modeChanges;
+        boolean hadHwVideoTranscode;
+        boolean hadSwVideoTranscode;
+        boolean hadAudioOnlyTranscode;
+        final List<String> modeTransitions = new ArrayList<>();
+        long directPlayMs;
+        long directStreamMs;
+        long audioOnlyTranscodeMs;
+        long hwVideoTranscodeMs;
+        long swVideoTranscodeMs;
         long screenOnMs;
         long screenOffMs;
         long pluggedMs;
@@ -120,15 +191,17 @@ public final class PlaybackReportTracker {
 
     public synchronized void onScreenChanged(boolean screenInteractive) {
         long now = SystemClock.elapsedRealtime();
+        boolean wasScreenOn = lastScreenInteractive;
+        lastScreenInteractive = screenInteractive;
         for (ActiveRecord rec : active.values()) {
-            accumulateElapsed(rec, now, !screenInteractive, rec.hasPluggedState ? rec.wasPlugged : rec.plugged);
+            accumulateElapsed(rec, now, wasScreenOn, rec.hasPluggedState ? rec.wasPlugged : rec.plugged);
         }
     }
 
     public synchronized void onPowerChanged(boolean charging) {
         long now = SystemClock.elapsedRealtime();
         for (ActiveRecord rec : active.values()) {
-            accumulateElapsed(rec, now, true, rec.hasPluggedState ? rec.wasPlugged : !charging);
+            accumulateElapsed(rec, now, lastScreenInteractive, rec.hasPluggedState ? rec.wasPlugged : !charging);
             rec.wasPlugged = charging;
             rec.plugged = charging;
             rec.hasPluggedState = true;
@@ -153,12 +226,14 @@ public final class PlaybackReportTracker {
             if (inFg) rec.appFgMs += dt;
             else rec.appBgMs += dt;
             if (scanActive) rec.scanOverlapMs += dt;
+            applyBucketDelta(rec, dt);
         }
         rec.lastPollElapsedMs = nowElapsed;
     }
 
     public synchronized void update(Context context, JellyfinController controller,
                                     List<PlaybackSession> sessions, boolean screenInteractive) {
+        lastScreenInteractive = screenInteractive;
         long nowElapsed = SystemClock.elapsedRealtime();
         Set<String> seen = new HashSet<>();
 
@@ -184,23 +259,25 @@ public final class PlaybackReportTracker {
                 seen.add(key);
                 ActiveRecord rec = active.get(key);
                 boolean isNew = (rec == null);
+                String newMode = pb.getOverallMode().getLabel();
+                String newBucket = classifyPlaybackBucket(pb);
                 if (isNew) {
                     rec = new ActiveRecord();
                     rec.lastPollElapsedMs = nowElapsed;
                     rec.lastProgressElapsedMs = nowElapsed;
                     rec.lastPositionTicks = pb.getPositionTicks();
-                    rec.overallMode = pb.getOverallMode().getLabel();
+                    rec.overallMode = newMode;
+                    rec.currentBucket = newBucket;
+                    if ("hw_video_transcode".equals(newBucket)) rec.hadHwVideoTranscode = true;
+                    else if ("sw_video_transcode".equals(newBucket)) rec.hadSwVideoTranscode = true;
+                    else if ("audio_only_transcode".equals(newBucket)) rec.hadAudioOnlyTranscode = true;
                     active.put(key, rec);
                 } else {
                     boolean prevChg = dev != null ? dev.optBoolean("plugged", rec.plugged) : rec.plugged;
                     accumulateElapsed(rec, nowElapsed, screenInteractive, prevChg);
+                    recordBucketTransition(rec, newBucket, newMode);
                 }
 
-                String newMode = pb.getOverallMode().getLabel();
-                if (!newMode.equals(rec.overallMode)) {
-                    rec.modeChanges++;
-                    rec.overallMode = newMode;
-                }
                 rec.mediaTitle = pb.getMediaTitle();
                 rec.mediaType = pb.getMediaType();
                 rec.clientName = pb.getClientName();
@@ -208,6 +285,12 @@ public final class PlaybackReportTracker {
                 rec.formatSummary = buildFormatSummary(pb);
                 CharSequence conv = pb.conversionSummaryColored(false);
                 rec.conversionSummary = conv != null ? conv.toString() : "";
+                if (!rec.conversionSummary.isEmpty()
+                        && (rec.peakConversionSummary.isEmpty()
+                            || "hw_video_transcode".equals(newBucket)
+                            || "sw_video_transcode".equals(newBucket))) {
+                    rec.peakConversionSummary = rec.conversionSummary;
+                }
                 rec.transcodeReasons = pb.getTranscodeReasons().isEmpty()
                         ? "" : android.text.TextUtils.join("; ", pb.getTranscodeReasons());
                 PlaybackSession.SubtitleDetails sub = pb.getSubtitle();
@@ -229,7 +312,10 @@ public final class PlaybackReportTracker {
                     else if (rec.paused && !nowPaused) rec.resumeEvents++;
 
                     int jumpSec = detectSeekJumpSeconds(rec.lastPositionTicks, pos, nowPaused, rec.paused);
-                    if (jumpSec != 0) {
+                    boolean restartFromEnd = rec.lastPositionTicks > 600_000_000L && pos < 100_000_000L;
+                    if (restartFromEnd) {
+                        rec.seekPendingElapsedMs = 0L;
+                    } else if (jumpSec != 0) {
                         rec.seekEvents++;
                         rec.lastSeekJumpSec = jumpSec;
                         rec.seekPendingElapsedMs = nowElapsed;
@@ -341,7 +427,7 @@ public final class PlaybackReportTracker {
         long nowElapsed = SystemClock.elapsedRealtime();
         boolean interrupted = !"normal".equals(stopReason);
         for (ActiveRecord rec : active.values()) {
-            accumulateElapsed(rec, nowElapsed, false, rec.hasPluggedState ? rec.wasPlugged : rec.plugged);
+            accumulateElapsed(rec, nowElapsed, lastScreenInteractive, rec.hasPluggedState ? rec.wasPlugged : rec.plugged);
             JSONObject obj = toJson(rec, true,
                     computeVerdict(rec.thermalPeak, rec.stallEvents, interrupted, false), false);
             DiagnosticHistory.put(obj, "stopReason", stopReason);
@@ -394,6 +480,7 @@ public final class PlaybackReportTracker {
         if (rec.seekRecoveryCount > 0) {
             DiagnosticHistory.put(obj, "seekAvgMs", rec.seekRecoveryTotalMs / (double) rec.seekRecoveryCount);
             DiagnosticHistory.put(obj, "seekMaxMs", rec.seekRecoveryMaxMs);
+            DiagnosticHistory.put(obj, "seekBasis", "client_poll_5s");
         }
         DiagnosticHistory.put(obj, "totalStallMs", rec.totalStallMs);
         DiagnosticHistory.put(obj, "mediaTitle", rec.mediaTitle);
@@ -401,8 +488,24 @@ public final class PlaybackReportTracker {
         DiagnosticHistory.put(obj, "clientName", rec.clientName);
         DiagnosticHistory.put(obj, "deviceName", rec.deviceName);
         DiagnosticHistory.put(obj, "overallMode", rec.overallMode);
+        DiagnosticHistory.put(obj, "directPlayMs", rec.directPlayMs);
+        DiagnosticHistory.put(obj, "directStreamMs", rec.directStreamMs);
+        DiagnosticHistory.put(obj, "audioOnlyTranscodeMs", rec.audioOnlyTranscodeMs);
+        DiagnosticHistory.put(obj, "hwVideoTranscodeMs", rec.hwVideoTranscodeMs);
+        DiagnosticHistory.put(obj, "swVideoTranscodeMs", rec.swVideoTranscodeMs);
+        DiagnosticHistory.put(obj, "hadHwVideoTranscode", rec.hadHwVideoTranscode);
+        DiagnosticHistory.put(obj, "hadSwVideoTranscode", rec.hadSwVideoTranscode);
+        DiagnosticHistory.put(obj, "hadAudioOnlyTranscode", rec.hadAudioOnlyTranscode);
+        if (!rec.modeTransitions.isEmpty()) {
+            org.json.JSONArray tr = new org.json.JSONArray();
+            for (String s : rec.modeTransitions) tr.put(s);
+            DiagnosticHistory.put(obj, "modeTransitions", tr);
+        }
         DiagnosticHistory.put(obj, "formatSummary", rec.formatSummary);
         DiagnosticHistory.put(obj, "conversionSummary", rec.conversionSummary);
+        if (!rec.peakConversionSummary.isEmpty()) {
+            DiagnosticHistory.put(obj, "peakConversionSummary", rec.peakConversionSummary);
+        }
         DiagnosticHistory.put(obj, "transcodeReasons", rec.transcodeReasons);
         DiagnosticHistory.put(obj, "subtitleSummary", rec.subtitleSummary);
         DiagnosticHistory.put(obj, "subtitleMode", rec.subtitleMode);

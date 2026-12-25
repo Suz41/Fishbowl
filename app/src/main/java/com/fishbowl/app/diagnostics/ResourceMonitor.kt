@@ -84,11 +84,16 @@ class ResourceMonitor(private val context: Context) {
     /**
      * Returns thermal status integer if supported (Android 10+ / API 29+), or -1 if unsupported.
      */
-    fun getThermalStatus(): Int {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            return powerManager?.currentThermalStatus ?: -1
+    fun getThermalStatus(): Int = getThermalStatus(context)
+
+    companion object {
+        @JvmStatic
+        fun getThermalStatus(context: Context): Int {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                return powerManager?.currentThermalStatus ?: -1
+            }
+            return -1
         }
-        return -1
     }
 }

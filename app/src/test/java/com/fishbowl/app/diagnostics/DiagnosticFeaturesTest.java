@@ -486,6 +486,194 @@ public class DiagnosticFeaturesTest {
         }
     }
 
+    @Test public void phase5StartupFilterExcludesInternalRestartDuplicatesAndFlagsAnomalies() throws Exception {
+        JSONArray events = new JSONArray()
+                .put(new JSONObject().put("type", "startup_http_ready").put("appPid", 100)
+                        .put("launchGeneration", 2).put("totalMs", 9000).put("httpMsFromLaunch", 8500)
+                        .put("startupKind", "cold").put("fastPath", false))
+                .put(new JSONObject().put("type", "startup_http_ready").put("appPid", 100)
+                        .put("launchGeneration", 2).put("totalMs", 9100).put("httpMsFromLaunch", 8600)
+                        .put("startupKind", "cold").put("fastPath", false))
+                .put(new JSONObject().put("type", "startup_http_ready").put("appPid", 100)
+                        .put("launchGeneration", 8).put("totalMs", 10851).put("httpMsFromLaunch", 10537)
+                        .put("startupKind", "warm").put("recovery", true).put("fastPath", false))
+                .put(new JSONObject().put("type", "startup_core_complete").put("appPid", 100)
+                        .put("launchGeneration", 2).put("msFromLaunch", 8800))
+                .put(new JSONObject().put("type", "startup_core_complete").put("appPid", 100)
+                        .put("launchGeneration", 8).put("msFromLaunch", 9895))
+                // Exact SM6450 in-process restart duplicates (1552.16s and 1558.22s on generation 8)
+                .put(new JSONObject().put("type", "startup_core_complete").put("appPid", 100)
+                        .put("launchGeneration", 8).put("msFromLaunch", 1552155))
+                .put(new JSONObject().put("type", "startup_core_complete").put("appPid", 100)
+                        .put("launchGeneration", 8).put("msFromLaunch", 1558224))
+                // Different appPid with same launchGeneration=2 MUST NOT be treated as duplicate
+                .put(new JSONObject().put("type", "startup_core_complete").put("appPid", 200)
+                        .put("launchGeneration", 2).put("msFromLaunch", 7500))
+                // Non-duplicate anomaly (>120s) is flagged rather than silently dropped
+                .put(new JSONObject().put("type", "startup_core_complete").put("appPid", 300)
+                        .put("launchGeneration", 3).put("msFromLaunch", 240000));
+
+        DiagnosticHistory.StartupCoreFilter filter = DiagnosticHistory.filterValidStartupCoreEvents(events);
+        assertEquals(3, filter.validSeconds.size());
+        assertEquals(2, filter.duplicateOrRestartCount);
+        assertEquals(1, filter.anomalousCount);
+        assertEquals(1558.224, filter.maxFlaggedSec, 0.01);
+
+        String stats = DiagnosticHistory.buildStartupAndShutdownStats(events);
+        assertTrue(stats.contains("Starts (2):"));
+        assertTrue(stats.contains("Server Ready (n=2):"));
+        assertTrue(stats.contains("Recovery   (n=1):"));
+        assertTrue(stats.contains("Core Init  (n=3):"));
+        assertTrue(stats.contains("2 duplicate/in-process Core Init"));
+        assertTrue(stats.contains("1 anomalous Core Init (>120s/invalid)"));
+        assertTrue(stats.contains("1558.22s excluded"));
+        assertTrue(stats.contains("1 dup HTTP Ready"));
+    }
+
+    @Test public void phase5SamsungTvFfmpegSequenceCorrelatesAndDeduplicates() {
+        // Reproduces real 15:27:53 pos=0 -> 15:28:00 -ss resume pair on same playlist 8d13ec...
+        String playlist = "8d13ec053e3952f7ee45ca35ca1a36a8";
+        String headZero = "/bin/ffmpeg -c:v h264_mediacodec -ndk_codec 1 -i file:\"/storage/TV/ep1.mkv\" "
+                + "-codec:v:0 h264_mediacodec -b:v 292000 -ndk_codec 1 -ndk_async 1 -codec:a:0 ac3 -ac 2 -ab 128000 "
+                + "-f hls -hls_time 6 -hls_segment_type mpegts -start_number 0 "
+                + "-hls_segment_filename \"/cache/" + playlist + "%d.ts\" -y \"/cache/" + playlist + ".m3u8\"\n";
+        String headResume = "/bin/ffmpeg -ss 00:03:00.180 -c:v h264_mediacodec -ndk_codec 1 -i file:\"/storage/TV/ep1.mkv\" "
+                + "-codec:v:0 h264_mediacodec -b:v 292000 -ndk_codec 1 -ndk_async 1 -codec:a:0 ac3 -ac 2 -ab 128000 "
+                + "-f hls -hls_time 6 -hls_segment_type mpegts -start_number 30 "
+                + "-hls_segment_filename \"/cache/" + playlist + "%d.ts\" -y \"/cache/" + playlist + ".m3u8\"\n";
+
+        long baseMs = 1_798_192_680_000L;
+        // Partial log read while active (<15s old) -> in_progress (NOT incomplete_or_abandoned)
+        JSONObject activeResume = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-25_15-28-00_0df_abec6f77.log",
+                baseMs, 4096L, headResume, "frame=0 fps=0.0", baseMs + 5_000L);
+        assertEquals("in_progress", activeResume.optString("exitStatus"));
+        assertTrue(activeResume.optBoolean("isSeekOrResume"));
+        assertEquals(30, activeResume.optInt("startNumber"));
+        assertEquals(playlist, activeResume.optString("hlsPlaylistId"));
+        assertEquals("mpegts", activeResume.optString("segmentType"));
+        assertTrue(activeResume.optBoolean("ndkCodec"));
+        assertTrue(activeResume.optBoolean("ndkAsync"));
+        assertFalse(activeResume.optBoolean("playbackConfirmed"));
+
+        // Final log read after completion keeps identical jobKey so ring upserts instead of duplicating
+        JSONObject finishedResume = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-25_15-28-00_0df_abec6f77.log",
+                baseMs + 20_000L, 27181L, headResume,
+                "[hls @ 0x1] Opening '/cache/" + playlist + "30.ts' for writing\n"
+                        + "[q] command received. Exiting.\nframe=1910 speed=3.93x\n",
+                baseMs + 22_000L);
+        assertEquals(activeResume.optString("jobKey"), finishedResume.optString("jobKey"));
+        assertEquals("graceful_stop_unconfirmed", finishedResume.optString("exitStatus"));
+        assertFalse(finishedResume.optBoolean("playbackConfirmed"));
+
+        // Distinct pos=0 job sharing the same playlist gets a DIFFERENT jobKey
+        JSONObject zeroJob = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-25_15-27-53_0df_06b8c991.log",
+                baseMs - 7_000L, 23106L, headZero,
+                "[hls @ 0x1] Opening '/cache/" + playlist + "0.ts' for writing\n"
+                        + "[q] command received. Exiting.\nframe=585 speed=3.77x\n",
+                baseMs + 22_000L);
+        assertNotEquals(zeroJob.optString("jobKey"), finishedResume.optString("jobKey"));
+        assertFalse(zeroJob.optBoolean("isSeekOrResume"));
+        assertEquals(0, zeroJob.optInt("startNumber"));
+        assertFalse(zeroJob.toString().contains("ep1.mkv"));
+
+        // Server log correlation parses graceful [q] + exit code 0
+        String serverLog = "[2026-12-25 15:28:00.515 +05:30] [INF] [16] TranscodingJob: Stopping ffmpeg process with q command for \"/data/cache/" + playlist + ".m3u8\"\n"
+                + "[2026-12-25 15:28:00.863 +05:30] [INF] [16] TranscodeManager: FFmpeg exited with code 0\n";
+        Map<String, TranscodeLogTracker.CorrelatedStop> stops = TranscodeLogTracker.parseCorrelatedFfmpegStops(serverLog);
+        assertTrue(stops.containsKey(playlist));
+        assertTrue(stops.get(playlist).gracefulQuitRequested);
+        assertEquals(Integer.valueOf(0), stops.get(playlist).exitCode);
+
+        // Stale partial log (>15s old) still classifies as incomplete_or_abandoned
+        JSONObject abandoned = TranscodeLogTracker.parseFfmpegLog(
+                "FFmpeg.Transcode-2026-12-25_15-29-00_0df_dead9999.log",
+                baseMs, 2048L, headZero, "frame=0", baseMs + 45_000L);
+        assertEquals("incomplete_or_abandoned", abandoned.optString("exitStatus"));
+
+        // Timestamped TraktApi + ServerMediator HTTP 422 pair counts as 1 (not 2)
+        String traktPair = "[2026-12-25 13:37:26.366 +05:30] [ERR] [22] Trakt.Api.TraktApi: Exception handled in PostToTrakt\n"
+                + "System.Net.Http.HttpRequestException: Response status code does not indicate success: 422 (Unprocessable Entity).\n"
+                + "[2026-12-25 13:37:26.419 +05:30] [ERR] [22] Trakt.ServerMediator: Exception occurred while sending a playback status update to trakt.tv for user \"suz\".\n"
+                + "System.Net.Http.HttpRequestException: Response status code does not indicate success: 422 (Unprocessable Entity).\n"
+                + "[2026-12-25 13:39:10.100 +05:30] [ERR] [22] Trakt.Api.TraktApi: Exception handled in PostToTrakt\n"
+                + "System.Net.Http.HttpRequestException: Response status code does not indicate success: 422 (Unprocessable Entity).\n"
+                + "[2026-12-25 13:39:10.145 +05:30] [ERR] [22] Trakt.ServerMediator: Exception occurred while sending a playback status update to trakt.tv for user \"suz\".\n"
+                + "System.Net.Http.HttpRequestException: Response status code does not indicate success: 422 (Unprocessable Entity).\n";
+        assertEquals(2, TranscodeLogTracker.countTrakt422Errors(traktPair));
+    }
+
+    @Test public void phase5PlaybackModesAndBatteryConfidenceAvoidMisattribution() throws Exception {
+        PlaybackReportTracker.ActiveRecord rec = new PlaybackReportTracker.ActiveRecord();
+        rec.overallMode = "Transcoding";
+        rec.currentBucket = "hw_video_transcode";
+        PlaybackReportTracker.applyBucketDelta(rec, 18_000L);
+        PlaybackReportTracker.recordBucketTransition(rec, "direct_play", "Direct Play");
+        PlaybackReportTracker.applyBucketDelta(rec, 42_000L);
+        assertEquals(18_000L, rec.hwVideoTranscodeMs);
+        assertEquals(42_000L, rec.directPlayMs);
+        assertEquals(60_000L, rec.hwVideoTranscodeMs + rec.directPlayMs + rec.directStreamMs
+                + rec.audioOnlyTranscodeMs + rec.swVideoTranscodeMs);
+        assertTrue(rec.hadHwVideoTranscode);
+        assertEquals(1, rec.modeChanges);
+        assertEquals(1, rec.modeTransitions.size());
+        assertTrue(rec.modeTransitions.get(0).contains("hw_video_transcode->direct_play"));
+
+        // Comparison report must NOT classify a session with prior HW transcoding as pure Direct Play
+        JSONArray reports = new JSONArray()
+                .put(new JSONObject().put("overallMode", "Direct Play").put("hadHwVideoTranscode", true)
+                        .put("hwVideoTranscodeMs", 18000L).put("directPlayMs", 42000L).put("stallEvents", 0));
+        String cmp = DiagnosticHistory.buildComparisons(new JSONArray(), new JSONArray(), new JSONArray(), reports);
+        assertFalse(cmp.contains("Direct Play/Stream (1)"));
+        assertTrue(cmp.contains("Transcoding (1)"));
+
+        // Unchanged battery % over 9 min unplugged must return null / insufficient data (NOT 0.0%/hr)
+        JSONArray flat9Min = new JSONArray();
+        long t0 = 2_000_000L;
+        for (int i = 0; i < 10; i++) {
+            JSONObject dev = new JSONObject().put("plugged", false).put("batteryPercent", 99.0);
+            flat9Min.put(new JSONObject().put("timeMs", t0 + i * 60_000L).put("sessionCount", 0).put("device", dev));
+        }
+        DiagnosticHistory.BatteryDrainStats flatStats = DiagnosticHistory.computeBatteryDrainStats(flat9Min);
+        assertNull(flatStats.overallDrainPerHr);
+        assertEquals("insufficient", flatStats.confidence);
+        assertTrue(DiagnosticHistory.formatBatteryDrainValue(flatStats).contains("insufficient data"));
+
+        // Charge counter delta gives real rate even when integer % stays flat
+        JSONArray counterOnly = new JSONArray();
+        for (int i = 0; i < 10; i++) {
+            JSONObject dev = new JSONObject().put("plugged", false).put("batteryPercent", 100.0)
+                    .put("batteryChargeCounterUah", 5_000_000L - i * 20_000L);
+            counterOnly.put(new JSONObject().put("timeMs", t0 + i * 60_000L).put("sessionCount", 1).put("device", dev));
+        }
+        DiagnosticHistory.BatteryDrainStats counterStats = DiagnosticHistory.computeBatteryDrainStats(counterOnly);
+        assertNull(counterStats.overallDrainPerHr);
+        assertEquals("counter_only", counterStats.confidence);
+        assertNotNull(counterStats.counterDrainUahPerHr);
+        assertEquals(1_200_000.0, counterStats.counterDrainUahPerHr, 1000.0);
+        assertTrue(DiagnosticHistory.formatBatteryDrainValue(counterStats).contains("1200 mAh/hr"));
+
+        // 35-min unplugged idle + playing split reports good confidence
+        JSONArray split35 = new JSONArray();
+        for (int i = 0; i <= 35; i++) {
+            boolean playing = i >= 20;
+            double pct = i < 20 ? 90.0 - i * 0.1 : 88.0 - (i - 20) * 0.2;
+            JSONObject dev = new JSONObject().put("plugged", false).put("batteryPercent", pct);
+            split35.put(new JSONObject().put("timeMs", t0 + i * 60_000L).put("sessionCount", playing ? 1 : 0).put("device", dev));
+        }
+        DiagnosticHistory.BatteryDrainStats splitStats = DiagnosticHistory.computeBatteryDrainStats(split35);
+        assertEquals("good", splitStats.confidence);
+        assertNotNull(splitStats.idleDrainPerHr);
+        assertNotNull(splitStats.playingDrainPerHr);
+        assertTrue(splitStats.playingDrainPerHr > splitStats.idleDrainPerHr);
+
+        assertEquals("charging", PerformanceSampler.batteryStatusLabel(android.os.BatteryManager.BATTERY_STATUS_CHARGING));
+        assertEquals("discharging", PerformanceSampler.batteryStatusLabel(android.os.BatteryManager.BATTERY_STATUS_DISCHARGING));
+        assertEquals("full", PerformanceSampler.batteryStatusLabel(android.os.BatteryManager.BATTERY_STATUS_FULL));
+    }
+
     private static void deleteRec(File f) {
         if (f.isDirectory()) {
             File[] kids = f.listFiles();

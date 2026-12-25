@@ -39,6 +39,9 @@ public final class TranscodeLogTracker {
     private static final long SCAN_COOLDOWN_MS = 15_000L;
     private static final long ACTIVE_HW_SCAN_COOLDOWN_MS = 3_000L;
     private static final long IDLE_SCREEN_OFF_COOLDOWN_MS = 60_000L;
+    private static final long IN_PROGRESS_WINDOW_MS = 15_000L;
+    private static final long PREF_HEARTBEAT_MS = 5L * 60_000L;
+    private static final int MAX_CORRELATED_STOPS = 32;
 
     private static final String PREF_NAME = "fishbowl_diagnostics";
     private static final String KEY_LOG_NAME = "log_issue_file";
@@ -48,14 +51,44 @@ public final class TranscodeLogTracker {
 
     private static final Object SCAN_LOCK = new Object();
     private static final Set<String> SEEN_FILES = new HashSet<>();
+    private static final java.util.LinkedHashMap<String, CorrelatedStop> CORRELATED_STOPS =
+            new java.util.LinkedHashMap<String, CorrelatedStop>(MAX_CORRELATED_STOPS + 4, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, CorrelatedStop> eldest) {
+                    return size() > MAX_CORRELATED_STOPS;
+                }
+            };
     private static long lastScanElapsedMs = 0L;
     private static long lastFfmpegScanElapsedMs = 0L;
     private static long lastLogDirModifiedMs = -1L;
     private static String lastServerLogSignature = "";
+    private static long lastPrefWriteWallMs = 0L;
 
     private static final Pattern FILENAME_STAMP = Pattern.compile(
             "^FFmpeg\\.([A-Za-z]+)-(\\d{4}-\\d{2}-\\d{2})_(\\d{2}-\\d{2}-\\d{2})_");
     private static final Pattern MAP_AUDIO_INDEX = Pattern.compile("-map\\s+0:(\\d+)");
+    private static final Pattern LOG_TIMESTAMP = Pattern.compile(
+            "\\[(\\d{4}-\\d{2}-\\d{2}) (\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,3}))?");
+    private static final Pattern STOP_Q_PATTERN = Pattern.compile(
+            "Stopping ffmpeg process with q command for \".*?([A-Za-z0-9]{12,48})\\.m3u8\"");
+    private static final Pattern EXIT_CODE_PATTERN = Pattern.compile(
+            "FFmpeg exited with code (\\d+)");
+    private static final Pattern PLAYLIST_ID_PATTERN = Pattern.compile(
+            "([A-Za-z0-9]{12,48})\\.m3u8", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SCALE_FILTER_PATTERN = Pattern.compile(
+            "scale=([^,:\"\\s]+)");
+
+    static final class CorrelatedStop {
+        final boolean gracefulQuitRequested;
+        final Integer exitCode;
+        final long stopAtMs;
+
+        CorrelatedStop(boolean gracefulQuitRequested, Integer exitCode, long stopAtMs) {
+            this.gracefulQuitRequested = gracefulQuitRequested;
+            this.exitCode = exitCode;
+            this.stopAtMs = stopAtMs;
+        }
+    }
 
     private TranscodeLogTracker() {}
 
@@ -118,13 +151,14 @@ public final class TranscodeLogTracker {
             File logDir = new File(AppPaths.getJellyfinDataDir(), "log");
             if (!logDir.isDirectory() || !logDir.canRead()) return;
 
+            // Scan server log first so correlated graceful [q] / exit codes are ready for FFmpeg jobs.
+            scanLatestServerLog(context, logDir, force);
             long dirMod = logDir.lastModified();
             boolean dirChanged = force || lastLogDirModifiedMs != dirMod;
             if (dirChanged) {
                 scanFfmpegLogs(context, logDir);
                 lastLogDirModifiedMs = dirMod;
             }
-            scanLatestServerLog(context, logDir, force);
         }
     }
 
@@ -160,15 +194,17 @@ public final class TranscodeLogTracker {
 
         Collections.sort(nonEmpty, Comparator.comparingLong(File::lastModified).reversed());
         int count = Math.min(MAX_FFMPEG_FILES, nonEmpty.size());
+        long nowMs = System.currentTimeMillis();
         // Persist oldest-to-newest among the bounded slice so newest appears last in the ring.
         for (int i = count - 1; i >= 0; i--) {
             File f = nonEmpty.get(i);
-            String dedupKey = "ffmpeg:" + f.getName() + ":" + f.length() + ":" + f.lastModified();
-            if (SEEN_FILES.contains(dedupKey)) continue;
+            String sigKey = f.getName() + ":" + f.length() + ":" + f.lastModified();
+            String jobKey = "ffmpeg:" + f.getName();
+            if (SEEN_FILES.contains(sigKey)) continue;
             String head = readSlice(f, 0L, MAX_HEAD_BYTES);
             long tailOffset = Math.max(0L, f.length() - MAX_TAIL_BYTES);
             String tail = readSlice(f, tailOffset, MAX_TAIL_BYTES);
-            JSONObject parsed = parseFfmpegLog(f.getName(), f.lastModified(), f.length(), head, tail);
+            JSONObject parsed = parseFfmpegLog(f.getName(), f.lastModified(), f.length(), head, tail, nowMs);
             if (parsed != null) {
                 if ("mediacodec_hls_no_segments".equals(parsed.optString("failureCategory"))) {
                     HlsJobScope scope = extractHlsJobScope(extractCommandLine(head));
@@ -179,8 +215,24 @@ public final class TranscodeLogTracker {
                                 Math.max(1, parsed.optInt("openedSegmentsTail", 0)));
                     }
                 }
-                DiagnosticHistory.put(parsed, "dedupKey", dedupKey);
-                DiagnosticHistory.event(context, parsed);
+                String playlistId = parsed.optString("hlsPlaylistId", "");
+                if (!playlistId.isEmpty()) {
+                    CorrelatedStop stop = CORRELATED_STOPS.get(playlistId);
+                    if (stop != null && Math.abs(stop.stopAtMs - f.lastModified()) <= 60_000L) {
+                        if (stop.exitCode != null) {
+                            DiagnosticHistory.put(parsed, "exitCode", stop.exitCode);
+                        }
+                        if (stop.gracefulQuitRequested && stop.exitCode != null && stop.exitCode == 0) {
+                            DiagnosticHistory.put(parsed, "stopCorrelation", "graceful_quit_exit_0");
+                        } else if (stop.exitCode != null && stop.exitCode != 0) {
+                            DiagnosticHistory.put(parsed, "stopCorrelation", "exit_nonzero");
+                        } else if (stop.gracefulQuitRequested) {
+                            DiagnosticHistory.put(parsed, "stopCorrelation", "graceful_quit_requested");
+                        }
+                    }
+                }
+                DiagnosticHistory.put(parsed, "jobKey", jobKey);
+                DiagnosticHistory.eventUpsert(context, "jobKey", parsed);
                 String failedHwCodec = detectFailedMediaCodec(parsed);
                 long verifiedAtMs = com.fishbowl.app.JellyfinEncodingConfig.getVerifiedAtMs(context);
                 if (!failedHwCodec.isEmpty() && shouldTriggerFallbackForLog(f.lastModified(), verifiedAtMs)) {
@@ -188,8 +240,10 @@ public final class TranscodeLogTracker {
                             context, failedHwCodec, parsed.optString("failureCategory", "mediacodec_error"));
                 }
             }
-            if (SEEN_FILES.size() > 256) SEEN_FILES.clear();
-            SEEN_FILES.add(dedupKey);
+            if (!"in_progress".equals(parsed != null ? parsed.optString("exitStatus") : "")) {
+                if (SEEN_FILES.size() > 256) SEEN_FILES.clear();
+                SEEN_FILES.add(sigKey);
+            }
         }
     }
 
@@ -212,26 +266,34 @@ public final class TranscodeLogTracker {
         String tail = readSlice(latest, offset, MAX_SERVER_LOG_TAIL_BYTES);
         int trakt422 = countTrakt422Errors(tail);
         int fontWarn = countFontDirWarnings(tail);
+        java.util.Map<String, CorrelatedStop> stops = parseCorrelatedFfmpegStops(tail);
+        if (!stops.isEmpty()) {
+            CORRELATED_STOPS.putAll(stops);
+        }
 
         SharedPreferences sp = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         int prevTrakt = sp.getInt(KEY_TRAKT_422, -1);
         int prevFont = sp.getInt(KEY_FONT_WARN, -1);
         String prevName = sp.getString(KEY_LOG_NAME, "");
         long nowMs = System.currentTimeMillis();
+        boolean changed = !latest.getName().equals(prevName) || trakt422 != prevTrakt || fontWarn != prevFont;
 
-        sp.edit()
-                .putString(KEY_LOG_NAME, latest.getName())
-                .putInt(KEY_TRAKT_422, trakt422)
-                .putInt(KEY_FONT_WARN, fontWarn)
-                .putLong(KEY_LOG_TIME_MS, nowMs)
-                .apply();
+        if (changed || lastPrefWriteWallMs == 0L || nowMs - lastPrefWriteWallMs >= PREF_HEARTBEAT_MS) {
+            lastPrefWriteWallMs = nowMs;
+            sp.edit()
+                    .putString(KEY_LOG_NAME, latest.getName())
+                    .putInt(KEY_TRAKT_422, trakt422)
+                    .putInt(KEY_FONT_WARN, fontWarn)
+                    .putLong(KEY_LOG_TIME_MS, nowMs)
+                    .apply();
+        }
 
-        if ((!latest.getName().equals(prevName) || trakt422 != prevTrakt || fontWarn != prevFont)
-                && (trakt422 > 0 || fontWarn > 0)) {
+        if (changed && (trakt422 > 0 || fontWarn > 0)) {
             JSONObject evt = DiagnosticHistory.entry("server_log_issues");
             DiagnosticHistory.put(evt, "dedupKey",
                     "logissues:" + latest.getName() + ":" + trakt422 + ":" + fontWarn);
             DiagnosticHistory.put(evt, "trakt422Count", trakt422);
+            DiagnosticHistory.put(evt, "traktSource", "third_party_plugin_trakt_dll");
             DiagnosticHistory.put(evt, "fontDirWarnCount", fontWarn);
             DiagnosticHistory.put(evt, "tailBytesScanned", Math.min(latest.length(), MAX_SERVER_LOG_TAIL_BYTES));
             DiagnosticHistory.event(context, evt);
@@ -240,6 +302,11 @@ public final class TranscodeLogTracker {
 
     static JSONObject parseFfmpegLog(String fileName, long lastModifiedMs, long fileBytes,
                                      String head, String tail) {
+        return parseFfmpegLog(fileName, lastModifiedMs, fileBytes, head, tail, 0L);
+    }
+
+    static JSONObject parseFfmpegLog(String fileName, long lastModifiedMs, long fileBytes,
+                                     String head, String tail, long nowMs) {
         if (fileName == null || head == null || head.isEmpty()) return null;
 
         String category = "Unknown";
@@ -275,7 +342,14 @@ public final class TranscodeLogTracker {
         String outputFormat = extractFlag(afterInput, "-f");
         String audioChannels = extractFlag(afterInput, "-ac");
         String audioBitrate = formatBitrate(extractFlag(afterInput, "-ab", "-b:a"));
+        String videoBitrate = formatBitrate(extractFlag(afterInput, "-b:v", "-b:v:0"));
         String hlsTime = extractFlag(afterInput, "-hls_time");
+        String segmentType = extractFlag(afterInput, "-hls_segment_type");
+        String startNumber = extractFlag(afterInput, "-start_number");
+        String inputSeek = extractFlag(beforeInput, "-ss");
+        boolean ndkCodec = beforeInput.contains("-ndk_codec") || afterInput.contains("-ndk_codec");
+        boolean ndkAsync = afterInput.contains("-ndk_async");
+        String playlistId = extractPlaylistId(afterInput);
         HlsJobScope hlsScope = extractHlsJobScope(cmdLine);
         List<Integer> mappedIndices = extractMappedIndices(afterInput);
 
@@ -318,14 +392,18 @@ public final class TranscodeLogTracker {
         boolean hlsNoSegments = isMediaCodecHlsStall(vcodec, hlsTime, frames, openedSegments, openedBeforeQuit, gracefulQuit, hasError);
 
         String jobClass = classifyJob(vcodec, acodec, hasError);
+        boolean likelyActive = nowMs > 0L && lastModifiedMs > 0L
+                && nowMs >= lastModifiedMs && (nowMs - lastModifiedMs) <= IN_PROGRESS_WINDOW_MS;
         String exitStatus;
         if (hasError || hlsNoSegments) exitStatus = "error";
         else if (gracefulQuit) exitStatus = "graceful_stop_unconfirmed";
         else if (speedX != null) exitStatus = "completed_unconfirmed";
+        else if (likelyActive) exitStatus = "in_progress";
         else exitStatus = "incomplete_or_abandoned";
 
         JSONObject obj = DiagnosticHistory.entry("ffmpeg_job_observed");
         DiagnosticHistory.put(obj, "timeMs", lastModifiedMs > 0L ? lastModifiedMs : System.currentTimeMillis());
+        DiagnosticHistory.put(obj, "jobKey", "ffmpeg:" + fileName);
         DiagnosticHistory.put(obj, "logStamp", stamp);
         DiagnosticHistory.put(obj, "category", category);
         DiagnosticHistory.put(obj, "jobClass", jobClass);
@@ -340,8 +418,18 @@ public final class TranscodeLogTracker {
         DiagnosticHistory.put(obj, "hwaccel", hwaccel.isEmpty() ? "none" : hwaccel);
         DiagnosticHistory.put(obj, "audioChannels", emptyToNull(audioChannels));
         DiagnosticHistory.put(obj, "audioBitrate", emptyToNull(audioBitrate));
+        DiagnosticHistory.put(obj, "videoBitrate", emptyToNull(videoBitrate));
         DiagnosticHistory.put(obj, "outputFormat", emptyToNull(outputFormat));
+        DiagnosticHistory.put(obj, "segmentType", emptyToNull(segmentType));
         DiagnosticHistory.put(obj, "hlsTimeSec", emptyToNull(hlsTime));
+        DiagnosticHistory.put(obj, "hlsPlaylistId", emptyToNull(playlistId));
+        DiagnosticHistory.put(obj, "isSeekOrResume", !inputSeek.isEmpty());
+        if (!startNumber.isEmpty()) {
+            try { DiagnosticHistory.put(obj, "startNumber", Integer.parseInt(startNumber)); }
+            catch (NumberFormatException ignored) {}
+        }
+        if (ndkCodec) DiagnosticHistory.put(obj, "ndkCodec", true);
+        if (ndkAsync) DiagnosticHistory.put(obj, "ndkAsync", true);
         DiagnosticHistory.put(obj, "speedX", speedX);
         DiagnosticHistory.put(obj, "fps", fps);
         DiagnosticHistory.put(obj, "frames", frames);
@@ -365,17 +453,105 @@ public final class TranscodeLogTracker {
         return "failed_or_abandoned";
     }
 
+    static java.util.Map<String, CorrelatedStop> parseCorrelatedFfmpegStops(String logText) {
+        java.util.Map<String, CorrelatedStop> map = new java.util.LinkedHashMap<>();
+        if (logText == null || logText.isEmpty()) return map;
+        String pendingPlaylist = null;
+        long pendingStopMs = 0L;
+        String[] lines = logText.split("\n");
+        for (String line : lines) {
+            Matcher stopM = STOP_Q_PATTERN.matcher(line);
+            if (stopM.find()) {
+                pendingPlaylist = stopM.group(1).toLowerCase(Locale.US);
+                long ts = parseLogTimestampMs(line);
+                pendingStopMs = ts > 0L ? ts : System.currentTimeMillis();
+                map.put(pendingPlaylist, new CorrelatedStop(true, null, pendingStopMs));
+                continue;
+            }
+            if (pendingPlaylist != null) {
+                Matcher exitM = EXIT_CODE_PATTERN.matcher(line);
+                if (exitM.find()) {
+                    try {
+                        int code = Integer.parseInt(exitM.group(1));
+                        map.put(pendingPlaylist, new CorrelatedStop(true, code, pendingStopMs));
+                    } catch (NumberFormatException ignored) {}
+                    pendingPlaylist = null;
+                } else if (line.contains("ffmpeg") && line.contains(" -i ")) {
+                    pendingPlaylist = null;
+                }
+            }
+        }
+        return map;
+    }
+
+    static String extractPlaylistId(String afterInput) {
+        if (afterInput == null || afterInput.isEmpty()) return "";
+        Matcher m = PLAYLIST_ID_PATTERN.matcher(afterInput);
+        String last = "";
+        while (m.find()) {
+            last = m.group(1).toLowerCase(Locale.US);
+        }
+        return last;
+    }
+
+    static long parseLogTimestampMs(String line) {
+        if (line == null || line.isEmpty()) return -1L;
+        Matcher m = LOG_TIMESTAMP.matcher(line);
+        if (!m.find()) return -1L;
+        try {
+            String date = m.group(1);
+            int y = Integer.parseInt(date.substring(0, 4));
+            int mo = Integer.parseInt(date.substring(5, 7));
+            int d = Integer.parseInt(date.substring(8, 10));
+            int h = Integer.parseInt(m.group(2));
+            int mi = Integer.parseInt(m.group(3));
+            int s = Integer.parseInt(m.group(4));
+            String msStr = m.group(5);
+            int ms = 0;
+            if (msStr != null && !msStr.isEmpty()) {
+                while (msStr.length() < 3) msStr += "0";
+                ms = Integer.parseInt(msStr);
+            }
+            java.util.Calendar cal = java.util.Calendar.getInstance();
+            cal.set(y, mo - 1, d, h, mi, s);
+            cal.set(java.util.Calendar.MILLISECOND, ms);
+            return cal.getTimeInMillis();
+        } catch (Exception ignored) {
+            return -1L;
+        }
+    }
+
     static int countTrakt422Errors(String logText) {
         if (logText == null || logText.isEmpty()) return 0;
         String[] lines = logText.split("\n");
         int count = 0;
         int traktWindow = 0;
+        String traktKind = "";
+        long traktLineTsMs = -1L;
+        long lastApi422TsMs = -1L;
         for (String line : lines) {
-            if (line.contains("Trakt.Api.TraktApi") || line.contains("Trakt.ServerMediator")) {
+            if (line.contains("Trakt.Api.TraktApi")) {
                 traktWindow = 3;
+                traktKind = "api";
+                traktLineTsMs = parseLogTimestampMs(line);
+            } else if (line.contains("Trakt.ServerMediator")) {
+                traktWindow = 3;
+                traktKind = "mediator";
+                traktLineTsMs = parseLogTimestampMs(line);
             }
             if (traktWindow > 0 && line.contains("422 (Unprocessable Entity)")) {
-                count++;
+                // Trakt.dll emits both TraktApi.PostToTrakt and ServerMediator for the same HTTP 422
+                // rejection ~50ms apart. Deduplicate timestamped pairs within 2s to prevent 2x inflation.
+                boolean pairedDuplicate = "mediator".equals(traktKind)
+                        && lastApi422TsMs > 0L
+                        && traktLineTsMs > 0L
+                        && Math.abs(traktLineTsMs - lastApi422TsMs) <= 2_000L;
+                if (!pairedDuplicate) {
+                    count++;
+                }
+                if ("api".equals(traktKind)) {
+                    lastApi422TsMs = traktLineTsMs;
+                }
                 traktWindow = 0;
             } else if (traktWindow > 0) {
                 traktWindow--;
