@@ -143,6 +143,12 @@ android {
         unitTests {
             includeAndroidResources = true
             returnDefaultValues = true
+            all {
+                def roboRepo = System.getProperty('robolectric.dependency.repo.url')
+                if (roboRepo) {
+                    systemProperty 'robolectric.dependency.repo.url', roboRepo
+                }
+            }
         }
     }
 
