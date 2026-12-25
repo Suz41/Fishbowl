@@ -158,6 +158,7 @@ public final class MovieImportActivity extends AppCompatActivity {
 
     private void configureSystemBars() {
         Window window = getWindow();
+        WindowCompat.setDecorFitsSystemWindows(window, false);
         window.setStatusBarColor(COLOR_BG);
         window.setNavigationBarColor(COLOR_BG);
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());

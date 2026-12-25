@@ -113,4 +113,30 @@ public class HardwareAccelerationPolicyTest {
         assertEquals(HardwareAccelerationPolicy.Pipeline.SW_ONLY, hdr.pipeline);
         assertEquals("hdr_tonemap_sw_safety", hdr.reason);
     }
+
+    @Test
+    public void ffmpegSignatureIsContentBasedAndTimestampIndependent() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("ffsig").toFile();
+        try {
+            java.io.File a = new java.io.File(dir, "ffmpeg-a");
+            java.io.File b = new java.io.File(dir, "ffmpeg-b");
+            java.io.File c = new java.io.File(dir, "ffmpeg-c");
+            java.nio.file.Files.write(a.toPath(), "ELF-FFMPEG-V1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.nio.file.Files.write(b.toPath(), "ELF-FFMPEG-V1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.nio.file.Files.write(c.toPath(), "ELF-FFMPEG-V2".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertTrue(a.setLastModified(347158860000L)); // 1981 APK zip timestamp
+            assertTrue(b.setLastModified(1798208800000L)); // 2026 extracted timestamp
+            assertTrue(c.setLastModified(347158860000L));
+
+            String sigA = HardwareAccelerationPolicy.ffmpegSignature(a);
+            String sigB = HardwareAccelerationPolicy.ffmpegSignature(b);
+            String sigC = HardwareAccelerationPolicy.ffmpegSignature(c);
+            assertTrue(sigA.startsWith("sha256:"));
+            assertEquals(sigA, sigB);
+            assertNotEquals(sigA, sigC);
+        } finally {
+            for (java.io.File f : dir.listFiles() == null ? new java.io.File[0] : dir.listFiles()) f.delete();
+            dir.delete();
+        }
+    }
 }

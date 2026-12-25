@@ -87,7 +87,7 @@ data class RuntimeManifest @JvmOverloads constructor(
         const val CURRENT_WEB_VERSION: String = "12.4.0"
         const val CURRENT_ABI: String = "arm64-v8a"
         const val MIN_ANDROID_API: Int = 24
-        const val TARGET_ANDROID_API: Int = 28
+        const val TARGET_ANDROID_API: Int = 35
         const val CURRENT_RUNTIME_TAG: String =
             "jellyfin-12.4.0-dotnet10.0.16-2-ffmpeg8.1.3-2-sqlite3.55.0-openssl3.5.10-arm64"
     }

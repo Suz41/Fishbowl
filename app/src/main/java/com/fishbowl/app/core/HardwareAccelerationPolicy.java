@@ -7,7 +7,9 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStreamReader;
+import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
@@ -249,9 +251,55 @@ public final class HardwareAccelerationPolicy {
         }
     }
 
+    private static final Object SIG_CACHE_LOCK = new Object();
+    private static String cachedSigKey = "";
+    private static String cachedSigValue = "";
+
     public static String ffmpegSignature(File ffmpeg) {
         if (ffmpeg == null || !ffmpeg.isFile()) return "";
-        return ffmpeg.lastModified() + ":" + ffmpeg.length();
+        long len = ffmpeg.length();
+        long mtime = ffmpeg.lastModified();
+        String pathKey;
+        try {
+            pathKey = ffmpeg.getCanonicalPath();
+        } catch (Throwable ignored) {
+            pathKey = ffmpeg.getAbsolutePath();
+        }
+        String cacheKey = pathKey + "|" + mtime + "|" + len;
+        synchronized (SIG_CACHE_LOCK) {
+            if (cacheKey.equals(cachedSigKey) && !cachedSigValue.isEmpty()) {
+                return cachedSigValue;
+            }
+        }
+        String digest = sha256File(ffmpeg);
+        String sig = digest.isEmpty() ? (mtime + ":" + len) : ("sha256:" + digest);
+        synchronized (SIG_CACHE_LOCK) {
+            cachedSigKey = cacheKey;
+            cachedSigValue = sig;
+        }
+        return sig;
+    }
+
+    private static String sha256File(File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                md.update(buf, 0, n);
+            }
+            byte[] hash = md.digest();
+            char[] hex = new char[hash.length * 2];
+            final char[] digits = "0123456789abcdef".toCharArray();
+            for (int i = 0; i < hash.length; i++) {
+                int v = hash[i] & 0xFF;
+                hex[i * 2] = digits[v >>> 4];
+                hex[i * 2 + 1] = digits[v & 0x0F];
+            }
+            return new String(hex);
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     public static void invalidateCapabilitiesCache() {

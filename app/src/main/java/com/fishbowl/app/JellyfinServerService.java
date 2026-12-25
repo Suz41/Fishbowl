@@ -728,15 +728,27 @@ public class JellyfinServerService extends Service implements JellyfinController
         });
     }
 
+    /**
+     * Resolves the foreground service type matching the manifest declaration for the given API level.
+     * On API 34+, `specialUse` is mandatory and matches AndroidManifest.xml.
+     * On API 21-33, untyped startForeground() is used because `specialUse` did not exist yet.
+     */
+    public static int resolveForegroundServiceType(int sdkInt) {
+        if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+        }
+        return 0;
+    }
+
     private void promoteToForeground(Notification notification) {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            int type = resolveForegroundServiceType(Build.VERSION.SDK_INT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && type != 0) {
                 try {
-                    int type = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
                     startForeground(NOTIFICATION_ID, notification, type);
                     return;
                 } catch (Throwable t) {
-                    Log.w(TAG, "startForeground with mediaPlayback type failed, falling back: " + t.getMessage());
+                    Log.w(TAG, "startForeground with specialUse type failed, falling back: " + t.getMessage());
                 }
             }
             startForeground(NOTIFICATION_ID, notification);

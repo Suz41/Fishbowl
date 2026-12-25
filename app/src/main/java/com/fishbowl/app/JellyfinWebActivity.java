@@ -30,6 +30,10 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import java.net.InetAddress;
 
@@ -45,7 +49,13 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
 
     private WebView web;
     private FrameLayout rootLayout;
+    private LinearLayout container;
+    private View headerBar;
     private View loadingView;
+    private int lastInsetLeft;
+    private int lastInsetTop;
+    private int lastInsetRight;
+    private int lastInsetBottom;
     private TextView loadingText;
     private ProgressBar loadingBar;
     private LinearLayout loadingActionBox;
@@ -164,6 +174,8 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
                 rootLayout.addView(customView, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT));
+                if (headerBar != null) headerBar.setVisibility(View.GONE);
+                if (container != null) container.setPadding(0, 0, 0, 0);
                 web.setVisibility(View.GONE);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
             }
@@ -176,6 +188,10 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
                 if (customViewCallback != null) {
                     customViewCallback.onCustomViewHidden();
                     customViewCallback = null;
+                }
+                if (headerBar != null) headerBar.setVisibility(View.VISIBLE);
+                if (container != null) {
+                    container.setPadding(lastInsetLeft, lastInsetTop, lastInsetRight, lastInsetBottom);
                 }
                 web.setVisibility(View.VISIBLE);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -348,13 +364,36 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
         rootLayout.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         rootLayout.addView(loadingView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout container = new LinearLayout(this);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        WindowInsetsControllerCompat insetsController =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (insetsController != null) {
+            insetsController.setAppearanceLightStatusBars(false);
+            insetsController.setAppearanceLightNavigationBars(false);
+        }
+
+        container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setBackgroundColor(COLOR_BG);
 
-        View header = createHeaderBar(customUrl);
-        container.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2));
+        headerBar = createHeaderBar(customUrl);
+        container.addView(headerBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2));
         container.addView(rootLayout, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
+
+        ViewCompat.setOnApplyWindowInsetsListener(container, (v, insets) -> {
+            androidx.core.graphics.Insets sys = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            lastInsetLeft = sys.left;
+            lastInsetTop = sys.top;
+            lastInsetRight = sys.right;
+            lastInsetBottom = sys.bottom;
+            if (customView == null) {
+                v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+            } else {
+                v.setPadding(0, 0, 0, 0);
+            }
+            return insets;
+        });
 
         setContentView(container);
 
@@ -540,6 +579,10 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
                 rootLayout.removeView(customView);
             }
             customView = null;
+            if (headerBar != null) headerBar.setVisibility(View.VISIBLE);
+            if (container != null) {
+                container.setPadding(lastInsetLeft, lastInsetTop, lastInsetRight, lastInsetBottom);
+            }
             if (web != null) web.setVisibility(View.VISIBLE);
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         } else if (web != null && web.canGoBack()) {

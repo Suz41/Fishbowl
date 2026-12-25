@@ -458,7 +458,7 @@ public class Phase4InstallTest {
                 .put("sourceType", "bundled-xz").put("archiveSha256", "abc"));
         assertEquals("arm64-v8a", m.getAbi());
         assertEquals(24, m.getMinAndroidApi());
-        assertEquals(28, m.getTargetAndroidApi());
+        assertEquals(35, m.getTargetAndroidApi());
         assertEquals("10.0.16-2", m.getDotnetVersion());
         assertEquals("8.1.3-2", m.getFfmpegVersion());
         assertEquals("3.55.0", m.getSqliteVersion());
