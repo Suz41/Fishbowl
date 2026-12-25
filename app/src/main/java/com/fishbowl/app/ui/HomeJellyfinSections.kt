@@ -533,7 +533,13 @@ class HomeJellyfinSections @JvmOverloads constructor(
                         productionYear = np.productionYear,
                         runTimeTicks = np.runTimeTicks,
                         primaryImageTag = np.primaryImageTag,
-                        container = np.container
+                        container = np.container,
+                        seriesId = np.seriesId,
+                        seriesName = np.seriesName,
+                        parentIndexNumber = np.seasonNumber,
+                        indexNumber = np.episodeNumber,
+                        seriesPrimaryImageTag = np.seriesPrimaryImageTag,
+                        playbackPositionTicks = pb.positionTicks
                     )
                     openItemDetailsDialog(npItem)
                     true
@@ -907,12 +913,24 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
     private fun showPosterActionMenu(item: JellyfinApiClient.HomeMediaItem, fallbackType: String) {
         if (activity.isFinishing || activity.isDestroyed) return
+        val isEp = item.isEpisode() || fallbackType.equals("Episode", ignoreCase = true)
+        val isSeries = item.isSeries() || fallbackType.equals("Series", ignoreCase = true)
+        val typeLabel = HomeJellyfinFormatter.formatItemTypeLabel(item, fallbackType)
         val subtitle = buildString {
-            append(if (item.type.equals("Series", ignoreCase = true) || fallbackType == "Series") "TV Series" else "Movie")
-            if (item.productionYear != null && item.productionYear > 0) {
-                append(" · ").append(item.productionYear)
+            if (isEp) {
+                append(HomeJellyfinFormatter.formatEpisodeSeriesLine(item))
+                HomeJellyfinFormatter.formatEpisodeCode(item.parentIndexNumber, item.indexNumber, item.indexNumberEnd)?.let {
+                    append(" · ").append(it)
+                }
+                append(" · ").append(typeLabel)
+            } else {
+                append(typeLabel)
+                if (item.productionYear != null && item.productionYear > 0) {
+                    append(" · ").append(item.productionYear)
+                }
             }
         }
+        val displayTitle = if (isEp) HomeJellyfinFormatter.formatEpisodeTitleLine(item) else item.name
 
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         var dialogRef: Dialog? = null
@@ -948,22 +966,38 @@ class HomeJellyfinSections @JvmOverloads constructor(
             }
         }
 
-        list.addView(addActionRow("Refresh Metadata", "Trigger Jellyfin metadata and poster refresh") {
-            performMetadataRefresh(item)
+        list.addView(addActionRow(
+            "View Item Details",
+            if (isSeries) "Inspect show details, seasons, episodes, codecs, and playback status"
+            else "Inspect video quality, format, codecs, audio, and subtitles"
+        ) {
+            openItemDetailsDialog(item)
         }, LinearLayout.LayoutParams(-1, -2))
 
-        list.addView(addActionRow("Change Poster", "Browse and apply alternative artwork from Jellyfin") {
+        if (item.id.isNotBlank() && isServerReady()) {
+            list.addView(addActionRow(
+                "Open in Jellyfin",
+                if (isEp) "Open this episode directly for playback" else "Open this item in Jellyfin Web"
+            ) {
+                openItemInJellyfinWeb(item)
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) })
+        }
+
+        list.addView(addActionRow("Refresh Metadata", "Trigger Jellyfin metadata and artwork refresh") {
+            performMetadataRefresh(item)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) })
+
+        list.addView(addActionRow(
+            if (isEp) "Change Thumbnail" else "Change Poster",
+            "Browse and apply alternative artwork from Jellyfin"
+        ) {
             openChangePosterDialog(item)
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) })
 
-        list.addView(addActionRow("View Item Details", "Inspect video quality, format, codecs, audio, and subtitles") {
-            openItemDetailsDialog(item)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 8) })
-
-        val deleteLabel = if (item.type.equals("Series", ignoreCase = true) || fallbackType == "Series") {
-            "Delete TV Series"
-        } else {
-            "Delete Movie"
+        val deleteLabel = when {
+            isEp -> "Delete Episode"
+            isSeries -> "Delete TV Series"
+            else -> "Delete Movie"
         }
         val deleteRow = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -997,7 +1031,7 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
         dialogRef = UiStyle.showOledDialog(
             activity,
-            item.name,
+            displayTitle,
             subtitle,
             list,
             null,
@@ -1006,6 +1040,24 @@ class HomeJellyfinSections @JvmOverloads constructor(
             "CLOSE",
             null
         )
+    }
+
+    private fun openItemInJellyfinWeb(item: JellyfinApiClient.HomeMediaItem) {
+        if (activity.isFinishing || activity.isDestroyed || item.id.isBlank()) return
+        try {
+            val encodedId = java.net.URLEncoder.encode(item.id, "UTF-8")
+            val targetUrl = "${JellyfinApiClient.getBaseUrl()}/web/index.html#!/details?id=$encodedId"
+            val intent = android.content.Intent(activity, com.fishbowl.app.JellyfinWebActivity::class.java).apply {
+                putExtra(com.fishbowl.app.JellyfinWebActivity.EXTRA_URL, targetUrl)
+                putExtra(
+                    com.fishbowl.app.JellyfinWebActivity.EXTRA_TITLE,
+                    if (item.isEpisode()) HomeJellyfinFormatter.formatEpisodeTitleLine(item) else item.name
+                )
+            }
+            activity.startActivity(intent)
+        } catch (t: Throwable) {
+            Toast.makeText(activity, "Unable to open Jellyfin item: ${t.message}", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun performMetadataRefresh(item: JellyfinApiClient.HomeMediaItem) {
@@ -1195,9 +1247,21 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
     private fun openItemDetailsDialog(initialItem: JellyfinApiClient.HomeMediaItem) {
         val bodyLayout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = createBoundedScrollView((activity.resources.displayMetrics.heightPixels * 0.52).toInt()).apply {
+        val isSeriesRoot = initialItem.isSeries()
+        val maxScrollRatio = if (isSeriesRoot) 0.62 else 0.54
+        val scroll = createBoundedScrollView((activity.resources.displayMetrics.heightPixels * maxScrollRatio).toInt()).apply {
             addView(bodyLayout)
         }
+
+        val loadedEpisodes = ArrayList<JellyfinApiClient.HomeMediaItem>()
+        val expandedSeasonKeys = HashSet<String>()
+        var episodesLoaded = false
+        var episodesLoading = isSeriesRoot && isServerReady()
+        var episodesError: String? = null
+        var hasMoreEpisodes = false
+        var latestDetailItem = initialItem
+        var dialogRef: Dialog? = null
+        var renderRef: ((JellyfinApiClient.HomeMediaItem, Boolean, String?) -> Unit)? = null
 
         fun addMiniSectionTitle(label: String) {
             bodyLayout.addView(TextView(activity).apply {
@@ -1221,7 +1285,242 @@ class HomeJellyfinSections @JvmOverloads constructor(
             })
         }
 
+        fun fetchSeriesEpisodesPage(startIndex: Int) {
+            val d = dialogRef ?: return
+            if (!d.isShowing) return
+            episodesLoading = true
+            episodesError = null
+            renderRef?.invoke(latestDetailItem, false, null)
+            uiApiExecutor.execute {
+                val pageSize = 100
+                val res = JellyfinApiClient.getSeriesEpisodes(activity, initialItem.id, pageSize, startIndex)
+                activity.runOnUiThread {
+                    if (!d.isShowing) return@runOnUiThread
+                    episodesLoading = false
+                    if (res.success && res.data != null) {
+                        val existingIds = loadedEpisodes.map { it.id }.toHashSet()
+                        for (ep in res.data) {
+                            if (existingIds.add(ep.id)) loadedEpisodes.add(ep)
+                        }
+                        episodesLoaded = true
+                        hasMoreEpisodes = res.data.size >= pageSize
+                        if (expandedSeasonKeys.isEmpty() && loadedEpisodes.isNotEmpty()) {
+                            val groups = HomeJellyfinFormatter.groupEpisodesBySeason(loadedEpisodes)
+                            if (groups.isNotEmpty()) expandedSeasonKeys.add(groups.first().key)
+                        }
+                    } else {
+                        episodesError = res.errorMessage.ifBlank { "Unable to load episodes." }
+                    }
+                    renderRef?.invoke(latestDetailItem, false, null)
+                }
+            }
+        }
+
+        fun renderSeasonsAndEpisodes() {
+            bodyLayout.addView(UiStyle.createDivider(activity, 10))
+            addMiniSectionTitle("SEASONS & EPISODES")
+            if (episodesLoading && loadedEpisodes.isEmpty()) {
+                addDetailLine("Loading seasons and episodes...", muted = true)
+                return
+            }
+            if (!episodesError.isNullOrBlank() && loadedEpisodes.isEmpty()) {
+                addDetailLine(episodesError!!, muted = true)
+                return
+            }
+            if (!isServerReady() && loadedEpisodes.isEmpty()) {
+                addDetailLine("Start the Jellyfin server to browse seasons and episodes.", muted = true)
+                return
+            }
+            if (loadedEpisodes.isEmpty()) {
+                addDetailLine(if (episodesLoaded) "No episodes found." else "Loading...", muted = true)
+                return
+            }
+
+            val groups = HomeJellyfinFormatter.groupEpisodesBySeason(loadedEpisodes)
+            val thumbW = UiStyle.dp(activity, 76)
+            val thumbH = UiStyle.dp(activity, 43)
+
+            groups.forEachIndexed { gIdx, group ->
+                val isExpanded = expandedSeasonKeys.contains(group.key)
+                val header = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = UiStyle.borderedRoundedDrawable(
+                        UiStyle.COLOR_SURFACE_ELEVATED,
+                        UiStyle.borderColor(),
+                        UiStyle.dp(activity, 1),
+                        UiStyle.dp(activity, 8)
+                    )
+                    setPadding(UiStyle.dp(activity, 10), UiStyle.dp(activity, 8), UiStyle.dp(activity, 10), UiStyle.dp(activity, 8))
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                        if (gIdx > 0) topMargin = UiStyle.dp(activity, 8)
+                    }
+                    setOnClickListener {
+                        if (expandedSeasonKeys.contains(group.key)) {
+                            expandedSeasonKeys.remove(group.key)
+                        } else {
+                            expandedSeasonKeys.add(group.key)
+                        }
+                        renderRef?.invoke(latestDetailItem, false, null)
+                    }
+                }
+                header.addView(TextView(activity).apply {
+                    text = group.title
+                    textSize = 11.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                }, LinearLayout.LayoutParams(0, -2, 1.0f))
+                val epCountLabel = if (group.episodes.size == 1) "1 ep" else "${group.episodes.size} eps"
+                header.addView(TextView(activity).apply {
+                    text = "$epCountLabel  ${if (isExpanded) "▾" else "▸"}"
+                    textSize = 10f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                })
+                bodyLayout.addView(header)
+
+                if (isExpanded) {
+                    group.episodes.forEach { ep ->
+                        val epRow = LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            background = UiStyle.borderedRoundedDrawable(
+                                UiStyle.COLOR_BG,
+                                UiStyle.borderColor(),
+                                UiStyle.dp(activity, 1),
+                                UiStyle.dp(activity, 8)
+                            )
+                            setPadding(UiStyle.dp(activity, 8), UiStyle.dp(activity, 7), UiStyle.dp(activity, 8), UiStyle.dp(activity, 7))
+                            isClickable = true
+                            isFocusable = true
+                            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                                topMargin = UiStyle.dp(activity, 5)
+                            }
+                            setOnClickListener {
+                                openItemDetailsDialog(ep)
+                            }
+                        }
+
+                        val thumbFrame = FrameLayout(activity).apply {
+                            background = UiStyle.roundedDrawable(UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.dp(activity, 5))
+                            clipToPadding = true
+                            clipChildren = true
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                                clipToOutline = true
+                            }
+                        }
+                        val epIv = ImageView(activity).apply {
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                        }
+                        thumbFrame.addView(epIv, FrameLayout.LayoutParams(-1, -1))
+                        val primaryTarget = ep.episodeArtworkTarget()
+                        val fbTarget = ep.seriesFallbackArtworkTarget()
+                        if (primaryTarget != null) {
+                            val (tId, tTag) = primaryTarget
+                            val reqEp = JellyfinApiClient.buildPrimaryImageEndpoint(tId, tTag, thumbH * 2)
+                            val fbEp = fbTarget?.let { (fId, fTag) ->
+                                JellyfinApiClient.buildPrimaryImageEndpoint(fId, fTag, thumbH * 2)
+                            }
+                            HomeImageCache.loadImageIntoView(
+                                context = activity,
+                                executor = bgExecutor,
+                                imageView = epIv,
+                                itemId = tId,
+                                endpointOrUrl = reqEp,
+                                tag = tTag ?: "default",
+                                reqWidthPx = thumbW,
+                                reqHeightPx = thumbH,
+                                variant = "ep_list",
+                                allowNetwork = isServerReady(),
+                                fallbackItemId = fbTarget?.first,
+                                fallbackEndpointOrUrl = fbEp,
+                                fallbackTag = fbTarget?.second
+                            )
+                        }
+                        if (ep.played) {
+                            epIv.alpha = 0.72f
+                            val tickBadge = ImageView(activity).apply {
+                                setImageResource(R.drawable.ic_check)
+                                setColorFilter(Color.BLACK)
+                                scaleType = ImageView.ScaleType.FIT_CENTER
+                                val pad = UiStyle.dp(activity, 1)
+                                setPadding(pad, pad, pad, pad)
+                                background = UiStyle.roundedDrawable(0xEBFFFFFF.toInt(), UiStyle.dp(activity, 3))
+                                contentDescription = "Watched"
+                            }
+                            thumbFrame.addView(tickBadge, FrameLayout.LayoutParams(UiStyle.dp(activity, 12), UiStyle.dp(activity, 12)).apply {
+                                gravity = Gravity.TOP or Gravity.END
+                                topMargin = UiStyle.dp(activity, 3)
+                                rightMargin = UiStyle.dp(activity, 3)
+                            })
+                        }
+                        val epPermille = HomeJellyfinFormatter.computeItemProgressPermille(ep)
+                        if (epPermille in 1..999) {
+                            val pb = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                                max = 1000
+                                progress = epPermille
+                                progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+                                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x88000000.toInt())
+                            }
+                            thumbFrame.addView(pb, FrameLayout.LayoutParams(-1, UiStyle.dp(activity, 2)).apply {
+                                gravity = Gravity.BOTTOM
+                            })
+                        }
+                        epRow.addView(thumbFrame, LinearLayout.LayoutParams(thumbW, thumbH).apply {
+                            rightMargin = UiStyle.dp(activity, 10)
+                        })
+
+                        val epCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                        epCol.addView(TextView(activity).apply {
+                            text = HomeJellyfinFormatter.formatEpisodeTitleLine(ep)
+                            textSize = 11f
+                            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                            setTextColor(if (ep.played) UiStyle.COLOR_SECONDARY_TEXT else UiStyle.COLOR_PRIMARY_TEXT)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                        epCol.addView(TextView(activity).apply {
+                            text = HomeJellyfinFormatter.formatItemMetaLine(ep)
+                            textSize = 9.5f
+                            typeface = Typeface.MONOSPACE
+                            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+                        })
+                        epRow.addView(epCol, LinearLayout.LayoutParams(0, -2, 1.0f))
+
+                        epRow.addView(TextView(activity).apply {
+                            text = "›"
+                            textSize = 14f
+                            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                            setPadding(UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 2), 0)
+                        })
+                        bodyLayout.addView(epRow)
+                    }
+                }
+            }
+
+            if (hasMoreEpisodes) {
+                val loadMore = UiStyle.createActionButton(
+                    activity,
+                    if (episodesLoading) "LOADING..." else "LOAD MORE EPISODES",
+                    UiStyle.COLOR_SURFACE_ELEVATED,
+                    UiStyle.COLOR_PRIMARY_TEXT
+                ).apply {
+                    isEnabled = !episodesLoading
+                    setOnClickListener { fetchSeriesEpisodesPage(loadedEpisodes.size) }
+                }
+                bodyLayout.addView(loadMore, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 34)).apply {
+                    topMargin = UiStyle.dp(activity, 8)
+                })
+            }
+        }
+
         fun renderDetails(item: JellyfinApiClient.HomeMediaItem, isLoading: Boolean, errorMsg: String? = null) {
+            latestDetailItem = item
             bodyLayout.removeAllViews()
             val primarySource = item.mediaSources.firstOrNull()
             val streams = primarySource?.streams.orEmpty()
@@ -1229,13 +1528,130 @@ class HomeJellyfinSections @JvmOverloads constructor(
             val audioStreams = streams.filter { it.type.equals("Audio", ignoreCase = true) }
             val subtitleStreams = streams.filter { it.type.equals("Subtitle", ignoreCase = true) }
 
-            if (item.type.equals("Series", ignoreCase = true)) {
+            if (item.isEpisode()) {
+                val epThumbW = UiStyle.dp(activity, 132)
+                val epThumbH = UiStyle.dp(activity, 74)
+                val epHeader = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, 0, 0, UiStyle.dp(activity, 8))
+                }
+                val epThumbFrame = FrameLayout(activity).apply {
+                    background = UiStyle.roundedDrawable(UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.dp(activity, 6))
+                    clipToPadding = true
+                    clipChildren = true
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                        clipToOutline = true
+                    }
+                }
+                val epIv = ImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+                epThumbFrame.addView(epIv, FrameLayout.LayoutParams(-1, -1))
+                val primaryTarget = item.episodeArtworkTarget()
+                val fbTarget = item.seriesFallbackArtworkTarget()
+                if (primaryTarget != null) {
+                    val (tId, tTag) = primaryTarget
+                    val reqEp = JellyfinApiClient.buildPrimaryImageEndpoint(tId, tTag, epThumbH * 2)
+                    val fbEp = fbTarget?.let { (fId, fTag) ->
+                        JellyfinApiClient.buildPrimaryImageEndpoint(fId, fTag, epThumbH * 2)
+                    }
+                    HomeImageCache.loadImageIntoView(
+                        context = activity,
+                        executor = bgExecutor,
+                        imageView = epIv,
+                        itemId = tId,
+                        endpointOrUrl = reqEp,
+                        tag = tTag ?: "default",
+                        reqWidthPx = epThumbW,
+                        reqHeightPx = epThumbH,
+                        variant = "ep_detail",
+                        allowNetwork = isServerReady(),
+                        fallbackItemId = fbTarget?.first,
+                        fallbackEndpointOrUrl = fbEp,
+                        fallbackTag = fbTarget?.second
+                    )
+                }
+                epHeader.addView(epThumbFrame, LinearLayout.LayoutParams(epThumbW, epThumbH).apply {
+                    rightMargin = UiStyle.dp(activity, 12)
+                })
+                val epHeadCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                epHeadCol.addView(TextView(activity).apply {
+                    text = HomeJellyfinFormatter.formatEpisodeSeriesLine(item)
+                    textSize = 10f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                })
+                epHeadCol.addView(TextView(activity).apply {
+                    text = HomeJellyfinFormatter.formatEpisodeTitleLine(item)
+                    textSize = 12.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+                })
+                epHeadCol.addView(TextView(activity).apply {
+                    text = HomeJellyfinFormatter.formatItemMetaLine(item)
+                    textSize = 10f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                    setPadding(0, UiStyle.dp(activity, 3), 0, 0)
+                })
+                epHeader.addView(epHeadCol, LinearLayout.LayoutParams(0, -2, 1.0f))
+                bodyLayout.addView(epHeader)
+            }
+
+            if (item.isSeries()) {
                 item.childCount?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Seasons", it.toString())) }
                 item.recursiveItemCount?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Episodes", it.toString())) }
                 item.sampleEpisodeLabel?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Episode Sample", it)) }
+            } else if (item.isEpisode()) {
+                item.seriesName?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Series", it)) }
+                HomeJellyfinFormatter.formatEpisodeCode(item.parentIndexNumber, item.indexNumber, item.indexNumberEnd)?.let {
+                    bodyLayout.addView(UiStyle.createSpecRow(activity, "Episode", it))
+                }
+                item.seasonName?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Season", it)) }
+            }
+
+            if (!item.isSeries()) {
+                bodyLayout.addView(UiStyle.createSpecRow(activity, "Status", HomeJellyfinFormatter.formatWatchedStatus(item)))
+                val permille = HomeJellyfinFormatter.computeItemProgressPermille(item)
+                val totalTicks = primarySource?.runTimeTicks ?: item.runTimeTicks
+                if (permille in 1..999) {
+                    val posStr = if (item.playbackPositionTicks > 0L) HomeJellyfinFormatter.formatTicksHms(item.playbackPositionTicks) else null
+                    val totalStr = totalTicks?.takeIf { it > 0L }?.let { HomeJellyfinFormatter.formatTicksHms(it) }
+                    val progLabel = if (posStr != null && totalStr != null) {
+                        "${permille / 10}% ($posStr / $totalStr)"
+                    } else {
+                        "${permille / 10}%"
+                    }
+                    bodyLayout.addView(UiStyle.createSpecRow(activity, "Progress", progLabel))
+                    HomeJellyfinFormatter.computeRemainingTicks(item.playbackPositionTicks, totalTicks)?.let { rem ->
+                        bodyLayout.addView(UiStyle.createSpecRow(activity, "Remaining", HomeJellyfinFormatter.formatTicksHms(rem)))
+                    }
+                }
+            }
+
+            if (!item.overview.isNullOrBlank()) {
+                bodyLayout.addView(UiStyle.createDivider(activity, 8))
+                addMiniSectionTitle("OVERVIEW")
+                bodyLayout.addView(TextView(activity).apply {
+                    text = item.overview
+                    textSize = 11f
+                    setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                    setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.12f)
+                    setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 2))
+                })
+            }
+
+            if (item.isSeries()) {
+                renderSeasonsAndEpisodes()
             }
 
             val containerRaw = (primarySource?.container ?: item.container)?.uppercase(Locale.ROOT)
+            if (item.isSeries() && (containerRaw != null || primarySource != null)) {
+                bodyLayout.addView(UiStyle.createDivider(activity, 8))
+                addMiniSectionTitle("SAMPLE EPISODE SPECS")
+            }
             containerRaw?.let { bodyLayout.addView(UiStyle.createSpecRow(activity, "Format / Container", it)) }
 
             val qualityLabel = if (videoStream != null) {
@@ -1273,19 +1689,21 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 audioStreams.forEachIndexed { idx, s ->
                     addDetailLine(HomeJellyfinFormatter.formatAudioTrackSummary(s, idx))
                 }
-            } else if (!isLoading) {
+            } else if (!isLoading && !item.isSeries()) {
                 bodyLayout.addView(UiStyle.createDivider(activity, 8))
                 addMiniSectionTitle("AUDIO CODECS")
                 addDetailLine("Unavailable", muted = true)
             }
 
-            bodyLayout.addView(UiStyle.createDivider(activity, 8))
-            addMiniSectionTitle("SUBTITLE CODECS (${subtitleStreams.size})")
-            if (subtitleStreams.isEmpty()) {
-                addDetailLine(if (isLoading) "Loading..." else "None", muted = true)
-            } else {
-                subtitleStreams.forEachIndexed { idx, s ->
-                    addDetailLine(HomeJellyfinFormatter.formatSubtitleTrackSummary(s, idx))
+            if (!item.isSeries() || subtitleStreams.isNotEmpty()) {
+                bodyLayout.addView(UiStyle.createDivider(activity, 8))
+                addMiniSectionTitle("SUBTITLE CODECS (${subtitleStreams.size})")
+                if (subtitleStreams.isEmpty()) {
+                    addDetailLine(if (isLoading) "Loading..." else "None", muted = true)
+                } else {
+                    subtitleStreams.forEachIndexed { idx, s ->
+                        addDetailLine(HomeJellyfinFormatter.formatSubtitleTrackSummary(s, idx))
+                    }
                 }
             }
 
@@ -1300,6 +1718,16 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 addDetailLine(filePath, muted = true)
             }
 
+            if (item.id.isNotBlank()) {
+                bodyLayout.addView(UiStyle.createDivider(activity, 8))
+                addMiniSectionTitle("IDENTIFIERS")
+                addDetailLine("${if (item.isEpisode()) "Episode" else if (item.isSeries()) "Series" else "Item"} ID: ${item.id}", muted = true)
+                if (item.isEpisode()) {
+                    item.seriesId?.let { addDetailLine("Series ID: $it", muted = true) }
+                    item.seasonId?.let { addDetailLine("Season ID: $it", muted = true) }
+                }
+            }
+
             if (isLoading && primarySource == null) {
                 bodyLayout.addView(UiStyle.createDivider(activity, 8))
                 addDetailLine("Loading codec and stream details...", muted = true)
@@ -1308,6 +1736,7 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 addDetailLine(errorMsg, muted = true)
             }
         }
+        renderRef = ::renderDetails
 
         val serverOnline = isServerReady()
         renderDetails(
@@ -1316,16 +1745,40 @@ class HomeJellyfinSections @JvmOverloads constructor(
             errorMsg = if (!serverOnline && initialItem.mediaSources.isEmpty()) "Start the Jellyfin server to load stream details." else null
         )
 
+        val isEp = initialItem.isEpisode()
+        val dialogTitle = if (isEp) HomeJellyfinFormatter.formatEpisodeTitleLine(initialItem) else initialItem.name
         val subtitleText = buildString {
-            append(if (initialItem.type.equals("Series", ignoreCase = true)) "TV Series" else "Movie")
-            initialItem.productionYear?.takeIf { it > 0 }?.let { append(" · ").append(it) }
-            if (initialItem.played) append(" · Watched")
+            if (isEp) {
+                append(HomeJellyfinFormatter.formatEpisodeSeriesLine(initialItem))
+                append(" · ").append(HomeJellyfinFormatter.formatItemTypeLabel(initialItem))
+            } else {
+                append(HomeJellyfinFormatter.formatItemTypeLabel(initialItem))
+                initialItem.productionYear?.takeIf { it > 0 }?.let { append(" · ").append(it) }
+            }
+            val status = HomeJellyfinFormatter.formatWatchedStatus(initialItem)
+            if (!isSeriesRoot && status != "Unwatched") append(" · ").append(status)
             append(" · Media Info")
         }
 
         val dialogHolder = arrayOfNulls<Dialog>(1)
         val wrapper = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         wrapper.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        if (serverOnline && initialItem.id.isNotBlank()) {
+            val btnOpenWeb = UiStyle.createActionButton(
+                activity,
+                "OPEN IN JELLYFIN",
+                UiStyle.COLOR_SURFACE_ELEVATED,
+                UiStyle.COLOR_PRIMARY_TEXT
+            ).apply {
+                setOnClickListener {
+                    dialogHolder[0]?.dismiss()
+                    openItemInJellyfinWeb(initialItem)
+                }
+            }
+            wrapper.addView(btnOpenWeb, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 38)).apply {
+                topMargin = UiStyle.dp(activity, 10)
+            })
+        }
         val btnDeleteInline = UiStyle.createActionButton(
             activity,
             "DELETE FROM LIBRARY",
@@ -1338,12 +1791,12 @@ class HomeJellyfinSections @JvmOverloads constructor(
             }
         }
         wrapper.addView(btnDeleteInline, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 38)).apply {
-            topMargin = UiStyle.dp(activity, 10)
+            topMargin = UiStyle.dp(activity, 8)
         })
 
         val dialog = UiStyle.showOledDialog(
             activity,
-            initialItem.name,
+            dialogTitle,
             subtitleText,
             wrapper,
             null,
@@ -1353,6 +1806,7 @@ class HomeJellyfinSections @JvmOverloads constructor(
             null
         )
         dialogHolder[0] = dialog
+        dialogRef = dialog
 
         if (serverOnline) {
             uiApiExecutor.execute {
@@ -1360,7 +1814,8 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 activity.runOnUiThread {
                     if (dialog.isShowing) {
                         if (fresh.success && fresh.data != null) {
-                            renderDetails(fresh.data, isLoading = false)
+                            val merged = HomeJellyfinFormatter.mergeEpisodeDetailsPreservingIdentity(initialItem, fresh.data)
+                            renderDetails(merged, isLoading = false)
                         } else {
                             renderDetails(
                                 initialItem,
@@ -1371,6 +1826,9 @@ class HomeJellyfinSections @JvmOverloads constructor(
                     }
                 }
             }
+            if (isSeriesRoot) {
+                fetchSeriesEpisodesPage(0)
+            }
         }
     }
 
@@ -1380,7 +1838,11 @@ class HomeJellyfinSections @JvmOverloads constructor(
             Toast.makeText(activity, "Start the Jellyfin server to delete this item.", Toast.LENGTH_SHORT).show()
             return
         }
-        val typeName = if (item.type.equals("Series", ignoreCase = true) || fallbackType == "Series") "TV series" else "movie"
+        val typeName = when {
+            item.isEpisode() || fallbackType.equals("Episode", ignoreCase = true) -> "episode"
+            item.isSeries() || fallbackType.equals("Series", ignoreCase = true) -> "TV series"
+            else -> "movie"
+        }
         val msg = TextView(activity).apply {
             text = "Delete $typeName \"${item.name}\" from Jellyfin library and remove its files from storage? This cannot be undone."
             textSize = 12f

@@ -238,7 +238,7 @@ public class HomeJellyfinIntegrationTest {
                 return new MiniServer.Response(200, "application/json", arr.toString().getBytes(StandardCharsets.UTF_8));
             }
             if ("GET".equals(method) && path.endsWith("/Items")) {
-                String type = query.contains("Series") ? "Series" : "Movie";
+                String type = query.contains("IncludeItemTypes=Series") ? "Series" : "Movie";
                 JSONArray itemsArr = new JSONArray();
                 if ("Movie".equals(type)) {
                     itemsArr.put(new JSONObject()
@@ -631,6 +631,191 @@ public class HomeJellyfinIntegrationTest {
         assertEquals(1, afterPartial.getSeries().size());
 
         HomeLibrarySnapshotCache.clear(context);
+    }
+
+    @Test
+    public void testEpisodeFormattingSpecialsMultiEpisodeAndMissingMetadata() {
+        assertEquals("S01 E01", HomeJellyfinFormatter.formatEpisodeCode(1, 1, null));
+        assertEquals("S01 E01-E02", HomeJellyfinFormatter.formatEpisodeCode(1, 1, 2));
+        assertEquals("S00 E01", HomeJellyfinFormatter.formatEpisodeCode(0, 1, null));
+        assertEquals("S00 E02-E03", HomeJellyfinFormatter.formatEpisodeCode(0, 2, 3));
+        assertEquals("Special", HomeJellyfinFormatter.formatEpisodeCode(0, null, null));
+        assertEquals("E05", HomeJellyfinFormatter.formatEpisodeCode(null, 5, null));
+        assertEquals("E05-E06", HomeJellyfinFormatter.formatEpisodeCode(null, 5, 6));
+        assertEquals("S02", HomeJellyfinFormatter.formatEpisodeCode(2, null, null));
+        assertNull(HomeJellyfinFormatter.formatEpisodeCode(null, null, null));
+
+        long oneHour = 3600L * HomeJellyfinFormatter.TICKS_PER_SECOND;
+        long pos20m = 1200L * HomeJellyfinFormatter.TICKS_PER_SECOND;
+
+        JellyfinApiClient.HomeMediaItem epResume = new JellyfinApiClient.HomeMediaItem(
+                "ep_1", "The Boy Who Lived", "Episode", 2026, oneHour,
+                "Harry learns the truth.", null, null, Collections.emptyList(),
+                null, "ep_tag_1", 1.77, null, null, null, "mkv",
+                Collections.emptyList(), null, false,
+                "ser_hp", "Harry Potter", "sea_1", "Season 1",
+                1, 1, null, "ser_tag_hp", pos20m, null, 1, false, "2026-12-25T10:00:00Z"
+        );
+        assertEquals("Harry Potter", HomeJellyfinFormatter.formatEpisodeSeriesLine(epResume));
+        assertEquals("S01 E01 · The Boy Who Lived", HomeJellyfinFormatter.formatEpisodeTitleLine(epResume));
+        assertEquals(333, HomeJellyfinFormatter.computeItemProgressPermille(epResume));
+        assertEquals(Long.valueOf(2400L * HomeJellyfinFormatter.TICKS_PER_SECOND),
+                HomeJellyfinFormatter.computeRemainingTicks(pos20m, oneHour));
+        assertEquals("In progress", HomeJellyfinFormatter.formatWatchedStatus(epResume));
+        assertEquals("40m left · 33%", HomeJellyfinFormatter.formatItemMetaLine(epResume));
+        assertEquals("TV Episode", HomeJellyfinFormatter.formatItemTypeLabel(epResume, ""));
+        assertEquals("ep_1", epResume.episodeArtworkTarget().getFirst());
+        assertEquals("ep_tag_1", epResume.episodeArtworkTarget().getSecond());
+        assertEquals("ser_hp", epResume.seriesFallbackArtworkTarget().getFirst());
+
+        JellyfinApiClient.HomeMediaItem epNoThumb = epResume.copy(
+                epResume.getId(), epResume.getName(), epResume.getType(),
+                epResume.getProductionYear(), epResume.getRunTimeTicks(), epResume.getOverview(),
+                epResume.getOfficialRating(), epResume.getCommunityRating(), epResume.getGenres(),
+                epResume.getPath(), null, epResume.getPrimaryImageAspectRatio(),
+                epResume.getDateCreated(), epResume.getChildCount(), epResume.getRecursiveItemCount(),
+                epResume.getContainer(), epResume.getMediaSources(), epResume.getSampleEpisodeLabel(),
+                true, epResume.getSeriesId(), epResume.getSeriesName(), epResume.getSeasonId(),
+                epResume.getSeasonName(), 0, 2, null, "ser_tag_hp",
+                0L, null, 1, false, null
+        );
+        assertEquals("ser_hp", epNoThumb.episodeArtworkTarget().getFirst());
+        assertEquals("ser_tag_hp", epNoThumb.episodeArtworkTarget().getSecond());
+        assertEquals("Harry Potter · Special", HomeJellyfinFormatter.formatEpisodeSeriesLine(epNoThumb));
+        assertEquals("S00 E02 · The Boy Who Lived", HomeJellyfinFormatter.formatEpisodeTitleLine(epNoThumb));
+        assertEquals("Special Episode", HomeJellyfinFormatter.formatItemTypeLabel(epNoThumb, ""));
+        assertEquals("Watched", HomeJellyfinFormatter.formatWatchedStatus(epNoThumb));
+
+        // Guard against stale/mismatched series metadata overwriting episode details
+        JellyfinApiClient.HomeMediaItem wrongSeries = new JellyfinApiClient.HomeMediaItem(
+                "ser_hp", "Harry Potter", "Series", 2026, 0L,
+                "Series overview", null, null, Collections.emptyList(),
+                null, "ser_tag_hp", 0.6667, null, 1, 2, null,
+                Collections.emptyList(), null, false
+        );
+        assertSameOrEqualId(epResume, HomeJellyfinFormatter.mergeEpisodeDetailsPreservingIdentity(epResume, wrongSeries));
+
+        JellyfinApiClient.HomeMediaItem sameIdSeriesType = wrongSeries.copy(
+                "ep_1", wrongSeries.getName(), wrongSeries.getType(),
+                wrongSeries.getProductionYear(), wrongSeries.getRunTimeTicks(), wrongSeries.getOverview(),
+                wrongSeries.getOfficialRating(), wrongSeries.getCommunityRating(), wrongSeries.getGenres(),
+                wrongSeries.getPath(), wrongSeries.getPrimaryImageTag(), wrongSeries.getPrimaryImageAspectRatio(),
+                wrongSeries.getDateCreated(), wrongSeries.getChildCount(), wrongSeries.getRecursiveItemCount(),
+                wrongSeries.getContainer(), wrongSeries.getMediaSources(), wrongSeries.getSampleEpisodeLabel(),
+                wrongSeries.getPlayed(), null, null, null, null, null, null, null, null,
+                0L, null, 0, false, null
+        );
+        JellyfinApiClient.HomeMediaItem guarded =
+                HomeJellyfinFormatter.mergeEpisodeDetailsPreservingIdentity(epResume, sameIdSeriesType);
+        assertEquals("Episode", guarded.getType());
+        assertEquals("The Boy Who Lived", guarded.getName());
+        assertEquals("Harry Potter", guarded.getSeriesName());
+    }
+
+    private static void assertSameOrEqualId(
+            JellyfinApiClient.HomeMediaItem expected,
+            JellyfinApiClient.HomeMediaItem actual
+    ) {
+        assertEquals(expected.getId(), actual.getId());
+        assertEquals(expected.getName(), actual.getName());
+        assertEquals(expected.getType(), actual.getType());
+    }
+
+    @Test
+    public void testSeriesEpisodesApiParsingAndSeasonGrouping() throws Exception {
+        mockServer = new MiniServer((method, path, query, headers, body) -> {
+            if ("GET".equals(method) && "/Users/u_admin/Items".equals(path) && query.contains("ParentId=ser_hp")) {
+                assertTrue(query.contains("IncludeItemTypes=Episode"));
+                assertTrue(query.contains("StartIndex=0"));
+                assertTrue(query.contains("Limit=100"));
+                JSONArray items = new JSONArray()
+                        .put(new JSONObject()
+                                .put("Id", "ep_sp1")
+                                .put("Name", "Behind the Magic")
+                                .put("Type", "Episode")
+                                .put("SeriesId", "ser_hp")
+                                .put("SeriesName", "Harry Potter")
+                                .put("ParentIndexNumber", 0)
+                                .put("IndexNumber", 1)
+                                .put("RunTimeTicks", 18_000_000_000L)
+                                .put("SeriesPrimaryImageTag", "ser_img")
+                                .put("UserData", new JSONObject().put("Played", false)))
+                        .put(new JSONObject()
+                                .put("Id", "ep_s2e1")
+                                .put("Name", "The Chamber")
+                                .put("Type", "Episode")
+                                .put("SeriesId", "ser_hp")
+                                .put("SeriesName", "Harry Potter")
+                                .put("SeasonId", "sea_2")
+                                .put("SeasonName", "Season 2")
+                                .put("ParentIndexNumber", 2)
+                                .put("IndexNumber", 1)
+                                .put("RunTimeTicks", 35_000_000_000L)
+                                .put("ImageTags", new JSONObject().put("Primary", "ep2_img"))
+                                .put("UserData", new JSONObject().put("Played", true)))
+                        .put(new JSONObject()
+                                .put("Id", "ep_s1e1")
+                                .put("Name", "The Boy Who Lived")
+                                .put("Type", "Episode")
+                                .put("SeriesId", "ser_hp")
+                                .put("SeriesName", "Harry Potter")
+                                .put("SeasonId", "sea_1")
+                                .put("SeasonName", "Season 1")
+                                .put("ParentIndexNumber", 1)
+                                .put("IndexNumber", 1)
+                                .put("IndexNumberEnd", 2)
+                                .put("Overview", "Ep overview")
+                                .put("RunTimeTicks", 36_000_000_000L)
+                                .put("ImageTags", new JSONObject().put("Primary", "ep1_img"))
+                                .put("SeriesPrimaryImageTag", "ser_img")
+                                .put("UserData", new JSONObject()
+                                        .put("PlaybackPositionTicks", 12_000_000_000L)
+                                        .put("PlayedPercentage", 33.3)
+                                        .put("PlayCount", 1)
+                                        .put("IsFavorite", true)
+                                        .put("Played", false)
+                                        .put("LastPlayedDate", "2026-12-25T12:00:00Z")));
+                return new MiniServer.Response(200, "application/json",
+                        new JSONObject().put("Items", items).toString().getBytes(StandardCharsets.UTF_8));
+            }
+            return new MiniServer.Response(404, "text/plain", new byte[0]);
+        });
+
+        JellyfinApiClient.setBaseUrlForTesting("http://127.0.0.1:" + mockServer.getPort());
+        context.getSharedPreferences(JellyfinApiClient.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("api_token", "test-admin-token")
+                .putString("last_user_id", "u_admin")
+                .putString("last_username", "suz")
+                .commit();
+
+        JellyfinApiClient.ApiResult<List<JellyfinApiClient.HomeMediaItem>> res =
+                JellyfinApiClient.getSeriesEpisodes(context, "ser_hp", 100, 0);
+        assertTrue(res.getSuccess());
+        assertEquals(3, res.getData().size());
+
+        List<HomeJellyfinFormatter.SeasonGroup> groups =
+                HomeJellyfinFormatter.groupEpisodesBySeason(res.getData());
+        assertEquals(3, groups.size());
+        assertEquals("Season 1", groups.get(0).getTitle());
+        assertEquals("Season 2", groups.get(1).getTitle());
+        assertEquals("Specials", groups.get(2).getTitle());
+
+        JellyfinApiClient.HomeMediaItem ep1 = groups.get(0).getEpisodes().get(0);
+        assertEquals("S01 E01-E02 · The Boy Who Lived", HomeJellyfinFormatter.formatEpisodeTitleLine(ep1));
+        assertEquals("Ep overview", ep1.getOverview());
+        assertEquals("ep_s1e1", ep1.episodeArtworkTarget().getFirst());
+        assertEquals(12_000_000_000L, ep1.getPlaybackPositionTicks());
+        assertTrue(ep1.isFavorite());
+
+        JellyfinApiClient.HomeMediaItem ep2 = groups.get(1).getEpisodes().get(0);
+        assertTrue(ep2.getPlayed());
+        assertEquals("Watched", HomeJellyfinFormatter.formatWatchedStatus(ep2));
+
+        JellyfinApiClient.HomeMediaItem sp = groups.get(2).getEpisodes().get(0);
+        assertEquals("ser_hp", sp.episodeArtworkTarget().getFirst());
+        assertEquals("ser_img", sp.episodeArtworkTarget().getSecond());
+        assertEquals("S00 E01 · Behind the Magic", HomeJellyfinFormatter.formatEpisodeTitleLine(sp));
     }
 
     private static <T extends View> List<T> collectViews(View root, Class<T> clazz) {

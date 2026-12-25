@@ -98,7 +98,10 @@ object HomeImageCache {
         reqWidthPx: Int,
         reqHeightPx: Int,
         variant: String = "primary",
-        allowNetwork: Boolean = true
+        allowNetwork: Boolean = true,
+        fallbackItemId: String? = null,
+        fallbackEndpointOrUrl: String? = null,
+        fallbackTag: String? = null
     ) {
         val key = buildCacheKey(itemId, tag, reqWidthPx, reqHeightPx, variant)
         imageView.tag = key
@@ -111,7 +114,11 @@ object HomeImageCache {
 
         imageView.setImageDrawable(null)
         executor.execute {
-            val bmp = loadOrFetchBitmap(context, itemId, endpointOrUrl, key, reqWidthPx, reqHeightPx, allowNetwork)
+            var bmp = loadOrFetchBitmap(context, itemId, endpointOrUrl, key, reqWidthPx, reqHeightPx, allowNetwork)
+            if (bmp == null && !fallbackItemId.isNullOrBlank() && !fallbackEndpointOrUrl.isNullOrBlank()) {
+                val fbKey = buildCacheKey(fallbackItemId, fallbackTag, reqWidthPx, reqHeightPx, "${variant}_fb")
+                bmp = loadOrFetchBitmap(context, fallbackItemId, fallbackEndpointOrUrl, fbKey, reqWidthPx, reqHeightPx, allowNetwork)
+            }
             mainHandler.post {
                 if (imageView.tag == key) {
                     if (bmp != null && !bmp.isRecycled) {

@@ -153,7 +153,7 @@ object JellyfinApiClient {
         val streams: List<MediaStreamInfo> = emptyList()
     )
 
-    data class HomeMediaItem(
+    data class HomeMediaItem @JvmOverloads constructor(
         val id: String,
         val name: String,
         val type: String,
@@ -172,8 +172,48 @@ object JellyfinApiClient {
         val container: String? = null,
         val mediaSources: List<MediaSourceInfo> = emptyList(),
         val sampleEpisodeLabel: String? = null,
-        val played: Boolean = false
-    )
+        val played: Boolean = false,
+        val seriesId: String? = null,
+        val seriesName: String? = null,
+        val seasonId: String? = null,
+        val seasonName: String? = null,
+        val parentIndexNumber: Int? = null,
+        val indexNumber: Int? = null,
+        val indexNumberEnd: Int? = null,
+        val seriesPrimaryImageTag: String? = null,
+        val playbackPositionTicks: Long = 0L,
+        val playedPercentage: Double? = null,
+        val playCount: Int = 0,
+        val isFavorite: Boolean = false,
+        val lastPlayedDate: String? = null
+    ) {
+        fun isEpisode(): Boolean = type.equals("Episode", ignoreCase = true)
+        fun isSeries(): Boolean = type.equals("Series", ignoreCase = true)
+        fun isMovie(): Boolean = type.equals("Movie", ignoreCase = true)
+
+        /**
+         * Episode-specific artwork target: prefers the episode's own thumbnail,
+         * falling back to the parent series artwork when no episode thumbnail exists.
+         */
+        fun episodeArtworkTarget(): Pair<String, String?>? {
+            if (isEpisode()) {
+                if (id.isNotBlank() && !primaryImageTag.isNullOrBlank()) {
+                    return id to primaryImageTag
+                }
+                val sid = seriesId?.takeIf { it.isNotBlank() }
+                if (sid != null) {
+                    return sid to seriesPrimaryImageTag
+                }
+            }
+            return if (id.isNotBlank()) id to primaryImageTag else null
+        }
+
+        fun seriesFallbackArtworkTarget(): Pair<String, String?>? {
+            if (!isEpisode()) return null
+            val sid = seriesId?.takeIf { it.isNotBlank() } ?: return null
+            return if (sid != id) sid to seriesPrimaryImageTag else null
+        }
+    }
 
     data class RemoteImageInfo(
         val url: String,
@@ -909,7 +949,7 @@ object JellyfinApiClient {
         includeItemTypes: String = "Movie,Series,Episode"
     ): ApiResult<List<ApiUserItem>> {
         val encTypes = URLEncoder.encode(includeItemTypes, "UTF-8")
-        val path = "/Users/$userId/Items?Recursive=true&IncludeItemTypes=$encTypes&Fields=Path,ProviderIds,UserData"
+        val path = "/Users/$userId/Items?Recursive=true&IncludeItemTypes=$encTypes&Fields=Path,ProviderIds,UserData,SeriesName,ParentIndexNumber,IndexNumber"
         return executeAuthenticated(context, "GET", path, null) { body ->
             val root = if (body.isBlank()) JSONObject() else JSONObject(body)
             val itemsJson = root.optJSONArray("Items") ?: JSONArray()
@@ -1102,12 +1142,18 @@ object JellyfinApiClient {
         return false
     }
 
+    private const val HOME_LIBRARY_FIELDS =
+        "PrimaryImageAspectRatio,DateCreated,Overview,Genres,RunTimeTicks,Path,ImageTags,ProductionYear,OfficialRating,CommunityRating,RecursiveItemCount,ChildCount,UserData,MediaSources,SeriesId,SeriesName,SeasonId,SeasonName,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesPrimaryImageTag"
+    private const val HOME_EPISODE_FEED_FIELDS =
+        "PrimaryImageAspectRatio,DateCreated,Overview,RunTimeTicks,Path,ImageTags,ProductionYear,UserData,SeriesId,SeriesName,SeasonId,SeasonName,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesPrimaryImageTag"
+
     @JvmStatic
     @JvmOverloads
     fun getHomeLibraryItems(
         context: Context?,
         itemType: String,
-        limit: Int = 8
+        limit: Int = 8,
+        startIndex: Int = 0
     ): ApiResult<List<HomeMediaItem>> {
         val userRes = resolveActiveUserId(context)
         if (!userRes.success || userRes.data.isNullOrBlank()) {
@@ -1116,7 +1162,7 @@ object JellyfinApiClient {
         val uid = URLEncoder.encode(userRes.data, "UTF-8")
         val encType = URLEncoder.encode(itemType, "UTF-8")
         val safeLimit = limit.coerceIn(1, 32)
-        val fields = "PrimaryImageAspectRatio,DateCreated,Overview,Genres,RunTimeTicks,Path,ImageTags,ProductionYear,OfficialRating,CommunityRating,RecursiveItemCount,ChildCount,UserData,MediaSources"
+        val safeStart = startIndex.coerceAtLeast(0)
         val primarySort = if (itemType.equals("Series", ignoreCase = true)) {
             "DateLastContentAdded,DateCreated,SortName"
         } else {
@@ -1125,17 +1171,10 @@ object JellyfinApiClient {
 
         fun fetchSorted(sortBy: String): ApiResult<List<HomeMediaItem>> {
             val encSort = URLEncoder.encode(sortBy, "UTF-8")
-            val encFields = URLEncoder.encode(fields, "UTF-8")
-            val path = "/Users/$uid/Items?Recursive=true&IncludeItemTypes=$encType&SortBy=$encSort&SortOrder=Descending&Limit=$safeLimit&Fields=$encFields&ImageTypeLimit=1&EnableImageTypes=Primary"
+            val encFields = URLEncoder.encode(HOME_LIBRARY_FIELDS, "UTF-8")
+            val path = "/Users/$uid/Items?Recursive=true&IncludeItemTypes=$encType&SortBy=$encSort&SortOrder=Descending&StartIndex=$safeStart&Limit=$safeLimit&Fields=$encFields&ImageTypeLimit=1&EnableImageTypes=Primary"
             return executeAuthenticated(context, "GET", path, null) { body ->
-                val root = if (body.isBlank()) JSONObject() else JSONObject(body)
-                val arr = root.optJSONArray("Items") ?: JSONArray()
-                val items = ArrayList<HomeMediaItem>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    items.add(parseHomeMediaItem(obj))
-                }
-                items
+                parseHomeMediaItemListResponse(body)
             }
         }
 
@@ -1144,6 +1183,55 @@ object JellyfinApiClient {
             return fetchSorted("DateCreated,SortName")
         }
         return res
+    }
+
+    /**
+     * Batched paginated query returning all episodes belonging to a TV series, sorted by
+     * season and episode number. Omits heavy MediaSources so multi-season dialogs open fast;
+     * tapping an individual episode fetches its full codec/stream details via [getItemDetails].
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun getSeriesEpisodes(
+        context: Context?,
+        seriesId: String,
+        limit: Int = 100,
+        startIndex: Int = 0
+    ): ApiResult<List<HomeMediaItem>> {
+        val cleanSeriesId = seriesId.trim()
+        if (cleanSeriesId.isEmpty()) {
+            return ApiResult(false, 0, AuthStatus.FAILED, errorMessage = "Invalid series ID.")
+        }
+        val userRes = resolveActiveUserId(context)
+        if (!userRes.success || userRes.data.isNullOrBlank()) {
+            return ApiResult(false, userRes.statusCode, userRes.authStatus, errorMessage = userRes.errorMessage)
+        }
+        val uid = URLEncoder.encode(userRes.data, "UTF-8")
+        val sid = URLEncoder.encode(cleanSeriesId, "UTF-8")
+        val safeLimit = limit.coerceIn(1, 200)
+        val safeStart = startIndex.coerceAtLeast(0)
+        val encSort = URLEncoder.encode("ParentIndexNumber,IndexNumber,SortName", "UTF-8")
+        val encFields = URLEncoder.encode(HOME_EPISODE_FEED_FIELDS, "UTF-8")
+        val path = "/Users/$uid/Items?ParentId=$sid&Recursive=true&IncludeItemTypes=Episode&SortBy=$encSort&StartIndex=$safeStart&Limit=$safeLimit&Fields=$encFields&ImageTypeLimit=1&EnableImageTypes=Primary"
+        return executeAuthenticated(context, "GET", path, null) { body ->
+            parseHomeMediaItemListResponse(body)
+        }
+    }
+
+    private fun parseHomeMediaItemListResponse(body: String): List<HomeMediaItem> {
+        val trimmed = body.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val arr = if (trimmed.startsWith("[")) {
+            JSONArray(trimmed)
+        } else {
+            JSONObject(trimmed).optJSONArray("Items") ?: JSONArray()
+        }
+        val items = ArrayList<HomeMediaItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            items.add(parseHomeMediaItem(obj))
+        }
+        return items
     }
 
     @JvmStatic
@@ -1175,7 +1263,8 @@ object JellyfinApiClient {
                 val epParsed = parseHomeMediaItem(epObj)
                 val sNum = if (epObj.has("ParentIndexNumber") && !epObj.isNull("ParentIndexNumber")) epObj.optInt("ParentIndexNumber") else null
                 val eNum = if (epObj.has("IndexNumber") && !epObj.isNull("IndexNumber")) epObj.optInt("IndexNumber") else null
-                val epCode = if (sNum != null && eNum != null) String.format(Locale.ROOT, "S%02dE%02d", sNum, eNum) else null
+                val eEnd = if (epObj.has("IndexNumberEnd") && !epObj.isNull("IndexNumberEnd")) epObj.optInt("IndexNumberEnd") else null
+                val epCode = com.fishbowl.app.ui.HomeJellyfinFormatter.formatEpisodeCode(sNum, eNum, eEnd)
                 val epLabel = listOfNotNull(epCode, epParsed.name.takeIf { it.isNotBlank() }).joinToString(" · ").takeIf { it.isNotBlank() }
                 return ApiResult(
                     true,
@@ -1555,10 +1644,28 @@ object JellyfinApiClient {
         val primaryTag = imageTags?.optString("Primary", "")?.trim()?.takeIf { it.isNotEmpty() }
         val container = obj.optString("Container", "").trim().takeIf { it.isNotEmpty() }
         val path = obj.optString("Path", "").trim().takeIf { it.isNotEmpty() }
-        val runTimeTicks = if (obj.has("RunTimeTicks") && !obj.isNull("RunTimeTicks")) obj.optLong("RunTimeTicks") else null
+        val rawRunTimeTicks = if (obj.has("RunTimeTicks") && !obj.isNull("RunTimeTicks")) obj.optLong("RunTimeTicks") else null
+        val runTimeTicks = rawRunTimeTicks?.takeIf { it > 0L }
         val userData = obj.optJSONObject("UserData")
         val isPlayed = userData?.optBoolean("Played", false) == true
+        val playbackPositionTicks = userData?.optLong("PlaybackPositionTicks", 0L)?.coerceAtLeast(0L) ?: 0L
+        val playedPercentage = if (userData != null && userData.has("PlayedPercentage") && !userData.isNull("PlayedPercentage")) {
+            userData.optDouble("PlayedPercentage").takeIf { !it.isNaN() && it >= 0.0 }
+        } else {
+            null
+        }
+        val playCount = userData?.optInt("PlayCount", 0)?.coerceAtLeast(0) ?: 0
+        val isFavorite = userData?.optBoolean("IsFavorite", false) == true
+        val lastPlayedDate = userData?.optString("LastPlayedDate", "")?.trim()?.takeIf { it.isNotEmpty() }
         val mediaSources = parseMediaSources(obj, container, path, runTimeTicks)
+        val seriesId = obj.optString("SeriesId", "").trim().takeIf { it.isNotEmpty() }
+        val seriesName = obj.optString("SeriesName", "").trim().takeIf { it.isNotEmpty() }
+        val seasonId = obj.optString("SeasonId", "").trim().takeIf { it.isNotEmpty() }
+        val seasonName = obj.optString("SeasonName", "").trim().takeIf { it.isNotEmpty() }
+        val parentIndexNumber = if (obj.has("ParentIndexNumber") && !obj.isNull("ParentIndexNumber")) obj.optInt("ParentIndexNumber") else null
+        val indexNumber = if (obj.has("IndexNumber") && !obj.isNull("IndexNumber")) obj.optInt("IndexNumber") else null
+        val indexNumberEnd = if (obj.has("IndexNumberEnd") && !obj.isNull("IndexNumberEnd")) obj.optInt("IndexNumberEnd") else null
+        val seriesPrimaryImageTag = obj.optString("SeriesPrimaryImageTag", "").trim().takeIf { it.isNotEmpty() }
         return HomeMediaItem(
             id = obj.optString("Id", ""),
             name = obj.optString("Name", ""),
@@ -1581,7 +1688,20 @@ object JellyfinApiClient {
             recursiveItemCount = if (obj.has("RecursiveItemCount") && !obj.isNull("RecursiveItemCount")) obj.optInt("RecursiveItemCount") else null,
             container = container ?: mediaSources.firstOrNull()?.container,
             mediaSources = mediaSources,
-            played = isPlayed
+            played = isPlayed,
+            seriesId = seriesId,
+            seriesName = seriesName,
+            seasonId = seasonId,
+            seasonName = seasonName,
+            parentIndexNumber = parentIndexNumber,
+            indexNumber = indexNumber,
+            indexNumberEnd = indexNumberEnd,
+            seriesPrimaryImageTag = seriesPrimaryImageTag,
+            playbackPositionTicks = playbackPositionTicks,
+            playedPercentage = playedPercentage,
+            playCount = playCount,
+            isFavorite = isFavorite,
+            lastPlayedDate = lastPlayedDate
         )
     }
 

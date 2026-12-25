@@ -192,6 +192,207 @@ object HomeJellyfinFormatter {
         }
     }
 
+    /**
+     * Formats episode numbering cleanly as `S01 E01`, multi-episode `S01 E01-E02`,
+     * specials `S00 E01` / `Special`, or partial numbers when metadata is incomplete.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun formatEpisodeCode(season: Int?, episode: Int?, endEpisode: Int? = null): String? {
+        val safeSeason = season?.takeIf { it >= 0 }
+        val safeEp = episode?.takeIf { it >= 0 }
+        val safeEnd = endEpisode?.takeIf { safeEp != null && it > safeEp }
+        return when {
+            safeSeason != null && safeEp != null && safeEnd != null ->
+                String.format(Locale.ROOT, "S%02d E%02d-E%02d", safeSeason, safeEp, safeEnd)
+            safeSeason != null && safeEp != null ->
+                String.format(Locale.ROOT, "S%02d E%02d", safeSeason, safeEp)
+            safeSeason == null && safeEp != null && safeEnd != null ->
+                String.format(Locale.ROOT, "E%02d-E%02d", safeEp, safeEnd)
+            safeSeason == null && safeEp != null ->
+                String.format(Locale.ROOT, "E%02d", safeEp)
+            safeSeason == 0 ->
+                "Special"
+            safeSeason != null ->
+                String.format(Locale.ROOT, "S%02d", safeSeason)
+            else -> null
+        }
+    }
+
+    @JvmStatic
+    fun formatEpisodeTitleLine(item: JellyfinApiClient.HomeMediaItem): String {
+        val code = formatEpisodeCode(item.parentIndexNumber, item.indexNumber, item.indexNumberEnd)
+        val title = item.name.trim()
+        return listOfNotNull(code, title.takeIf { it.isNotEmpty() }).joinToString(" · ")
+            .ifEmpty { "Episode" }
+    }
+
+    @JvmStatic
+    fun formatEpisodeSeriesLine(item: JellyfinApiClient.HomeMediaItem): String {
+        val series = item.seriesName?.trim().orEmpty()
+        val isSpecial = item.parentIndexNumber == 0
+        return when {
+            series.isNotEmpty() && isSpecial -> "$series · Special"
+            series.isNotEmpty() -> series
+            isSpecial -> "Special"
+            !item.seasonName.isNullOrBlank() -> item.seasonName.trim()
+            else -> "TV Episode"
+        }
+    }
+
+    @JvmStatic
+    fun computeRemainingTicks(positionTicks: Long, runTimeTicks: Long?): Long? {
+        val total = runTimeTicks?.takeIf { it > 0L } ?: return null
+        return (total - positionTicks.coerceAtLeast(0L)).coerceAtLeast(0L)
+    }
+
+    @JvmStatic
+    fun computeItemProgressPermille(item: JellyfinApiClient.HomeMediaItem): Int {
+        if (item.runTimeTicks != null && item.runTimeTicks > 0L && item.playbackPositionTicks > 0L) {
+            return formatProgressPermille(item.playbackPositionTicks, item.runTimeTicks)
+        }
+        val pct = item.playedPercentage
+        if (pct != null && !pct.isNaN() && pct > 0.0) {
+            return (pct * 10.0).toInt().coerceIn(0, 1000)
+        }
+        return if (item.played) 1000 else 0
+    }
+
+    @JvmStatic
+    fun formatWatchedStatus(item: JellyfinApiClient.HomeMediaItem): String {
+        val permille = computeItemProgressPermille(item)
+        return when {
+            item.played -> "Watched"
+            permille in 1..999 -> "In progress"
+            else -> "Unwatched"
+        }
+    }
+
+    @JvmStatic
+    fun formatItemMetaLine(item: JellyfinApiClient.HomeMediaItem): String {
+        val permille = computeItemProgressPermille(item)
+        val runtime = formatRuntimeShort(item.runTimeTicks)
+        val remainingTicks = computeRemainingTicks(item.playbackPositionTicks, item.runTimeTicks)
+        val remShort = if (permille in 1..999 && remainingTicks != null && remainingTicks > 0L) {
+            "${formatRuntimeShort(remainingTicks)} left"
+        } else {
+            null
+        }
+        return when {
+            item.played -> listOfNotNull(runtime, "Watched").joinToString(" · ")
+            remShort != null -> listOfNotNull(remShort, "${permille / 10}%").joinToString(" · ")
+            permille in 1..999 -> listOfNotNull(runtime, "${permille / 10}%").joinToString(" · ")
+            else -> listOfNotNull(runtime, "Unwatched").joinToString(" · ")
+        }.ifEmpty { formatWatchedStatus(item) }
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun formatItemTypeLabel(item: JellyfinApiClient.HomeMediaItem, fallbackType: String = ""): String {
+        return when {
+            item.isEpisode() || fallbackType.equals("Episode", ignoreCase = true) ->
+                if (item.parentIndexNumber == 0) "Special Episode" else "TV Episode"
+            item.isSeries() || fallbackType.equals("Series", ignoreCase = true) -> "TV Series"
+            else -> "Movie"
+        }
+    }
+
+    @JvmStatic
+    fun mergeEpisodeDetailsPreservingIdentity(
+        base: JellyfinApiClient.HomeMediaItem,
+        fresh: JellyfinApiClient.HomeMediaItem
+    ): JellyfinApiClient.HomeMediaItem {
+        if (!fresh.id.equals(base.id, ignoreCase = true)) {
+            return base
+        }
+        if (base.isEpisode() && fresh.isSeries()) {
+            return base
+        }
+        return fresh.copy(
+            seriesId = fresh.seriesId ?: base.seriesId,
+            seriesName = fresh.seriesName ?: base.seriesName,
+            seasonId = fresh.seasonId ?: base.seasonId,
+            seasonName = fresh.seasonName ?: base.seasonName,
+            parentIndexNumber = fresh.parentIndexNumber ?: base.parentIndexNumber,
+            indexNumber = fresh.indexNumber ?: base.indexNumber,
+            indexNumberEnd = fresh.indexNumberEnd ?: base.indexNumberEnd,
+            seriesPrimaryImageTag = fresh.seriesPrimaryImageTag ?: base.seriesPrimaryImageTag,
+            primaryImageTag = fresh.primaryImageTag ?: base.primaryImageTag,
+            overview = fresh.overview ?: base.overview,
+            runTimeTicks = fresh.runTimeTicks ?: base.runTimeTicks,
+            playbackPositionTicks = if (fresh.playbackPositionTicks > 0L) fresh.playbackPositionTicks else base.playbackPositionTicks,
+            playedPercentage = fresh.playedPercentage ?: base.playedPercentage,
+            playCount = maxOf(fresh.playCount, base.playCount),
+            lastPlayedDate = fresh.lastPlayedDate ?: base.lastPlayedDate
+        )
+    }
+
+    data class SeasonGroup(
+        val key: String,
+        val seasonNumber: Int?,
+        val title: String,
+        val episodes: List<JellyfinApiClient.HomeMediaItem>
+    )
+
+    /**
+     * Groups episodes by season in playback order (regular seasons 1..N first, specials 0 after,
+     * unknown season numbers last). Handles missing season/episode numbers gracefully.
+     */
+    @JvmStatic
+    fun groupEpisodesBySeason(episodes: List<JellyfinApiClient.HomeMediaItem>): List<SeasonGroup> {
+        if (episodes.isEmpty()) return emptyList()
+        val buckets = LinkedHashMap<String, MutableList<JellyfinApiClient.HomeMediaItem>>()
+        val seasonNums = HashMap<String, Int?>()
+        val seasonTitles = HashMap<String, String>()
+
+        for (ep in episodes) {
+            val sNum = ep.parentIndexNumber?.takeIf { it >= 0 }
+            val key = when {
+                sNum != null -> "s:$sNum"
+                !ep.seasonId.isNullOrBlank() -> "id:${ep.seasonId}"
+                !ep.seasonName.isNullOrBlank() -> "n:${ep.seasonName.trim().lowercase(Locale.ROOT)}"
+                else -> "unknown"
+            }
+            buckets.getOrPut(key) { ArrayList() }.add(ep)
+            if (!seasonNums.containsKey(key)) seasonNums[key] = sNum
+            if (!seasonTitles.containsKey(key)) {
+                val label = when {
+                    sNum == 0 -> ep.seasonName?.takeIf { it.isNotBlank() } ?: "Specials"
+                    sNum != null -> ep.seasonName?.takeIf { it.isNotBlank() } ?: "Season $sNum"
+                    !ep.seasonName.isNullOrBlank() -> ep.seasonName.trim()
+                    else -> "Episodes"
+                }
+                seasonTitles[key] = label
+            }
+        }
+
+        val sortedKeys = buckets.keys.sortedWith(Comparator { a, b ->
+            val sa = seasonNums[a]
+            val sb = seasonNums[b]
+            val rankA = when { sa != null && sa > 0 -> 0; sa == 0 -> 1; else -> 2 }
+            val rankB = when { sb != null && sb > 0 -> 0; sb == 0 -> 1; else -> 2 }
+            if (rankA != rankB) return@Comparator rankA.compareTo(rankB)
+            if (sa != null && sb != null) return@Comparator sa.compareTo(sb)
+            seasonTitles[a].orEmpty().compareTo(seasonTitles[b].orEmpty(), ignoreCase = true)
+        })
+
+        return sortedKeys.map { k ->
+            val sortedEps = buckets[k].orEmpty().sortedWith(
+                compareBy<JellyfinApiClient.HomeMediaItem>(
+                    { it.indexNumber ?: Int.MAX_VALUE },
+                    { it.indexNumberEnd ?: Int.MAX_VALUE },
+                    { it.name.lowercase(Locale.ROOT) }
+                )
+            )
+            SeasonGroup(
+                key = k,
+                seasonNumber = seasonNums[k],
+                title = seasonTitles[k] ?: "Episodes",
+                episodes = sortedEps
+            )
+        }
+    }
+
     @JvmStatic
     fun formatPlayMethodLabel(playMethod: String?): String? {
         val raw = playMethod?.trim().orEmpty()
