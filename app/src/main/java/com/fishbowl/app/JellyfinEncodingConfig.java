@@ -25,6 +25,7 @@ public final class JellyfinEncodingConfig {
     private static final String KEY_EXP_MC_DECODERS = "exp_mc_decoders";
     private static final String KEY_EXP_MC_ENCODERS = "exp_mc_encoders";
     private static final String KEY_EXP_MC_FFMPEG_SIG = "exp_mc_ffmpeg_sig";
+    private static final String KEY_EXP_MC_CAP_FP = "exp_mc_cap_fingerprint";
     private static final String KEY_EXP_MC_VERIFIED_AT = "exp_mc_verified_at_ms";
     private static final String KEY_LAST_HW_FALLBACK = "last_hw_fallback_reason";
     private static final String KEY_SHIFT_MODE = "transcode_shift_mode";
@@ -126,6 +127,12 @@ public final class JellyfinEncodingConfig {
         File ffmpeg = com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(context, AppPaths.getPrefixDir());
         String currentSig = com.fishbowl.app.core.HardwareAccelerationPolicy.ffmpegSignature(ffmpeg);
         if (storedSig.isEmpty() || !storedSig.equals(currentSig)) return false;
+        String storedFp = prefs.getString(KEY_EXP_MC_CAP_FP, "");
+        if (!storedFp.isEmpty()) {
+            String currentFp = com.fishbowl.app.core.HardwareAccelerationPolicy.currentCapabilityFingerprint(
+                    context, AppPaths.getPrefixDir());
+            if (!currentFp.isEmpty() && !storedFp.equals(currentFp)) return false;
+        }
         String dec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
                 prefs.getString(KEY_EXP_MC_DECODERS, ""));
         String enc = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
@@ -298,6 +305,12 @@ public final class JellyfinEncodingConfig {
         File ffmpeg = com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(context, AppPaths.getPrefixDir());
         String currentSig = com.fishbowl.app.core.HardwareAccelerationPolicy.ffmpegSignature(ffmpeg);
         if (storedSig.isEmpty() || !storedSig.equals(currentSig)) return false;
+        String storedFp = prefs.getString(KEY_EXP_MC_CAP_FP, "");
+        if (!storedFp.isEmpty()) {
+            String currentFp = com.fishbowl.app.core.HardwareAccelerationPolicy.currentCapabilityFingerprint(
+                    context, AppPaths.getPrefixDir());
+            if (!currentFp.isEmpty() && !storedFp.equals(currentFp)) return false;
+        }
         String dec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
                 prefs.getString(KEY_EXP_MC_DECODERS, ""));
         String enc = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
@@ -420,6 +433,7 @@ public final class JellyfinEncodingConfig {
                 .putString(KEY_EXP_MC_DECODERS, dec)
                 .putString(KEY_EXP_MC_ENCODERS, enc)
                 .putString(KEY_EXP_MC_FFMPEG_SIG, check.ffmpegSignature)
+                .putString(KEY_EXP_MC_CAP_FP, check.capabilityFingerprint)
                 .putLong(KEY_EXP_MC_VERIFIED_AT, System.currentTimeMillis())
                 .putString("hw_accel_mode", HW_ACCEL_MEDIACODEC);
         clearStaleFallbackStateLocked(ed);

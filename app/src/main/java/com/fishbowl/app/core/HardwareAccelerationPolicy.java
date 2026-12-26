@@ -2,8 +2,6 @@ package com.fishbowl.app.core;
 
 import android.content.Context;
 import com.fishbowl.app.diagnostics.NativeDecodeProbe;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -13,6 +11,7 @@ import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -230,19 +229,32 @@ public final class HardwareAccelerationPolicy {
      * Backend presence is checked against the candidate assembly digest; device verification stays false.
      */
     private static volatile Capabilities cachedCaps;
+    private static volatile String cachedCapsFingerprint = "";
     private static volatile long cachedAtMs;
 
     public static final class SelfCheckResult {
         public final Set<String> verifiedDecoders;
         public final Set<String> verifiedEncoders;
         public final String ffmpegSignature;
+        public final String capabilityFingerprint;
+        public final Map<String, String> verifiedCodecNames;
         public final String summary;
 
         public SelfCheckResult(Set<String> verifiedDecoders, Set<String> verifiedEncoders,
                                String ffmpegSignature, String summary) {
+            this(verifiedDecoders, verifiedEncoders, ffmpegSignature, "", Collections.emptyMap(), summary);
+        }
+
+        public SelfCheckResult(Set<String> verifiedDecoders, Set<String> verifiedEncoders,
+                               String ffmpegSignature, String capabilityFingerprint,
+                               Map<String, String> verifiedCodecNames, String summary) {
             this.verifiedDecoders = Collections.unmodifiableSet(new HashSet<>(verifiedDecoders));
             this.verifiedEncoders = Collections.unmodifiableSet(new HashSet<>(verifiedEncoders));
             this.ffmpegSignature = ffmpegSignature == null ? "" : ffmpegSignature;
+            this.capabilityFingerprint = capabilityFingerprint == null ? "" : capabilityFingerprint;
+            this.verifiedCodecNames = verifiedCodecNames == null
+                    ? Collections.emptyMap()
+                    : Collections.unmodifiableMap(new java.util.LinkedHashMap<>(verifiedCodecNames));
             this.summary = summary == null ? "" : summary;
         }
 
@@ -252,32 +264,53 @@ public final class HardwareAccelerationPolicy {
     }
 
     private static final Object SIG_CACHE_LOCK = new Object();
-    private static String cachedSigKey = "";
-    private static String cachedSigValue = "";
+    private static final java.util.Map<String, String> SIG_CACHE = new java.util.HashMap<>();
+    private static final Pattern MEDIACODEC_STARTED = Pattern.compile("codec\\s*=\\s*([a-z0-9._-]+)", Pattern.CASE_INSENSITIVE);
 
     public static String ffmpegSignature(File ffmpeg) {
-        if (ffmpeg == null || !ffmpeg.isFile()) return "";
-        long len = ffmpeg.length();
-        long mtime = ffmpeg.lastModified();
+        return fileContentSignature(ffmpeg);
+    }
+
+    public static String fileContentSignature(File file) {
+        if (file == null || !file.isFile()) return "";
+        long len = file.length();
+        long mtime = file.lastModified();
         String pathKey;
         try {
-            pathKey = ffmpeg.getCanonicalPath();
+            pathKey = file.getCanonicalPath();
         } catch (Throwable ignored) {
-            pathKey = ffmpeg.getAbsolutePath();
+            pathKey = file.getAbsolutePath();
         }
         String cacheKey = pathKey + "|" + mtime + "|" + len;
         synchronized (SIG_CACHE_LOCK) {
-            if (cacheKey.equals(cachedSigKey) && !cachedSigValue.isEmpty()) {
-                return cachedSigValue;
-            }
+            String hit = SIG_CACHE.get(cacheKey);
+            if (hit != null && !hit.isEmpty()) return hit;
         }
-        String digest = sha256File(ffmpeg);
+        String digest = sha256File(file);
         String sig = digest.isEmpty() ? (mtime + ":" + len) : ("sha256:" + digest);
         synchronized (SIG_CACHE_LOCK) {
-            cachedSigKey = cacheKey;
-            cachedSigValue = sig;
+            if (SIG_CACHE.size() >= 16) SIG_CACHE.clear();
+            SIG_CACHE.put(cacheKey, sig);
         }
         return sig;
+    }
+
+    public static String currentCapabilityFingerprint(Context context, File prefix) {
+        File ffmpeg = NativeExecutables.resolveFfmpegExecutable(context, prefix);
+        File ffprobe = NativeExecutables.resolveFfprobeExecutable(context, prefix);
+        File libavcodec = prefix == null ? null : new File(prefix, "opt/jellyfin/lib/libavcodec.so");
+        String ffmpegSig = fileContentSignature(ffmpeg);
+        String ffprobeSig = fileContentSignature(ffprobe);
+        String libavSig = fileContentSignature(libavcodec);
+        String codecCfg = "mediacodec_async_v1";
+        return DeviceCapabilityModel.currentDeviceFingerprint(context, ffmpegSig, ffprobeSig, libavSig, codecCfg);
+    }
+
+    static String extractMediaCodecComponentName(String ffmpegOutput) {
+        if (ffmpegOutput == null || ffmpegOutput.isEmpty()) return "";
+        Matcher m = MEDIACODEC_STARTED.matcher(ffmpegOutput);
+        if (m.find()) return m.group(1).trim().toLowerCase(Locale.US);
+        return "";
     }
 
     private static String sha256File(File file) {
@@ -304,12 +337,14 @@ public final class HardwareAccelerationPolicy {
 
     public static void invalidateCapabilitiesCache() {
         cachedCaps = null;
+        cachedCapsFingerprint = "";
         cachedAtMs = 0L;
     }
 
     /**
      * Runs a bounded 720p30 NDK MediaCodec encode+decode check for H.264 and HEVC only.
-     * Rejects software Codec2 fallbacks (e.g. c2.android.*) so only real hardware passes.
+     * Rejects software Codec2/OMX fallbacks (c2.android.*, c2.google.*, omx.google.*) so only
+     * real hardware passes. Records underlying Codec2 names and device capability fingerprint.
      */
     public static SelfCheckResult runMediaCodecSelfCheck(Context context) {
         File prefix = AppPaths.getPrefixDir();
@@ -333,6 +368,7 @@ public final class HardwareAccelerationPolicy {
 
         Set<String> okDec = new java.util.LinkedHashSet<>();
         Set<String> okEnc = new java.util.LinkedHashSet<>();
+        Map<String, String> componentNames = new java.util.LinkedHashMap<>();
         StringBuilder notes = new StringBuilder();
         try {
             for (String shortName : new String[]{"h264", "hevc"}) {
@@ -349,7 +385,11 @@ public final class HardwareAccelerationPolicy {
                 boolean encFallbackSw = mentionsSoftwareMediaCodecFallback(encOut);
                 boolean encOk = clip.isFile() && clip.length() > 1024L && !encFallbackSw
                         && !encOut.toLowerCase(Locale.US).contains("conversion failed");
-                if (encOk) okEnc.add(codec);
+                if (encOk) {
+                    okEnc.add(codec);
+                    String comp = extractMediaCodecComponentName(encOut);
+                    if (!comp.isEmpty()) componentNames.put("enc:" + codec, comp);
+                }
 
                 if (clip.isFile() && clip.length() > 1024L) {
                     String decOut = runFfmpegArgs(ffmpeg, prefix, 10_000L,
@@ -363,7 +403,11 @@ public final class HardwareAccelerationPolicy {
                             && !decOut.toLowerCase(Locale.US).contains("error while decoding")
                             && !decOut.toLowerCase(Locale.US).contains("unknown decoder")
                             && decOut.contains("frame=");
-                    if (decOk) okDec.add(codec);
+                    if (decOk) {
+                        okDec.add(codec);
+                        String comp = extractMediaCodecComponentName(decOut);
+                        if (!comp.isEmpty()) componentNames.put("dec:" + codec, comp);
+                    }
                 }
                 if (clip.exists()) clip.delete();
                 if (notes.length() > 0) notes.append(" · ");
@@ -378,39 +422,50 @@ public final class HardwareAccelerationPolicy {
             }
             tempDir.delete();
         }
-        return new SelfCheckResult(okDec, okEnc, ffmpegSignature(ffmpeg), notes.toString());
+        String ffSig = ffmpegSignature(ffmpeg);
+        String capFp = currentCapabilityFingerprint(context, prefix);
+        return new SelfCheckResult(okDec, okEnc, ffSig, capFp, componentNames, notes.toString());
     }
 
     static boolean mentionsSoftwareMediaCodecFallback(String ffmpegOutput) {
         if (ffmpegOutput == null || ffmpegOutput.isEmpty()) return false;
         String lower = ffmpegOutput.toLowerCase(Locale.US);
-        return lower.contains("c2.android.") || lower.contains("omx.google.");
+        return lower.contains("c2.android.")
+                || lower.contains("c2.google.")
+                || lower.contains("omx.google.")
+                || lower.contains("omx.ffmpeg.");
     }
 
     public static Capabilities probeRuntimeCapabilities(Context context) {
         long now = System.currentTimeMillis();
+        File prefix = AppPaths.getPrefixDir();
+        String fp = context != null ? currentCapabilityFingerprint(context, prefix) : "";
         Capabilities existing = cachedCaps;
-        if (existing != null && now - cachedAtMs < 5 * 60_000L) return existing;
+        if (existing != null && now - cachedAtMs < 5 * 60_000L
+                && (fp.isEmpty() || fp.equals(cachedCapsFingerprint))) {
+            return existing;
+        }
 
         Set<String> androidDec = new HashSet<>();
         Set<String> androidEnc = new HashSet<>();
         try {
-            JSONArray inv = NativeDecodeProbe.probeCodecInventory(
+            java.util.List<DeviceCapabilityModel.CodecEntry> entries = NativeDecodeProbe.probeCodecEntries(
                     new String[]{"video/avc", "video/hevc", "video/x-vnd.on2.vp9", "video/av01"});
-            for (int i = 0; i < inv.length(); i++) {
-                JSONObject c = inv.optJSONObject(i);
-                if (c == null) continue;
-                String mime = c.optString("mime", "");
-                String shortName = mimeToShort(mime);
-                if (shortName.isEmpty()) continue;
-                if (c.optBoolean("encoder")) androidEnc.add(shortName);
-                else androidDec.add(shortName);
+            for (DeviceCapabilityModel.CodecEntry c : entries) {
+                if (c.shortCodec.isEmpty()) continue;
+                if (c.encoder) {
+                    androidEnc.add(c.shortCodec);
+                } else {
+                    androidDec.add(c.shortCodec);
+                    if ("hevc".equals(c.shortCodec) && c.supports10Bit) {
+                        androidDec.add("hevc_main10");
+                    }
+                }
             }
         } catch (Throwable ignored) {}
 
         Set<String> ffDec = Collections.emptySet();
         Set<String> ffEnc = Collections.emptySet();
-        File prefix = AppPaths.getPrefixDir();
         if (context != null) {
             NativeExecutables.syncNativeExecutableLinks(context, prefix);
         }
@@ -420,7 +475,7 @@ public final class HardwareAccelerationPolicy {
             ffEnc = parseFfmpegMediaCodecCodecs(runFfmpegFlag(ffmpeg, "-encoders"));
         }
 
-        boolean backend = NativeRuntimeCandidate.hasMediaCodecBackend(AppPaths.getPrefixDir());
+        boolean backend = NativeRuntimeCandidate.hasMediaCodecBackend(prefix);
         boolean optedInVerified = false;
         try {
             if (backend && context != null) {
@@ -431,6 +486,7 @@ public final class HardwareAccelerationPolicy {
                 androidDec, androidEnc, ffDec, ffEnc,
                 backend, optedInVerified, false);
         cachedCaps = result;
+        cachedCapsFingerprint = fp;
         cachedAtMs = now;
         return result;
     }
@@ -483,15 +539,6 @@ public final class HardwareAccelerationPolicy {
                 try { p.destroy(); } catch (Throwable ignored) {}
             }
         }
-    }
-
-    private static String mimeToShort(String mime) {
-        if (mime == null) return "";
-        if (mime.contains("avc")) return "h264";
-        if (mime.contains("hevc")) return "hevc";
-        if (mime.contains("vp9")) return "vp9";
-        if (mime.contains("av01")) return "av1";
-        return "";
     }
 
     private static String runFfmpegFlag(File ffmpeg, String flag) {
