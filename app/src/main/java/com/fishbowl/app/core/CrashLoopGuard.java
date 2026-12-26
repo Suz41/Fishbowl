@@ -112,7 +112,7 @@ public final class CrashLoopGuard {
         List<Long> prev = parseTimestamps(sp.getString(KEY_TIMESTAMPS, ""));
         Decision d = recordAndEvaluate(prev, nowMs,
                 DEFAULT_MAX_RESTARTS, DEFAULT_WINDOW_MS, baseDelayMs, DEFAULT_MAX_DELAY_MS);
-        sp.edit().putString(KEY_TIMESTAMPS, serializeTimestamps(d.updatedTimestamps)).apply();
+        sp.edit().putString(KEY_TIMESTAMPS, serializeTimestamps(d.updatedTimestamps)).commit();
         return d;
     }
 
@@ -125,6 +125,6 @@ public final class CrashLoopGuard {
         context.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .remove(KEY_TIMESTAMPS)
-                .apply();
+                .commit();
     }
 }

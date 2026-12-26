@@ -1210,8 +1210,10 @@ public class JellyfinController {
             } catch (Throwable ignored) {}
         }
         try {
-            int orphans = com.fishbowl.app.process.ProcessPortHelper.cleanupOrphanJellyfinFfmpeg(
-                    java.util.Collections.emptySet());
+            java.util.Set<Integer> liveJfPids = portAlreadyOpen
+                    ? com.fishbowl.app.process.ProcessPortHelper.findJellyfinServerPids()
+                    : java.util.Collections.emptySet();
+            int orphans = com.fishbowl.app.process.ProcessPortHelper.cleanupOrphanJellyfinFfmpeg(liveJfPids);
             if (orphans > 0) {
                 synchronized (this) {
                     appendLogLocked("launchServer: Cleaned " + orphans + " orphan FFmpeg transcode process(es)");

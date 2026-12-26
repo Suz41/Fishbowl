@@ -175,11 +175,20 @@ object ProcessPortHelper {
      * never a child still parented to a live `jellyfin.dll` process.
      */
     @JvmStatic
-    fun isOrphanJellyfinFfmpeg(cmdline: String?, ppid: Int, activeJellyfinPids: Set<Int>): Boolean {
+    @JvmOverloads
+    fun isOrphanJellyfinFfmpeg(
+        cmdline: String?,
+        ppid: Int,
+        activeJellyfinPids: Set<Int>,
+        customTranscodeDir: String? = null
+    ): Boolean {
         if (cmdline.isNullOrBlank()) return false
         val lower = cmdline.lowercase(Locale.ROOT).replace('\\', '/')
         if (!lower.contains("ffmpeg")) return false
-        if (!lower.contains(".cache/jellyfin/transcodes")) return false
+        val custom = customTranscodeDir?.trim()?.lowercase(Locale.ROOT)?.replace('\\', '/').orEmpty()
+        val matchesDefault = lower.contains(".cache/jellyfin/transcodes")
+        val matchesCustom = custom.isNotEmpty() && lower.contains(custom)
+        if (!matchesDefault && !matchesCustom) return false
         if (ppid > 0 && activeJellyfinPids.contains(ppid)) return false
         return true
     }
@@ -237,7 +246,7 @@ object ProcessPortHelper {
         try {
             val myPid = Process.myPid()
             val files = File("/proc").listFiles() ?: return 0
-            val buf = ByteArray(4096)
+            val buf = ByteArray(16384)
             for (file in files) {
                 if (!file.isDirectory) continue
                 val name = file.name
@@ -293,8 +302,12 @@ object ProcessPortHelper {
 
     private fun terminatePidGracefully(pid: Int) {
         try { Process.sendSignal(pid, 15) } catch (_: Throwable) {}
-        try { Thread.sleep(150L) } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+        val deadline = android.os.SystemClock.elapsedRealtime() + 300L
+        while (File("/proc/$pid").exists() && android.os.SystemClock.elapsedRealtime() < deadline) {
+            try { Thread.sleep(50L) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
         }
         if (File("/proc/$pid").exists()) {
             terminatePid(pid)
@@ -305,6 +318,9 @@ object ProcessPortHelper {
         try { Process.sendSignal(pid, 15) } catch (_: Throwable) {}
         try { Process.killProcess(pid) } catch (_: Throwable) {}
         try { Process.sendSignal(pid, 9) } catch (_: Throwable) {}
-        try { Runtime.getRuntime().exec(arrayOf("/system/bin/kill", "-9", pid.toString())) } catch (_: Throwable) {}
+        try {
+            val p = Runtime.getRuntime().exec(arrayOf("/system/bin/kill", "-9", pid.toString()))
+            p.waitFor()
+        } catch (_: Throwable) {}
     }
 }

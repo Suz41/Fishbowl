@@ -187,6 +187,7 @@ public class JellyfinServerService extends Service implements JellyfinController
         }
     };
     private boolean hasStarted = false;
+    private volatile boolean stickyRecoveryPending = false;
     private long serviceStartTimeMs = 0;
     private ConnectivityManager.NetworkCallback networkCallback;
     private volatile String lastNetworkSignature = "";
@@ -262,11 +263,13 @@ public class JellyfinServerService extends Service implements JellyfinController
         }
     };
     private final Runnable stickyRecoveryStartRunnable = () -> {
+        stickyRecoveryPending = false;
         if (destroyed || !isStackActivePref() || controller == null) return;
         hasStarted = true;
         acquireLocks();
         acquireDiscoveryMulticastLock(DISCOVERY_WINDOW_MS);
         promoteToForeground(buildNotification("Jellyfin Server", "Recovering...", false));
+        controller.markServiceReady();
         controller.start(getApplicationContext());
         updateNotificationState();
     };
@@ -383,6 +386,7 @@ public class JellyfinServerService extends Service implements JellyfinController
             String action = intent.getAction();
             if (ACTION_START_JELLYFIN.equals(action) || ACTION_START.equals(action) || ACTION_START_ALL.equals(action)) {
                 Log.i(TAG, "Service received start action (" + action + ") - launching Jellyfin server");
+                stickyRecoveryPending = false;
                 lockHandler.removeCallbacks(stickyRecoveryStartRunnable);
                 com.fishbowl.app.core.CrashLoopGuard.clear(getApplicationContext());
                 setStackActivePref(true);
@@ -394,6 +398,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                 updateNotificationState();
             } else if (ACTION_STOP_JELLYFIN.equals(action) || ACTION_STOP_ALL.equals(action) || ACTION_STOP.equals(action)) {
                 Log.i(TAG, "Service received stop action (" + action + ") - stopping Jellyfin server");
+                stickyRecoveryPending = false;
                 lockHandler.removeCallbacks(stickyRecoveryStartRunnable);
                 setStackActivePref(false);
                 hasStarted = false;
@@ -405,6 +410,7 @@ public class JellyfinServerService extends Service implements JellyfinController
                 stopSelf(startId);
             } else if (ACTION_RESTART_ALL.equals(action)) {
                 Log.i(TAG, "Service received restart action - restarting Jellyfin server");
+                stickyRecoveryPending = false;
                 lockHandler.removeCallbacks(stickyRecoveryStartRunnable);
                 com.fishbowl.app.core.CrashLoopGuard.clear(getApplicationContext());
                 setStackActivePref(true);
@@ -430,31 +436,41 @@ public class JellyfinServerService extends Service implements JellyfinController
             com.fishbowl.app.diagnostics.DiagnosticHistory.put(recreation, "wasActive", wasActive);
             com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), recreation);
             if (wasActive) {
+                if (controller != null && (controller.isRunning()
+                        || controller.getState() == JellyfinController.State.STARTING
+                        || controller.getState() == JellyfinController.State.INITIALIZING)) {
+                    hasStarted = true;
+                    updateNotificationState();
+                    return START_STICKY;
+                }
                 long freeMb = JellyfinController.getAvailableInternalStorageMb();
                 com.fishbowl.app.core.CrashLoopGuard.Decision guard =
                         com.fishbowl.app.core.CrashLoopGuard.recordStickyRecreation(
                                 getApplicationContext(), System.currentTimeMillis());
                 if (freeMb < 50L) {
+                    stickyRecoveryPending = false;
                     hasStarted = true;
                     releaseLocks();
                     controller.enterCrashLoopForExternalGuard(getApplicationContext(),
                             "Storage full (" + freeMb + " MB free) — auto-recovery paused.");
                     updateNotificationState();
                 } else if (!guard.allowRestart) {
+                    stickyRecoveryPending = false;
                     hasStarted = true;
                     releaseLocks();
                     controller.enterCrashLoopForExternalGuard(getApplicationContext(),
                             "CRASH LOOP DETECTED — repeated OS kills/restarts (" + guard.attemptsInWindow + " in 10 min). Tap Retry to resume.");
                     updateNotificationState();
                 } else {
+                    // Hold FGS protection across the entire backoff window so async listener
+                    // callbacks (updateNotificationState) cannot call stopForeground/stopSelf.
+                    stickyRecoveryPending = true;
                     hasStarted = true;
                     acquireLocks();
                     promoteToForeground(buildNotification("Jellyfin Server",
                             "Recovering in " + (guard.delayMs / 1000L) + "s...", false));
                     lockHandler.removeCallbacks(stickyRecoveryStartRunnable);
                     lockHandler.postDelayed(stickyRecoveryStartRunnable, guard.delayMs);
-                    // Do not call updateNotificationState() here while controller is still STOPPED,
-                    // otherwise the else-if (hasStarted) branch would call stopSelf() before recovery fires.
                 }
             } else {
                 Log.i(TAG, "Jellyfin was stopped prior to OS kill; releasing resources and terminating service.");
@@ -480,6 +496,7 @@ public class JellyfinServerService extends Service implements JellyfinController
     @Override
     public void onDestroy() {
         destroyed = true;
+        stickyRecoveryPending = false;
         lockHandler.removeCallbacks(stickyRecoveryStartRunnable);
         stopFfmpegLogObserver();
         deferredScheduler.shutdown();
@@ -628,7 +645,7 @@ public class JellyfinServerService extends Service implements JellyfinController
             JellyfinController.State jfState = controller != null ? controller.getState() : JellyfinController.State.STOPPED;
             boolean jfRunning = (jfState == JellyfinController.State.RUNNING);
             boolean isInitializing = (jfState == JellyfinController.State.INITIALIZING);
-            boolean isStarting = (jfState == JellyfinController.State.STARTING || isInitializing);
+            boolean isStarting = (jfState == JellyfinController.State.STARTING || isInitializing || stickyRecoveryPending);
             boolean isFailed = (jfState == JellyfinController.State.FAILED || jfState == JellyfinController.State.CRASHED || jfState == JellyfinController.State.CRASH_LOOP);
 
             if (jfRunning) {
@@ -748,12 +765,8 @@ public class JellyfinServerService extends Service implements JellyfinController
         try {
             int type = resolveForegroundServiceType(Build.VERSION.SDK_INT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && type != 0) {
-                try {
-                    startForeground(NOTIFICATION_ID, notification, type);
-                    return;
-                } catch (Throwable t) {
-                    Log.w(TAG, "startForeground with specialUse type failed, falling back: " + t.getMessage());
-                }
+                startForeground(NOTIFICATION_ID, notification, type);
+                return;
             }
             startForeground(NOTIFICATION_ID, notification);
         } catch (Throwable e) {
@@ -822,16 +835,26 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     private void evaluateNetworkTransition() {
         if (destroyed) return;
+        // Always refresh Wi-Fi lock state even if the IP signature stayed unchanged.
+        if (controller != null && controller.isRunning()) {
+            updatePlaybackWifiLock(!activePlaybackSessions.isEmpty());
+        }
         String lan = NetworkUtils.getRawLanIp();
         String tailscale = NetworkUtils.getRawTailscaleIp();
         String signature = (lan != null ? lan : "") + "|" + (tailscale != null ? tailscale : "");
-        if (Objects.equals(signature, lastNetworkSignature)) {
+        String previous = lastNetworkSignature;
+        if (Objects.equals(signature, previous)) {
             return;
         }
         lastNetworkSignature = signature;
+        boolean hadIp = previous != null && !previous.isEmpty() && !previous.equals("|");
+        boolean hasIp = (lan != null && !lan.isEmpty()) || (tailscale != null && !tailscale.isEmpty());
+        if (hadIp && !hasIp) {
+            org.json.JSONObject lost = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("network_lost");
+            com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), lost);
+        }
         if (!destroyed && controller != null && controller.isRunning()) {
             controller.onNetworkChanged(getApplicationContext(), lan != null ? lan : "offline");
-            updatePlaybackWifiLock(!activePlaybackSessions.isEmpty());
             updateNotificationState();
             if (lan != null) {
                 acquireDiscoveryMulticastLock(30_000L);

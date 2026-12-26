@@ -455,34 +455,63 @@ public final class DiagnosticHistory {
             if (manager == null) return;
             // Only this package's exit records, not system-wide process history.
             java.util.List<ApplicationExitInfo> exits = manager.getHistoricalProcessExitReasons(null, 0, 32);
-            long cursor = app.getSharedPreferences("diagnostic_exit_cursor", Context.MODE_PRIVATE)
-                    .getLong("timeMs", 0L);
+            android.content.SharedPreferences cursorPrefs =
+                    app.getSharedPreferences("diagnostic_exit_cursor", Context.MODE_PRIVATE);
+            long cursor = cursorPrefs.getLong("timeMs", 0L);
+            java.util.LinkedHashSet<String> seenKeys = parseExitDedupKeys(cursorPrefs.getString("seenKeysCsv", ""));
             long newest = cursor;
             for (int i = exits.size() - 1; i >= 0; i--) {
                 ApplicationExitInfo exit = exits.get(i);
                 if (exit.getTimestamp() < cursor) continue;
+                String dedupKey = exit.getTimestamp() + ":" + exit.getPid() + ":" + exit.getReason();
+                if (seenKeys.contains(dedupKey)) continue;
                 JSONObject item = entry("android_process_exit");
                 put(item, "timeMs", exit.getTimestamp());
-                put(item, "dedupKey", exit.getTimestamp() + ":" + exit.getPid() + ":" + exit.getReason());
+                put(item, "dedupKey", dedupKey);
                 put(item, "exitedPid", exit.getPid());
+                put(item, "processName", exit.getProcessName());
+                put(item, "importance", exit.getImportance());
                 put(item, "androidReason", exit.getReason());
                 put(item, "reason", exitReason(exit.getReason()));
                 put(item, "status", exit.getStatus());
+                String desc = exit.getDescription();
+                if (desc != null && !desc.trim().isEmpty()) {
+                    String safeDesc = desc.trim();
+                    if (safeDesc.length() > 120) safeDesc = safeDesc.substring(0, 120);
+                    put(item, "description", safeDesc);
+                }
                 put(item, "pssKiB", exit.getPss() > 0 ? exit.getPss() : null);
                 put(item, "rssKiB", exit.getRss() > 0 ? exit.getRss() : null);
                 // Version/PID in entry describe the importer, not necessarily the old process.
                 put(item, "historicalRecord", true);
                 if (!append(app, "events", LIMIT_EVENTS, item)) return;
+                seenKeys.add(dedupKey);
+                while (seenKeys.size() > 64) {
+                    java.util.Iterator<String> it = seenKeys.iterator();
+                    if (it.hasNext()) { it.next(); it.remove(); } else break;
+                }
                 newest = Math.max(newest, exit.getTimestamp());
             }
-            // Keep the most recent timestamp inclusive so equal-time records can be deduplicated.
-            app.getSharedPreferences("diagnostic_exit_cursor", Context.MODE_PRIVATE)
-                    .edit().putLong("timeMs", newest).apply();
+            // Persist both cursor timestamp and bounded seen-key set so ring eviction never replays exits.
+            cursorPrefs.edit()
+                    .putLong("timeMs", newest)
+                    .putString("seenKeysCsv", String.join(",", seenKeys))
+                    .apply();
         } catch (RuntimeException e) {
             JSONObject unavailable = entry("android_exit_history_unavailable");
             put(unavailable, "reason", e.getClass().getSimpleName());
             event(app, unavailable);
         }
+    }
+
+    static java.util.LinkedHashSet<String> parseExitDedupKeys(String csv) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        if (csv == null || csv.trim().isEmpty()) return out;
+        for (String part : csv.split(",")) {
+            String k = part.trim();
+            if (!k.isEmpty()) out.add(k);
+        }
+        return out;
     }
 
     static String exitReason(int reason) {
