@@ -19,9 +19,9 @@ on:
         default: '51618647725'
         type: string
       xz_level:
-        description: 'XZ compression preset (6 recommended for 4 GB RAM devices)'
+        description: 'XZ compression preset (7 recommended: 16 MiB dict, best size/RAM balance)'
         required: false
-        default: '6'
+        default: '7'
         type: string
 
 permissions:
@@ -176,12 +176,13 @@ jobs:
 
           # Prune build-time residue, verify no DT_NEEDED loss, remove system-shadow links, verify 16 KiB ELF alignment
           READELF=$(command -v llvm-readelf || ls /usr/bin/llvm-readelf-* | sort -V | tail -n 1)
-          echo "Using readelf: $READELF"
+          STRIP_TOOL=$(command -v llvm-strip || ls /usr/bin/llvm-strip-* | sort -V | tail -n 1)
+          echo "Using readelf: $READELF (strip: $STRIP_TOOL)"
           echo "=== USR BEFORE PRUNE ==="
           du -sb "$USR" | tee "$EV/size-before-prune.txt"
           ls -la "$USR/share" 2>/dev/null || true
 
-          python3 scripts/prune-runtime-artifacts.py --usr "$USR" --readelf "$READELF" --evidence "$EV/pruned-artifacts.txt"
+          python3 scripts/prune-runtime-artifacts.py --usr "$USR" --readelf "$READELF" --strip "$STRIP_TOOL" --drop-dotnet-debug-libs --drop-jellyfin-xml-docs --evidence "$EV/pruned-artifacts.txt"
           python3 scripts/prune-system-shadow-links.py --readelf "$READELF" --usr "$USR" --evidence "$EV/removed-system-shadow-symlinks.txt"
 
           # Clean Android-portable bin/dotnet wrapper if present
@@ -231,7 +232,7 @@ jobs:
             --usr "$RUNNER_TEMP/bundle-work/usr" \
             --out "$RUNNER_TEMP/bundle-out" \
             --metadata-json "$RUNNER_TEMP/bundle-work/evidence/runtime-metadata.json" \
-            --xz-level "${{ inputs.xz_level || '6' }}"
+            --xz-level "${{ inputs.xz_level || '7' }}"
           cp -a "$RUNNER_TEMP/bundle-work/evidence" "$RUNNER_TEMP/bundle-out/evidence"
           ls -lh "$RUNNER_TEMP/bundle-out/single-solid" "$RUNNER_TEMP/bundle-out/split-components"
 

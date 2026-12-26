@@ -128,6 +128,17 @@ public final class InstalledRuntimeInfo {
                     boolean marker = new File(libDir, ".fishbowl-sqlite-" + best).isFile();
                     return marker ? best + " (verified)" : best;
                 }
+                if (new File(libDir, "libe_sqlite3.so").isFile()) {
+                    for (File f : files) {
+                        if (f.getName().startsWith(".fishbowl-sqlite-")) {
+                            String ver = f.getName().substring(".fishbowl-sqlite-".length());
+                            if (SEMVER.matcher(ver).matches()) {
+                                return ver + " (verified)";
+                            }
+                        }
+                    }
+                    return RuntimeManifest.CURRENT_SQLITE_VERSION;
+                }
             }
         }
         return "SQLite3 (embedded)";

@@ -15,10 +15,19 @@ from pathlib import Path
 
 PRUNE_DIRS = (
     "include",
+    "libexec",
     "opt/jellyfin/include",
     "opt/jellyfin/share/ffmpeg/examples",
     "opt/jellyfin/share/doc",
     "opt/jellyfin/share/man",
+    "lib/cairo",
+    "share/X11",
+    "share/glib-2.0/codegen",
+    "share/glib-2.0/valgrind",
+    "share/terminfo",
+    "share/bash-completion",
+    "share/tabset",
+    "share/zsh",
     "share/doc",
     "share/man",
     "share/info",
@@ -33,6 +42,78 @@ PRUNE_DIRS = (
     "lib/pkgconfig",
     "lib/cmake",
     "lib/girepository-1.0",
+)
+
+# Verified orphaned Termux desktop/dev/CLI/duplicate shared libraries (Phase 6.5).
+# Every deletion is fail-closed against collected DT_NEEDED entries before removal.
+PRUNE_ORPHAN_LIBS = (
+    "libgio-2.0.so.0.9000.3",
+    "libharfbuzz-subset.so",
+    "libfftw3l.so",
+    "libfftw3f.so",
+    "libfftw3f_threads.so",
+    "libfftw3l_threads.so",
+    "libfftw3_threads.so",
+    "libX11.so",
+    "libX11-xcb.so",
+    "libXext.so",
+    "libXrender.so",
+    "libXdmcp.so",
+    "libXau.so",
+    "libcairo.so.2.11806.6",
+    "libcairo-script-interpreter.so.2.11806.6",
+    "libcairo-gobject.so.2.11806.6",
+    "libpixman-1.so",
+    "libturbojpeg.so.0.5.0",
+    "libGL.so.1.7.0",
+    "libGLX.so.0.0.0",
+    "libGLESv1_CM.so.1.2.0",
+    "libGLESv2.so.2.1.0",
+    "libbrotlienc.so",
+    "libzstd.so.1.6.0",
+    "libtiff.so",
+    "libtiffxx.so",
+    "libpcre2-16.so",
+    "libpcre2-32.so",
+    "libpcre2-posix.so",
+    "libncursesw.so.6.5",
+    "libreadline.so.8.3",
+    "libformw.so.6.5",
+    "libhistory.so.8.3",
+    "libmenuw.so.6.5",
+    "libpanelw.so.6.5",
+    "libgobject-2.0.so.0.9000.3",
+    "libgirepository-2.0.so.0.9000.3",
+    "libgmodule-2.0.so.0.9000.3",
+    "libgthread-2.0.so.0.9000.3",
+    "libffi.so",
+    "libwebpdecoder.so",
+    "libicutu.so.79.1",
+    "libicutest.so.79.1",
+    "libicuio.so.79.1",
+    "libharfbuzz-gpu.so",
+    "libharfbuzz-gobject.so",
+    "libharfbuzz-vector.so",
+    "libharfbuzz-raster.so",
+    "libharfbuzz-cairo.so",
+    "libtheora.so",
+    "liblzo2.so",
+    "libgdbm.so",
+    "libgdbm_compat.so",
+    "libsyn123.so",
+    "libout123.so",
+    "libgmpxx.so",
+    "libgif.so.7.2.0",
+    "libandroid-execinfo.so",
+    "libandroid-shmem.so",
+    "libsqlite3.so.3.55.0",
+    "libxcb.so",
+    "libxcb-composite.so", "libxcb-damage.so", "libxcb-dbe.so", "libxcb-dpms.so",
+    "libxcb-dri2.so", "libxcb-dri3.so", "libxcb-glx.so", "libxcb-present.so",
+    "libxcb-randr.so", "libxcb-record.so", "libxcb-render.so", "libxcb-res.so",
+    "libxcb-screensaver.so", "libxcb-shape.so", "libxcb-shm.so", "libxcb-sync.so",
+    "libxcb-xf86dri.so", "libxcb-xfixes.so", "libxcb-xinerama.so", "libxcb-xinput.so",
+    "libxcb-xkb.so", "libxcb-xtest.so", "libxcb-xv.so", "libxcb-xvmc.so",
 )
 
 PRUNE_FILE_SUFFIXES = (".a", ".la", ".pc", ".cmake", ".h", ".hpp", ".pdb")
@@ -101,13 +182,20 @@ def collect_dt_needed(usr_dir: Path, readelf: str) -> set[str]:
     return needed
 
 
-def prune_usr(usr_dir: Path, readelf: str | None) -> list[tuple[str, int, int]]:
+def prune_usr(
+    usr_dir: Path,
+    readelf: str | None,
+    strip_tool: str | None = None,
+    drop_dotnet_debug_libs: bool = False,
+    drop_jellyfin_xml_docs: bool = False,
+) -> list[tuple[str, int, int]]:
     report: list[tuple[str, int, int]] = []
     dt_needed: set[str] = set()
     if readelf:
+        # Collect DT_NEEDED strictly from binaries that will remain (ignore candidate orphan libs).
         dt_needed = collect_dt_needed(usr_dir, readelf)
 
-    # 1. Fixed build-time / dev directories
+    # 1. Fixed build-time / dev / desktop directories
     for rel in PRUNE_DIRS:
         target = usr_dir / rel
         if target.exists() or target.is_symlink():
@@ -117,6 +205,24 @@ def prune_usr(usr_dir: Path, readelf: str | None) -> list[tuple[str, int, int]]:
             else:
                 shutil.rmtree(target)
             report.append((f"dir:{rel}", 1, sz))
+
+    # 1b. Unlinked fontconfig conf.avail/*.conf files (keep everything linked by etc/fonts/conf.d/)
+    conf_d = usr_dir / "etc/fonts/conf.d"
+    conf_avail = usr_dir / "share/fontconfig/conf.avail"
+    if conf_d.is_dir() and conf_avail.is_dir():
+        linked_confs = set()
+        for entry in conf_d.iterdir():
+            if entry.is_symlink():
+                linked_confs.add(Path(os.readlink(entry)).name)
+        ca_count = 0
+        ca_bytes = 0
+        for entry in sorted(conf_avail.iterdir()):
+            if entry.is_file() and entry.name not in linked_confs:
+                ca_bytes += path_size(entry)
+                ca_count += 1
+                entry.unlink()
+        if ca_count:
+            report.append(("unlinked-fontconfig-conf", ca_count, ca_bytes))
 
     # 2. Unused Python runtime directories and shared libs (fail closed if referenced)
     lib_dir = usr_dir / "lib"
@@ -139,6 +245,87 @@ def prune_usr(usr_dir: Path, readelf: str | None) -> list[tuple[str, int, int]]:
                 child.unlink()
         if py_count:
             report.append(("python-residue", py_count, py_bytes))
+
+        # 2b. Verified orphan Termux desktop/dev/CLI/duplicate shared libraries + chained symlinks
+        # Re-scan kept binaries only (if readelf available) so internal orphan-to-orphan edges do not block pruning.
+        kept_needed: set[str] = set()
+        if readelf:
+            orphan_set = set(PRUNE_ORPHAN_LIBS)
+            for sub in ("bin", "lib", "opt"):
+                root = usr_dir / sub
+                if not root.is_dir():
+                    continue
+                for dp, dns, fns in os.walk(root, followlinks=False):
+                    for fn in fns:
+                        if fn in orphan_set:
+                            continue
+                        fp = Path(dp) / fn
+                        if not is_elf(fp):
+                            continue
+                        res = subprocess.run([readelf, "-d", str(fp)], capture_output=True, text=True, check=False)
+                        if res.returncode == 0:
+                            kept_needed.update(NEEDED_RE.findall(res.stdout))
+        orphan_bytes = 0
+        orphan_count = 0
+        orphan_names = set(PRUNE_ORPHAN_LIBS)
+        for name in PRUNE_ORPHAN_LIBS:
+            target = lib_dir / name
+            if not target.exists() and not target.is_symlink():
+                continue
+            if name in kept_needed:
+                raise ValueError(f"Refusing to delete orphan candidate {name}: referenced in kept DT_NEEDED")
+            orphan_bytes += path_size(target)
+            orphan_count += 1
+            target.unlink()
+        # Remove symlinks pointing to removed orphan libraries (handles chains like .so -> .so.0 -> .so.0.x)
+        changed = True
+        while changed:
+            changed = False
+            for child in list(lib_dir.iterdir()):
+                if not child.is_symlink():
+                    continue
+                if child.name in kept_needed:
+                    continue
+                tgt_path = Path(os.readlink(child))
+                if child.name in orphan_names or tgt_path.name in orphan_names or not child.exists():
+                    child.unlink()
+                    orphan_names.add(child.name)
+                    orphan_count += 1
+                    changed = True
+        if orphan_count:
+            report.append(("orphan-native-libs", orphan_count, orphan_bytes))
+
+    # 2c. Optional .NET CLR debugger-only libraries (lldb/dotnet-dump support only)
+    if drop_dotnet_debug_libs:
+        dn_dir = usr_dir / "lib/dotnet/shared/Microsoft.NETCore.App"
+        dbg_count = 0
+        dbg_bytes = 0
+        if dn_dir.is_dir():
+            for ver_dir in sorted(dn_dir.iterdir()):
+                if not ver_dir.is_dir():
+                    continue
+                for fn in ("libmscordaccore.so", "libmscordbi.so"):
+                    fp = ver_dir / fn
+                    if fp.is_file():
+                        dbg_bytes += path_size(fp)
+                        dbg_count += 1
+                        fp.unlink()
+        if dbg_count:
+            report.append(("dotnet-debugger-libs", dbg_count, dbg_bytes))
+
+    # 2d. Optional Jellyfin Swagger XML doc files sitting beside matching DLLs
+    if drop_jellyfin_xml_docs:
+        jf_dir = usr_dir / "lib/jellyfin"
+        xml_count = 0
+        xml_bytes = 0
+        if jf_dir.is_dir():
+            for fp in sorted(jf_dir.iterdir()):
+                if fp.is_file() and fp.suffix == ".xml" and (jf_dir / (fp.stem + ".dll")).is_file():
+                    xml_bytes += path_size(fp)
+                    xml_count += 1
+                    fp.unlink()
+        if xml_count:
+            report.append(("jellyfin-xml-docs", xml_count, xml_bytes))
 
     # 3. Unused dev/CLI binaries in usr/bin/
     bin_dir = usr_dir / "bin"
@@ -180,6 +367,28 @@ def prune_usr(usr_dir: Path, readelf: str | None) -> list[tuple[str, int, int]]:
     if suffix_count:
         report.append(("build-suffix-files", suffix_count, suffix_bytes))
 
+    # 4b. Optional safe ELF stripping (--strip-unneeded) preserving dynamic symbols & 16 KiB PT_LOAD alignment
+    if strip_tool:
+        strip_saved = 0
+        strip_count = 0
+        for dp, _dns, fns in os.walk(usr_dir / "lib", followlinks=False):
+            rel_dp = Path(dp).relative_to(usr_dir).as_posix()
+            if rel_dp.startswith("lib/jellyfin") or rel_dp.startswith("lib/dotnet"):
+                continue
+            for fn in fns:
+                fp = Path(dp) / fn
+                if not is_elf(fp):
+                    continue
+                before = path_size(fp)
+                res = subprocess.run([strip_tool, "--strip-unneeded", str(fp)], check=False)
+                if res.returncode == 0:
+                    after = path_size(fp)
+                    if after < before:
+                        strip_saved += before - after
+                        strip_count += 1
+        if strip_count:
+            report.append(("elf-strip-unneeded", strip_count, strip_saved))
+
     # 5. Remove empty directories left after pruning (keep tmp, bin, etc, lib, opt)
     keep_empty = {"tmp", "bin", "etc", "lib", "opt"}
     for dp, dns, fns in os.walk(usr_dir, topdown=False, followlinks=False):
@@ -201,13 +410,22 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--usr", required=True, type=Path)
     p.add_argument("--readelf", default=None)
+    p.add_argument("--strip", default=None, help="Optional llvm-strip path for --strip-unneeded")
+    p.add_argument("--drop-dotnet-debug-libs", action="store_true")
+    p.add_argument("--drop-jellyfin-xml-docs", action="store_true")
     p.add_argument("--evidence", type=Path, default=None)
     args = p.parse_args()
 
     if not args.usr.is_dir():
         p.exit(1, f"Missing usr dir: {args.usr}\n")
 
-    report = prune_usr(args.usr, args.readelf)
+    report = prune_usr(
+        args.usr,
+        args.readelf,
+        strip_tool=args.strip,
+        drop_dotnet_debug_libs=args.drop_dotnet_debug_libs,
+        drop_jellyfin_xml_docs=args.drop_jellyfin_xml_docs,
+    )
     total = sum(x[2] for x in report)
     lines = [f"{cat}: count={cnt} bytes={sz}" for cat, cnt, sz in report]
     lines.append(f"TOTAL_PRUNED_BYTES={total}")
