@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=feature%2Fproduction-readiness-phase7&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
-  <a href="https://github.com/Suz41/Fishbowl/tree/feature/production-readiness-phase7"><img src="https://img.shields.io/badge/Branch-feature%2Fproduction--readiness--phase7-orange?style=flat-square" alt="Branch" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=feature%2Fadaptive-reliability-phase8&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/tree/feature/adaptive-reliability-phase8"><img src="https://img.shields.io/badge/Branch-feature%2Fadaptive--reliability--phase8-orange?style=flat-square" alt="Branch" /></a>
   <img src="https://img.shields.io/badge/Version-v1.4.11--beta.1-00A4DC?style=flat-square" alt="Version" />
   <a href="https://jellyfin.org"><img src="https://img.shields.io/badge/Jellyfin-12.4.0-9B59B6?style=flat-square&logo=jellyfin&logoColor=white" alt="Jellyfin" /></a>
   <img src="https://img.shields.io/badge/Target%20SDK-35%20(Android%2015)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Target SDK 35" />
@@ -51,7 +51,9 @@ See [docs/runtime-compatibility-manifest.json](docs/runtime-compatibility-manife
 
 ## What's Updated
 
-Full history is maintained in [CHANGELOG.md](CHANGELOG.md) and the Phase 7 RC report is in [docs/production-readiness.md](docs/production-readiness.md).
+Full history is maintained in [CHANGELOG.md](CHANGELOG.md), Phase 8 details in [docs/adaptive-reliability.md](docs/adaptive-reliability.md), and the Phase 7 RC report in [docs/production-readiness.md](docs/production-readiness.md).
+
+- **Phase 8 (`feature/adaptive-reliability-phase8`):** Fixed P0 `.NET` smoke-check exit-1 banner (`Jellyfin.Server 12.4.0.0`) with full env parity, rollback safety, and live reinstall proof (`3,087` entries); canonical manifest-aware `RuntimeUpdater` identity checks; app-private `auto_backups/`, Keystore AES-256-GCM `api_token` encryption, HTTPS-only domain configs, atomic `network.xml`, and unlocked `monitorExit` I/O; optional PSI pressure parsing, `TranscodeAdmissionController`, wired `SW_DECODE_HW_ENCODE` live fallback path, and redacted diagnostics truncation.
 
 - **Phase 7 (`feature/production-readiness-phase7`, checkpoint `baf38449`):** Security hardening (`Archives.kt` symlink/mode checks, updater fail-closed HTTPS/cert checks, loopback-only WebView bridge, PIN privacy, zip-bomb caps), cross-day FFmpeg stop correlation, unlocked fallback dispatch, cooldown HW restoration, release logcat guard, playing card 15s anchor rollover (fixing 60s snapback across Home/notification/Device Detail), and runtime install overlay loop fixes across offline and online paths.
 - **Phase 6.6 (`feature/adaptive-performance`):** Universal ARM64 `DeviceCapabilityModel`, 4-tier RAM/swap/thermal `HostResourcePolicy`, `HybridTranscodePolicy` single-stage fallback, live throttling API controls, `START_STICKY` FGS self-demote fix, `CrashLoopGuard` `.commit()`, and diagnostic accuracy fixes.
@@ -66,8 +68,8 @@ Measured on **iQOO Z9x (`I2219`, Snapdragon 6 Gen 1 / `SM6450`, 3.39 GiB usable 
 
 | Metric | Result | Notes |
 | --- | ---: | --- |
-| Clean R8 Release APK (`arm64-v8a`) | **122,408,637 B** | `7/7` native `.so` libraries `16 KiB` aligned (`baf38449`) |
-| Unit tests / CI | **46 suites / 368 tests** | `0` failures; Linter & Build Bot green |
+| Clean R8 Release APK (`arm64-v8a`) | **122,420,383 B** | `7/7` native `.so` libraries `16 KiB` aligned (`933a203f`) |
+| Unit tests / CI | **50 suites / 395 tests** | `0` failures; `lintDebug`, Debug, and R8 Release green |
 | Warm startup / Clean stop | **7.41 s / 1.59 s** | R8 Release APK wall time (`6.97s` warm med in P6.6) |
 | Cold startup (`fastPath=false`) | **8.51–10.90 s** | `19.28 s` under `836 KiB` swap / thermal status 4 |
 | `/health` latency (5x avg) | **16.9 ms** | `13.0–19.5 ms` on R8 Release APK |

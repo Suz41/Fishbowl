@@ -117,3 +117,7 @@ All 28 relative symlinks in `runtime-native.tar.xz` (`etc/fonts/conf.d/*`, `etc/
 ## 8. Rollback Procedure
 
 Checkout `feature/adaptive-performance` at `2b7cbbf1` (Phase 6.6) or `feature/runtime-size-optimization` at `103e1ccc` (Phase 6.5) and rebuild. No database schema, media layout, or runtime archive format changed in Phase 7.
+
+## 9. Phase 8 Follow-Up Status
+
+Phase 8 (`feature/adaptive-reliability-phase8`, see [adaptive-reliability.md](adaptive-reliability.md)) resolved the P0 runtime reinstall smoke-check regression (`c4c81c9f`, live-verified on SM6450), fixed `RuntimeUpdater.kt` cross-layout digest comparison (`5c6b5a9a`), completed the Phase 7G/7A security & concurrency items in section 6 item 4 (`7765121e`), and wired `SW_DECODE_HW_ENCODE`, `TranscodeAdmissionController`, optional PSI parsing, and diagnostics redaction (`933a203f`). Production keystore signing, multi-SoC testing, fresh airplane-mode wipe, and multi-hour endurance soaks remain pending.
