@@ -13,7 +13,7 @@ android {
     ndkVersion = System.getenv("JITPACK_NDK_VERSION") ?: project.properties.ndkVersion
     def appVersionName = System.getenv("FISHBOWL_VERSION_NAME") ?: (System.getenv("TERMUX_APP_VERSION_NAME") ?: "")
     def splitAPKsForDebugBuilds = System.getenv("FISHBOWL_SPLIT_APKS_FOR_DEBUG_BUILDS") ?: (System.getenv("TERMUX_SPLIT_APKS_FOR_DEBUG_BUILDS") ?: "1")
-    def splitAPKsForReleaseBuilds = System.getenv("FISHBOWL_SPLIT_APKS_FOR_RELEASE_BUILDS") ?: (System.getenv("TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS") ?: "0")
+    def splitAPKsForReleaseBuilds = System.getenv("FISHBOWL_SPLIT_APKS_FOR_RELEASE_BUILDS") ?: (System.getenv("TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS") ?: "1")
 
     dependencies {
         implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
@@ -110,7 +110,7 @@ android {
         release {
             signingConfig signingConfigs.release
             minifyEnabled true
-            shrinkResources false // Reproducible builds
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
 
