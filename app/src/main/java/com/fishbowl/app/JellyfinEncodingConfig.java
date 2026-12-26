@@ -407,6 +407,7 @@ public final class JellyfinEncodingConfig {
     }
 
     private static void clearStaleFallbackStateLocked(SharedPreferences.Editor ed) {
+        COMBO_FAILURE_CACHE.clear();
         ed.putBoolean(KEY_PENDING_SW_RESTART, false)
                 .remove(KEY_LAST_HW_FALLBACK)
                 .remove(KEY_NEEDS_HW_REVERIFY)
@@ -414,6 +415,95 @@ public final class JellyfinEncodingConfig {
                 .remove(KEY_FALLBACK_RESTART_COUNT)
                 .remove(KEY_FALLBACK_RESTART_WINDOW_MS)
                 .remove(KEY_LAST_PENDING_RETRY_MS);
+    }
+
+    private static final com.fishbowl.app.core.HybridTranscodePolicy.ComboFailureCache COMBO_FAILURE_CACHE =
+            new com.fishbowl.app.core.HybridTranscodePolicy.ComboFailureCache(
+                    com.fishbowl.app.core.HybridTranscodePolicy.DEFAULT_FAILURE_COOLDOWN_MS);
+
+    public static void recordMediaCodecSuccess(String inputVcodec, String outputVcodec) {
+        if (inputVcodec != null && inputVcodec.toLowerCase(Locale.US).endsWith("_mediacodec")) {
+            COMBO_FAILURE_CACHE.recordSuccess(inputVcodec + ":decoder");
+        }
+        if (outputVcodec != null && outputVcodec.toLowerCase(Locale.US).endsWith("_mediacodec")) {
+            COMBO_FAILURE_CACHE.recordSuccess(outputVcodec + ":encoder");
+        }
+    }
+
+    /**
+     * Single-stage hybrid fallback entry point: prefers disabling only the failing stage
+     * (HEVC encode -> H.264 HW encode -> HW decode + SW encode -> full SW) live via API,
+     * preserving verified allowlists on transient resource exhaustion and capping retries.
+     */
+    public static synchronized void fallbackFromMediaCodecFailure(
+            Context context, String failingCodec, String failedStage,
+            String reason, String failurePhase) {
+        if (context == null) return;
+        String safeCodec = (failingCodec == null || failingCodec.isEmpty()) ? "mediacodec" : failingCodec.toLowerCase(Locale.US);
+        String safeStage = (failedStage == null || failedStage.isEmpty()) ? "unknown" : failedStage.toLowerCase(Locale.US);
+        String safeReason = (reason == null || reason.isEmpty()) ? "runtime_error" : reason;
+        com.fishbowl.app.core.HybridTranscodePolicy.FailurePhase phase =
+                com.fishbowl.app.core.HybridTranscodePolicy.FailurePhase.UNKNOWN;
+        if (failurePhase != null) {
+            for (com.fishbowl.app.core.HybridTranscodePolicy.FailurePhase p
+                    : com.fishbowl.app.core.HybridTranscodePolicy.FailurePhase.values()) {
+                if (p.id.equalsIgnoreCase(failurePhase)) { phase = p; break; }
+            }
+        }
+        long nowMs = System.currentTimeMillis();
+        int count = COMBO_FAILURE_CACHE.recordFailure(safeCodec + ":" + safeStage, phase, nowMs);
+
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        String verifiedDec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_DECODERS, ""));
+        String verifiedEnc = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_ENCODERS, ""));
+        EncodingOptions opts = loadEncodingConfig(context);
+
+        com.fishbowl.app.core.HybridTranscodePolicy.FallbackPlan plan =
+                com.fishbowl.app.core.HybridTranscodePolicy.planFallback(
+                        safeCodec, safeStage, phase, count,
+                        verifiedEnc.contains("h264_mediacodec"),
+                        opts.allowHevcEncoding,
+                        !verifiedDec.isEmpty(),
+                        opts.enableHardwareEncoding);
+
+        if (plan.action == com.fishbowl.app.core.HybridTranscodePolicy.FallbackStageAction.FULL_SW_FALLBACK) {
+            fallbackToSoftware(context, safeCodec, safeReason + ":" + phase.id);
+            return;
+        }
+
+        String stamp = new java.text.SimpleDateFormat("MMM d HH:mm", Locale.US).format(new java.util.Date(nowMs));
+        String noteStamp = new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(nowMs));
+        opts.hardwareAccelerationType = plan.targetHwAccelType;
+        opts.enableHardwareEncoding = plan.enableHardwareEncoding;
+        opts.allowHevcEncoding = plan.allowHevcEncoding;
+        opts.allowAv1Encoding = plan.allowAv1Encoding;
+        saveEncodingXml(opts);
+        com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
+
+        String applyLabel = "offline";
+        JellyfinController jc = JellyfinController.getInstance();
+        if (jc != null && jc.isRunning()) {
+            boolean ok = syncLiveModeIfRunning(context, plan.targetHwAccelType,
+                    plan.enableHardwareEncoding, plan.allowHevcEncoding, plan.allowAv1Encoding);
+            applyLabel = ok ? "applied live" : "pending restart";
+        }
+        prefs.edit()
+                .putString("hw_accel_mode", plan.targetHwAccelType)
+                .putString(KEY_LAST_HW_FALLBACK, stamp + " · " + safeCodec + " (" + plan.reason + ", " + phase.id + ")")
+                .putString(KEY_LAST_SHIFT_NOTE, noteStamp + " · Hybrid fallback: " + plan.action.id + " (" + applyLabel + ")")
+                .putLong(KEY_LAST_SHIFT_MS, nowMs)
+                .apply();
+        org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("hw_fallback_stage");
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "codec", safeCodec);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "stage", safeStage);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "phase", phase.id);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "action", plan.action.id);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "applyState", applyLabel);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "retryCount", count);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(context, evt);
+        Log.w(TAG, "Hybrid fallback applied: " + plan.action.id + " (" + plan.reason + ", " + applyLabel + ")");
     }
 
     public static synchronized boolean enableVerifiedMediaCodec(

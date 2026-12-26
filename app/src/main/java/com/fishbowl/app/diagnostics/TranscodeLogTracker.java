@@ -237,8 +237,18 @@ public final class TranscodeLogTracker {
                 String failedHwCodec = detectFailedMediaCodec(parsed);
                 long verifiedAtMs = com.fishbowl.app.JellyfinEncodingConfig.getVerifiedAtMs(context);
                 if (!failedHwCodec.isEmpty() && shouldTriggerFallbackForLog(f.lastModified(), verifiedAtMs)) {
-                    com.fishbowl.app.JellyfinEncodingConfig.fallbackToSoftware(
-                            context, failedHwCodec, parsed.optString("failureCategory", "mediacodec_error"));
+                    com.fishbowl.app.JellyfinEncodingConfig.fallbackFromMediaCodecFailure(
+                            context,
+                            failedHwCodec,
+                            parsed.optString("failedStage", "unknown"),
+                            parsed.optString("failureCategory", "mediacodec_error"),
+                            parsed.optString("failurePhase", "unknown"));
+                } else if (!"error".equals(parsed.optString("exitStatus"))
+                        && !"in_progress".equals(parsed.optString("exitStatus"))
+                        && parsed.optInt("openedSegmentsTail", 0) > 0) {
+                    com.fishbowl.app.JellyfinEncodingConfig.recordMediaCodecSuccess(
+                            parsed.optString("inputVcodec", ""),
+                            parsed.optString("vcodec", ""));
                 }
             }
             if (!"in_progress".equals(parsed != null ? parsed.optString("exitStatus") : "")) {
@@ -437,8 +447,16 @@ public final class TranscodeLogTracker {
         DiagnosticHistory.put(obj, "gracefulQuit", gracefulQuit);
         if (hlsNoSegments) {
             DiagnosticHistory.put(obj, "failureCategory", "mediacodec_hls_no_segments");
+            DiagnosticHistory.put(obj, "failurePhase",
+                    com.fishbowl.app.core.HybridTranscodePolicy.FailurePhase.HLS_NO_SEGMENTS_STALL.id);
+            DiagnosticHistory.put(obj, "failedStage", "encoder");
         } else if (hasError) {
-            DiagnosticHistory.put(obj, "failureCategory", BenchmarkRunner.failureCategory(safeTail));
+            String cat = BenchmarkRunner.failureCategory(safeTail);
+            DiagnosticHistory.put(obj, "failureCategory", cat);
+            DiagnosticHistory.put(obj, "failurePhase",
+                    com.fishbowl.app.core.HybridTranscodePolicy.classifyFailurePhase(safeTail, frames, cat).id);
+            DiagnosticHistory.put(obj, "failedStage",
+                    com.fishbowl.app.core.HybridTranscodePolicy.inferFailedStage(inputVcodec, vcodec, safeTail));
         }
         DiagnosticHistory.put(obj, "openedSegmentsTail", openedSegments);
         return obj;
