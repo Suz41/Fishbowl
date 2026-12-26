@@ -120,7 +120,7 @@ public final class StartupProfiler {
     }
 
     public static boolean isHealthyBody(String body) {
-        return body != null && body.contains("Healthy");
+        return body != null && "healthy".equalsIgnoreCase(body.trim());
     }
 
     public static boolean isValidPublicInfoJson(String contentType, String body) {
@@ -128,8 +128,11 @@ public final class StartupProfiler {
             return false;
         }
         if (body == null) return false;
-        String lower = body.toLowerCase(Locale.ROOT);
-        return lower.contains("jellyfin") && lower.contains("\"id\"") && lower.contains("\"version\"");
+        String trimmed = body.trim();
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false;
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        return lower.contains("\"id\"") && lower.contains("\"version\"")
+                && (lower.contains("jellyfin") || lower.contains("\"servername\""));
     }
 
     public static boolean isValidUsersPublicJson(String contentType, String body) {
@@ -138,7 +141,9 @@ public final class StartupProfiler {
         }
         if (body == null) return false;
         String trimmed = body.trim();
-        return trimmed.startsWith("[") && trimmed.endsWith("]");
+        if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return false;
+        String inner = trimmed.substring(1, trimmed.length() - 1).trim();
+        return inner.isEmpty() || inner.startsWith("{");
     }
 
     public static boolean isValidWebIndexHtml(String contentType, String body) {

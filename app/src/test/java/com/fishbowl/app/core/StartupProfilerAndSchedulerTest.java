@@ -148,16 +148,21 @@ public class StartupProfilerAndSchedulerTest {
         assertFalse(StartupProfiler.isHealthyBody(null));
         assertFalse(StartupProfiler.isHealthyBody("Degraded"));
         assertFalse(StartupProfiler.isHealthyBody("Jellyfin Server is loading. Please try again shortly."));
-        assertTrue(StartupProfiler.isHealthyBody("Healthy"));
+        assertFalse(StartupProfiler.isHealthyBody("Not Healthy"));
+        assertTrue(StartupProfiler.isHealthyBody("Healthy\n"));
 
         assertFalse(StartupProfiler.isValidPublicInfoJson("text/html", "<html>jellyfin id version</html>"));
         assertFalse(StartupProfiler.isValidPublicInfoJson("application/json", "{\"ProductName\":\"Jellyfin\"}"));
+        assertFalse(StartupProfiler.isValidPublicInfoJson("application/json", "jellyfin \"id\" \"version\""));
         assertTrue(StartupProfiler.isValidPublicInfoJson(
                 "application/json; charset=utf-8",
                 "{\"LocalAddress\":\"http://127.0.0.1:8096\",\"Version\":\"12.4.0\",\"ProductName\":\"Jellyfin Server\",\"Id\":\"abc\"}"));
 
         assertFalse(StartupProfiler.isValidUsersPublicJson("text/html", "</html>"));
         assertFalse(StartupProfiler.isValidUsersPublicJson("application/json", "{}"));
+        assertFalse(StartupProfiler.isValidUsersPublicJson("application/json", "[garbage]"));
+        assertTrue(StartupProfiler.isValidUsersPublicJson("application/json", "[]"));
+        assertTrue(StartupProfiler.isValidUsersPublicJson("application/json", "[{\"Name\":\"suz\"}]"));
         assertTrue(StartupProfiler.isValidUsersPublicJson("application/json", "[]"));
     }
 }

@@ -1383,7 +1383,12 @@ public class JellyfinController {
                 appendLogLocked("DATA_DIR: " + dataDir.getAbsolutePath());
             }
 
-            int gcThreshold = com.fishbowl.app.core.ServerResources.startupThreshold(effectiveCtx);
+            final com.fishbowl.app.diagnostics.DiagnosticsOptimizer.RamHealthInfo launchRam = effectiveCtx != null
+                    ? com.fishbowl.app.diagnostics.DiagnosticsOptimizer.getRamHealth(effectiveCtx) : null;
+            int gcThreshold = launchRam != null
+                    ? com.fishbowl.app.core.ServerResources.threshold(
+                            launchRam.getTotalBytes(), launchRam.getAvailBytes(), launchRam.isLowMemory())
+                    : 80;
             synchronized (this) {
                 appendLogLocked("Automatic GC high memory threshold: " + gcThreshold + "%");
             }
@@ -1436,7 +1441,7 @@ public class JellyfinController {
             } else {
                 env.put("OPENSSL_CONF", "/dev/null");
             }
-            env.putAll(com.fishbowl.app.core.ServerResources.startupDotnetEnv(effectiveCtx, gcThreshold));
+            env.putAll(com.fishbowl.app.core.ServerResources.startupDotnetEnv(gcThreshold, launchRam));
 
             // §2: Merge stdout+stderr to prevent blocked pipe
             pb.redirectErrorStream(true);
@@ -1481,7 +1486,7 @@ public class JellyfinController {
             DiagnosticHistory.put(launched, "appInForeground", com.fishbowl.app.diagnostics.PerformanceSampler.isAppForeground());
             DiagnosticHistory.eventAsync(effectiveCtx, launched);
 
-            readOutput(process);
+            readOutput(process, generation);
             monitorExit(process, generation, effectiveCtx);
             startHealthCheck(process, generation, "GC " + gcThreshold + "%");
 
@@ -1497,7 +1502,7 @@ public class JellyfinController {
 
     // ── Output reader (§2: capture stdout+stderr safely) ───────────────────────
 
-    private void readOutput(final Process process) {
+    private void readOutput(final Process process, final int processGen) {
         processWorkers.execute(() -> {
             try (BufferedReader reader =
                          new BufferedReader(new InputStreamReader(process.getInputStream()))) {
@@ -1510,29 +1515,28 @@ public class JellyfinController {
                                 && logLine.contains("Preparing the database for shutdown...")) {
                             internalRestartInGen = true;
                             JSONObject ir = DiagnosticHistory.entry("jellyfin_internal_restart");
-                            DiagnosticHistory.put(ir, "launchGeneration", launchGeneration.get());
+                            DiagnosticHistory.put(ir, "launchGeneration", processGen);
                             DiagnosticHistory.put(ir, "serverPid", diagnosticProcessId > 0 ? diagnosticProcessId : null);
                             DiagnosticHistory.put(ir, "msFromLaunch", elapsedMsSince(processLaunchedNano));
                             DiagnosticHistory.eventAsync(appContext, ir);
                         }
                         if (process == jellyfinProcess && logLine.contains("Core startup complete")) {
                             long coreNano = System.nanoTime();
-                            int gen = launchGeneration.get();
                             long msFromLaunch = elapsedMsSince(processLaunchedNano);
-                            if (internalRestartInGen || coreCompleteReportedGen == gen) {
+                            if (internalRestartInGen || coreCompleteReportedGen == processGen) {
                                 JSONObject irc = DiagnosticHistory.entry("jellyfin_internal_restart_complete");
-                                DiagnosticHistory.put(irc, "launchGeneration", gen);
+                                DiagnosticHistory.put(irc, "launchGeneration", processGen);
                                 DiagnosticHistory.put(irc, "serverPid", diagnosticProcessId > 0 ? diagnosticProcessId : null);
                                 DiagnosticHistory.put(irc, "msFromLaunch", msFromLaunch);
                                 DiagnosticHistory.put(irc, "reason",
                                         internalRestartInGen ? "in_process_restart" : "duplicate_in_generation");
                                 DiagnosticHistory.eventAsync(appContext, irc);
                             } else {
-                                coreCompleteReportedGen = gen;
+                                coreCompleteReportedGen = processGen;
                                 StartupProfiler.Trace trace = activeTrace;
                                 if (trace != null) trace.coreCompleteNano = coreNano;
                                 JSONObject core = DiagnosticHistory.entry("startup_core_complete");
-                                DiagnosticHistory.put(core, "launchGeneration", gen);
+                                DiagnosticHistory.put(core, "launchGeneration", processGen);
                                 DiagnosticHistory.put(core, "serverPid", diagnosticProcessId > 0 ? diagnosticProcessId : null);
                                 DiagnosticHistory.put(core, "msFromLaunch", msFromLaunch);
                                 DiagnosticHistory.put(core, "fastPath", benchFastPathUsed);
@@ -1732,14 +1736,16 @@ public class JellyfinController {
                     // §3/§12: Stop polling once healthy — zero steady-state polling overhead
                     cancelHealthCheckLocked();
                     recordStartupBenchmark(memoryLabel, readyNano);
-                    final Context verifyCtx = ctx;
-                    new Thread(() -> {
-                        if (JellyfinBootstrapper.confirmPendingRuntimeVerified(verifyCtx)) {
-                            synchronized (JellyfinController.this) {
-                                appendLogLocked("Pending runtime upgrade verified & committed; previous backup removed.");
+                    if (InstallJournal.getJournalFile(AppPaths.getFilesDir()).exists()) {
+                        final Context verifyCtx = ctx;
+                        new Thread(() -> {
+                            if (JellyfinBootstrapper.confirmPendingRuntimeVerified(verifyCtx)) {
+                                synchronized (JellyfinController.this) {
+                                    appendLogLocked("Pending runtime upgrade verified & committed; previous backup removed.");
+                                }
                             }
-                        }
-                    }, "RuntimeCommitConfirm").start();
+                        }, "RuntimeCommitConfirm").start();
+                    }
                     return;
                 } else if (currentState == State.STARTING) {
                     StartupStage previousStage = currentStage;
@@ -2159,25 +2165,25 @@ public class JellyfinController {
      * Returns -1 when unreachable, 503 when loading/degraded, 202 when incomplete, or 200 when ready.
      */
     private int probeClientReadinessStatus() {
-        HttpResponse health = httpGetShort("http://127.0.0.1:8096/health", 800, 800);
+        HttpResponse health = httpGetShort("http://127.0.0.1:8096/health", 800, 800, 4096);
         if (health.code < 0) return -1;
         if (health.code != 200) return health.code;
         if (!StartupProfiler.isHealthyBody(health.body)) {
             return 503; // SetupServer reports "Degraded" before Main is ready.
         }
-        HttpResponse pub = httpGetShort("http://127.0.0.1:8096/System/Info/Public", 1000, 1200);
+        HttpResponse pub = httpGetShort("http://127.0.0.1:8096/System/Info/Public", 1000, 1200, 16384);
         if (pub.code < 0) return -1;
         if (pub.code != 200) return pub.code;
         if (!StartupProfiler.isValidPublicInfoJson(pub.contentType, pub.body)) {
             return 202;
         }
-        HttpResponse users = httpGetShort("http://127.0.0.1:8096/Users/Public", 1000, 1200);
+        HttpResponse users = httpGetShort("http://127.0.0.1:8096/Users/Public", 1000, 1200, 65536);
         if (users.code < 0) return -1;
         if (users.code != 200) return users.code;
         if (!StartupProfiler.isValidUsersPublicJson(users.contentType, users.body)) {
             return 202;
         }
-        HttpResponse web = httpGetShort("http://127.0.0.1:8096/web/index.html", 1000, 1200);
+        HttpResponse web = httpGetShort("http://127.0.0.1:8096/web/index.html", 1000, 1200, 8192);
         if (web.code < 0) return -1;
         if (web.code != 200) return web.code;
         if (!StartupProfiler.isValidWebIndexHtml(web.contentType, web.body)) {
@@ -2195,7 +2201,7 @@ public class JellyfinController {
         }
     }
 
-    private static HttpResponse httpGetShort(String url, int connectTimeoutMs, int readTimeoutMs) {
+    private static HttpResponse httpGetShort(String url, int connectTimeoutMs, int readTimeoutMs, int maxChars) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
@@ -2207,10 +2213,10 @@ public class JellyfinController {
             StringBuilder sb = new StringBuilder();
             if (code == 200) {
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
-                    char[] buf = new char[512];
+                    char[] buf = new char[1024];
                     int total = 0;
                     int n;
-                    while ((n = reader.read(buf)) != -1 && total < 4096) {
+                    while ((n = reader.read(buf)) != -1 && total < maxChars) {
                         sb.append(buf, 0, n);
                         total += n;
                     }

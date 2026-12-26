@@ -184,13 +184,15 @@ object NativeExecutables {
         return syncNativeExecutableLinks(nativeLibraryDir(context), prefixDir, ANDROID_SYMLINK_OPS)
     }
 
+    private val LINK_SYNC_LOCK = Any()
+
     @JvmStatic
     @JvmOverloads
     fun syncNativeExecutableLinks(
         nativeDir: File?,
         prefixDir: File,
         ops: SymlinkOps = ANDROID_SYMLINK_OPS
-    ): LinkSyncResult {
+    ): LinkSyncResult = synchronized(LINK_SYNC_LOCK) {
         if (nativeDir == null || !nativeDir.isDirectory) {
             return LinkSyncResult(0, 0, LINK_SPECS.size, emptyList())
         }
@@ -238,7 +240,7 @@ object NativeExecutables {
                 }
             }
         }
-        return LinkSyncResult(linked, unchanged, missingPackaged, errors)
+        return@synchronized LinkSyncResult(linked, unchanged, missingPackaged, errors)
     }
 
     /**
