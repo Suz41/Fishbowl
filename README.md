@@ -6,15 +6,15 @@
 
 <p align="center">
   <b>Standalone Jellyfin Server 12.4.0 for Android ARM64</b><br>
-  <i>Host your personal media library directly on Android without root, Docker, or a separate computer.</i>
+  <i>Fully offline, unprivileged personal media server for Android without root, Docker, or a separate computer.</i>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=feature%2Fnative-runtime-integration&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
-  <a href="https://github.com/Suz41/Fishbowl/tree/feature/native-runtime-integration"><img src="https://img.shields.io/badge/Branch-feature%2Fnative--runtime--integration-orange?style=flat-square" alt="Branch" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=feature%2Fproduction-readiness-phase7&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/tree/feature/production-readiness-phase7"><img src="https://img.shields.io/badge/Branch-feature%2Fproduction--readiness--phase7-orange?style=flat-square" alt="Branch" /></a>
   <img src="https://img.shields.io/badge/Version-v1.4.11--beta.1-00A4DC?style=flat-square" alt="Version" />
   <a href="https://jellyfin.org"><img src="https://img.shields.io/badge/Jellyfin-12.4.0-9B59B6?style=flat-square&logo=jellyfin&logoColor=white" alt="Jellyfin" /></a>
-  <img src="https://img.shields.io/badge/Platform-Android%20ARM64-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android ARM64" />
+  <img src="https://img.shields.io/badge/Target%20SDK-35%20(Android%2015)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Target SDK 35" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-F1C40F?style=flat-square" alt="License" /></a>
 </p>
 
@@ -22,64 +22,65 @@
 
 ## About
 
-Fishbowl turns an ARM64 Android phone or tablet into a local Jellyfin media server. Store media on the device or an attached drive and stream to TVs, browsers, and phones on your local network, even with the screen off.
+Fishbowl turns an ARM64 Android phone or tablet into a self-contained local Jellyfin media server. Store personal media on internal storage or an attached drive and stream to TVs, browsers, and mobile clients on your local network, even with the screen off.
 
-- **Unprivileged & Local-First:** No root, no Docker, and no Fishbowl-operated cloud service. Remote Access (WAN) is off by default.
-- **Standalone Jellyfin Hosting:** Direct Play, Direct Stream, audio/video transcoding, Quick Connect camera/QR scanner, and live playback monitoring.
-- **Library & Media Tools:** Multi-path library management, offline browsing cache, background MKV stream-copy repair, and recursive library health checks.
-- **Built-In Diagnostics:** Automatic `BENCH` tracker with plain-language `SUMMARY` cards, `RESULTS` comparisons, permanent first-run baselines, and selective ZIP/text exports.
-- **Resilient Operations:** Foreground service hosting, selective backups, database recovery, redacted Terminal mode, Quick Settings tile, and Home widget.
+- **Fully Offline & Unprivileged:** No root, no Docker, no mandatory internet download on first setup, and no Fishbowl-operated cloud service. Remote Access (WAN) is disabled by default.
+- **Modern Android Architecture (`targetSdk 35`):** APK-packaged 16 KiB-aligned native executables (`libdotnethost.so`, `libffmpeg.so`, `libffprobe.so`) with atomic symlink sync, `specialUse` foreground service, and transactional staged installation with rollback.
+- **Adaptive Hardware Acceleration (`AUTO | HW | SW`):** Patched `FFmpeg 8.1.3-2` MediaCodec integration with `-ndk_codec 1 -ndk_async 1`, live 720p30 self-check, `DeviceCapabilityModel` alias deduplication, fingerprinted capability caching, hybrid single-stage fallback, and resource-aware 4-tier RAM/swap/thermal management.
+- **Library, Playback & Diagnostics:** Multi-path library management, offline Home snapshot with TV seasons/episodes, Quick Connect camera OCR/QR scanner, background MKV stream-copy repair, live `NOW PLAYING` card and unified notification `1001`, redacted Terminal mode, selective backups, and `BENCH` diagnostics.
 
-**Requirements:** 64-bit ARM (`arm64-v8a`), Android 5.0+ (API 21 min, API 28 target; tested on Android 16), 3 GB+ RAM (4 GB+ recommended), port `8096`.
-
----
-
-## What's Updated (Changelog)
-
-### Native Runtime Integration & UX (`feature/native-runtime-integration`)
-- **Opt-In MediaCodec Hardware Acceleration (`AUTO | HW | SW`):** Experimental `h264_mediacodec` and `hevc_mediacodec` transcoding gated by a live 720p30 self-check (rejecting software fallbacks), automatic RAM/thermal hysteresis shifting in `AUTO`, manual `HW` and `SW` modes, and automatic fail-closed fallback to software on runtime codec errors. `VP9`, `AV1`, HDR, 10-bit, and 4K stay on software.
-- **Updated Experimental Native Stack:** Patched Jellyfin `12.4.0`, `Jellyfin-FFmpeg 8.1.3-2`, `.NET/ASP.NET 10.0.16-2`, `OpenSSL 3.5.10`, and `SQLite 3.55.0` (verified at startup). Fixed `/system/lib64` unversioned symlink collisions on Android 16.
-- **Splashscreen SHA-256 Caching:** Unchanged library artwork skips full regeneration (`SplashscreenPostScanTask`: `9s` down to `~15 ms`, full scan `12s` down to `0s`).
-- **Automatic Storage Cleanup:** Strips unused compile-time static `.a` archives (`-684 MB`, shrinking active runtime to `~381 MB`) in both the integration build script and pre-launch maintenance, plus stale staging/temp/export files.
-- **Minimal Bench Summary & Results:** Replaced dense monospace dumps with readable OLED cards, a bottom `SUMMARY | RESULTS` toggle inside `BENCH`, locked `baselines.json` for First vs Latest comparisons, higher retention (`500` events, `1440` min samples, `160` speed tests, `120` movies), and `FFmpeg MediaCodec` vs `FFmpeg SW` comparisons (including encode RSS deltas).
-- **Live About Specs & Fixed Notifications:** `About Fishbowl` and `Playback & Codecs` now display actual on-device runtime versions instead of hardcoded strings. Fixed stuck scan and Library Health Check notifications so ongoing progress and `Stop`/`Cancel` actions clear immediately when finished.
-
-### Earlier Updates Since `v1.4.10-beta.2`
-- **Standalone Jellyfin Focus:** Removed bundled companion apps (Radarr, Sonarr, Prowlarr, Jackett, Transmission, Bazarr, Seerr, Lidarr) to drastically cut RAM, battery, storage, and failure points on mobile hardware and keep Fishbowl focused strictly on lawful personal media hosting.
-- **OLED 3-Tab UI & Quick Connect:** Redesigned `Home`, `Logs`, and `Settings` shell with camera OCR + QR Quick Connect scanning and a docked `Now Playing` card.
-- **Memory & Startup Efficiency:** RAM-aware CoreCLR tuning (`DOTNET_GCHighMemPercent`, `DOTNET_GCConserveMemory=5`, capped worker pools), idle artwork trimming, bounded transcode segment pruning (`512 -> 256 MiB`), and dynamic `FallbackFontPath` repair in `encoding.xml`.
-- **Background MKV Repair & Terminal Mode:** Stream-copy MKV repair and library health scans inside a foreground service, plus sandboxed `TERM` troubleshooting commands with secret redaction.
-- **Security Hardening:** HTTPS + fail-closed SHA-256 verification for remote runtime updates and archive symlink escape blocking.
-
-> **Note:** The bundled offline APK asset (`jellyfin-bootstrap.tar.xz`) still ships the stable software baseline (`.NET 10.0.12`, `FFmpeg 7.1.4-Jellyfin`). The experimental `FFmpeg 8.1.3-2` / `.NET 10.0.16-2` / `SQLite 3.55.0` overlay is built and verified on `feature/native-runtime-integration`.
+**Requirements:** 64-bit ARM (`arm64-v8a`), Android 5.0+ declared min SDK (`minAndroidApi 21`; runtime requires Android 7.0+ / API 24+, target API 35, tested on Android 16 / API 36), 3 GB+ RAM (4 GB+ recommended for hosting; 6 GB+ recommended for heavy concurrent transcoding), port `8096`.
 
 ---
 
-## Benchmarks
+## Bundled Offline Runtime
 
-Measured on **iQOO Z9x (`SM6450`, Android 16, 3.39 GiB usable RAM)**. Only this device is physically verified so far.
+The APK bundles a self-contained `split-components` `xz -7` runtime (`109,216,308` bytes compressed, `343,504,232` bytes uncompressed, `3,087` entries; zero internet required to install):
 
-### Live Server & Playback
+| Component | Version |
+| --- | --- |
+| Jellyfin Server & Web | `12.4.0` (EF Core compiled model, plugin discovery cache, splashscreen SHA-256 cache, MediaCodec async backend) |
+| .NET / ASP.NET Core | `10.0.16-2` (`linux-bionic-arm64`) |
+| Jellyfin-FFmpeg | `8.1.3-2` (`Jellyfin-Fishbowl-8.1.3-2`, MediaCodec HLS patches) |
+| SQLite | `3.55.0` (`libe_sqlite3.so`) |
+| OpenSSL | `3.5.10` (`libssl.so.3`, `libcrypto.so.3`) |
+
+See [docs/runtime-compatibility-manifest.json](docs/runtime-compatibility-manifest.json) and [app/src/main/assets/runtime-bundle-manifest.json](app/src/main/assets/runtime-bundle-manifest.json) for full SHA-256 checksums.
+
+---
+
+## What's Updated
+
+Full history is maintained in [CHANGELOG.md](CHANGELOG.md) and the Phase 7 RC report is in [docs/production-readiness.md](docs/production-readiness.md).
+
+- **Phase 7 (`feature/production-readiness-phase7`, checkpoint `baf38449`):** Security hardening (`Archives.kt` symlink/mode checks, updater fail-closed HTTPS/cert checks, loopback-only WebView bridge, PIN privacy, zip-bomb caps), cross-day FFmpeg stop correlation, unlocked fallback dispatch, cooldown HW restoration, release logcat guard, playing card 15s anchor rollover (fixing 60s snapback across Home/notification/Device Detail), and runtime install overlay loop fixes across offline and online paths.
+- **Phase 6.6 (`feature/adaptive-performance`):** Universal ARM64 `DeviceCapabilityModel`, 4-tier RAM/swap/thermal `HostResourcePolicy`, `HybridTranscodePolicy` single-stage fallback, live throttling API controls, `START_STICKY` FGS self-demote fix, `CrashLoopGuard` `.commit()`, and diagnostic accuracy fixes.
+- **Phase 6.5 (`feature/runtime-size-optimization`):** Byte-level pruning, symbol stripping, `xz -7`, `arm64-v8a` release split, and `shrinkResources true` cutting Release APK to `~122.4 MB` (`122,408,637` B on `baf38449`).
+- **Phase 6 & 6.1 (`feature/android-modernization`):** `targetSdkVersion 35`, 16 KiB-aligned native executables, and offline-capable TV seasons/episodes details.
+
+---
+
+## Benchmarks (SM6450, Android 16 / API 36)
+
+Measured on **iQOO Z9x (`I2219`, Snapdragon 6 Gen 1 / `SM6450`, 3.39 GiB usable RAM)**. Non-Qualcomm ARM64 devices are not yet physically verified.
+
 | Metric | Result | Notes |
 | --- | ---: | --- |
-| Direct Play (1080p HEVC HDR10, EAC3 5.1, SRT) | **1h 13m** | `0` estimated stalls (`~5s` poll), `1h 11m` screen off |
-| Health / Public API latency | **6–22 ms / 4–10 ms** | `5/5 HTTP 200` (`135/135` across long session) |
-| Idle combined memory (`.NET 10.0.16` stack) | **321.1 MiB** | `dotnet` `189.6 MiB` + app `131.5 MiB` (down from `475.8 MiB`) |
-| HTTP / Core startup | **6.4–7.5 s / 15.7–21.6 s** | `0.32 s` clean shutdown, port `8096` released |
-| Library scan (Splashscreen cache) | **12 s → 0 s** | Cold `9 s` splash → cached `13–18 ms` |
-| Active runtime storage (after `.a` cleanup) | **381 MB** | Down from `1,065 MB` (`-684 MB` unused static archives) |
-| Battery drain / peak temp (Direct Play) | **4.6%/hr / 34–35 °C** | Whole-device unplugged drain |
+| Clean R8 Release APK (`arm64-v8a`) | **122,408,637 B** | `7/7` native `.so` libraries `16 KiB` aligned (`baf38449`) |
+| Unit tests / CI | **46 suites / 368 tests** | `0` failures; Linter & Build Bot green |
+| Warm startup / Clean stop | **7.41 s / 1.59 s** | R8 Release APK wall time (`6.97s` warm med in P6.6) |
+| Cold startup (`fastPath=false`) | **8.51–10.90 s** | `19.28 s` under `836 KiB` swap / thermal status 4 |
+| `/health` latency (5x avg) | **16.9 ms** | `13.0–19.5 ms` on R8 Release APK |
+| Idle memory (R8 Release app) | **52.4 MiB PSS** | `+8.3 MiB` SwapPss (Jellyfin `172.8 MiB` PSS in settled 30s Debug sample) |
+| API Direct Play (`1x` / `3x`) | **206 (`280.5 ms` / `46–52 ms`)** | Simultaneous HTTP byte ranges |
+| API H.264 HW MPEG-TS / fMP4 | **2.53–2.78x / 2.90x** | `1920x872`, `-ndk_codec 1 -ndk_async 1` |
+| API Concurrent DP + HW TS | **2.79x** | Zero slowdown vs single `2.78x` stream |
+| API Audio-only DirectStream | **7.88x** | Video copy + `AC3 256k` |
+| API HEVC HW MPEG-TS | **2.45x** | `h264_mediacodec` -> `hevc_mediacodec` |
+| API SW decode + HW encode | **3.77x** | Zero FFmpeg errors, `711 MiB` avail (Phase 8 candidate) |
+| API HW decode + SW encode / Full SW | **2.13x / 2.81x** | `libx264 veryfast` |
 
-### `1080p30` 3-Second HW vs SW (`FFmpeg 8.1.3-2`, synthetic `testsrc2`, video only)
-| Workload | Hardware (`MediaCodec`) | Software | Savings |
-| --- | --- | --- | --- |
-| Encode H.264 | `1.39x` (`42 fps`), `1.31s` CPU, **142 MiB** RSS | `libx264 veryfast`: `1.78x`, `6.03s` CPU, `446 MiB` RSS | **4.6x less CPU · -304 MiB RAM (-68%)** |
-| Encode HEVC | `1.63x` (`49 fps`), `1.31s` CPU, **133 MiB** RSS | `libx265 veryfast`: `0.65x`, `17.54s` CPU, `601 MiB` RSS | **2.5x faster · 13.4x less CPU · -468 MiB RAM (-78%)** |
-| Decode H.264 | `2.26x`, `0.45s` CPU, **92 MiB** RSS | `h264`: `5.58x`, `1.18s` CPU, `110 MiB` RSS | **2.6x less CPU · -18 MiB RAM** |
-| Decode HEVC | `2.99x` (`90 fps`), `0.51s` CPU, **80 MiB** RSS | — *(final SW line truncated)* | — |
-| Transcode HEVC → 720p H.264 HLS | `1.01x` (`31 fps`), `3.12s` CPU, **115 MiB** RSS | `SW veryfast`: `1.82x`, `5.58s` CPU, `302 MiB` RSS | **1.8x less CPU · -187 MiB RAM (-62%)** |
-
-> Synthetic 3-second video-only tests do not replace sustained real-movie playback with audio transcoding or HDR tone mapping. On 3–4 GB RAM devices, the `62%–78%` lower peak RSS is the primary protection against Android low-memory kills.
+**Known Limits (3.4 GiB RAM):** Dual simultaneous 1080p HW transcodes and 1080p `DOVIWithHDR10 -> libx264 + tonemapx` (`0.447x`) triggered Android `lmkd` kills at `oom_score_adj=200` on SM6450 before automatically recovering in `9–11s` via `START_STICKY`. Heavy foreground social apps filling zram (`98–99.9%`) can also cause Android to kill foreground services on 3–4 GiB phones. Multi-hour endurance runs (30–60 min HW, 2h mixed, 8–72h idle) and production keystore release signing remain pending.
 
 ---
 
@@ -102,11 +103,11 @@ Fishbowl runs locally with no Fishbowl-operated cloud service. The optional Quic
 ## Credits & Licenses
 
 - **[Jellyfin Project](https://jellyfin.org):** Media streaming server core (`12.4.0`, GPL-2.0).
-- **[Microsoft .NET](https://dotnet.microsoft.com):** ARM64 runtime (`10.0.12` bundled / `10.0.16-2` experimental, MIT).
-- **[Jellyfin FFmpeg](https://github.com/jellyfin/jellyfin-ffmpeg):** Probing, remuxing, and transcoding (`7.1.4-Jellyfin` bundled / `8.1.3-2` experimental, LGPL-2.1+ / GPL-2.0+).
+- **[Microsoft .NET](https://dotnet.microsoft.com):** ARM64 runtime (`10.0.16-2`, MIT).
+- **[Jellyfin FFmpeg](https://github.com/jellyfin/jellyfin-ffmpeg):** Probing, remuxing, and transcoding (`8.1.3-2`, GPL-3.0+ with `--enable-gpl --enable-version3`).
 - **[Termux Packages](https://github.com/termux/termux-packages):** Android Bionic userland libraries (OpenSSL, SQLite, ICU, FreeType, Fontconfig).
-- **[SQLite](https://www.sqlite.org):** Embedded database engine (`3.55.0` experimental, Public Domain).
-- **[OpenSSL](https://www.openssl.org):** TLS/crypto stack (`3.5.10` experimental, Apache-2.0).
+- **[SQLite](https://www.sqlite.org):** Embedded database engine (`3.55.0`, Public Domain).
+- **[OpenSSL](https://www.openssl.org):** TLS/crypto stack (`3.5.10`, Apache-2.0).
 - **[AndroidX](https://developer.android.com/jetpack/androidx) & [Material Components](https://github.com/material-components/material-components-android):** Core UI and CameraX `1.4.2` (Apache-2.0).
 - **[Google ML Kit](https://developers.google.com/ml-kit):** On-device OCR (`16.0.1`) and Barcode Scanning (`17.3.0`).
 - **[Kotlin](https://kotlinlang.org)** (`2.1.20`, Apache-2.0), **[Apache Commons Compress](https://commons.apache.org/proper/commons-compress/)** (`1.28.0`, Apache-2.0), and **[XZ for Java](https://tukaani.org/xz/java.html)** (`1.12`, 0BSD / Public Domain).
