@@ -142,7 +142,11 @@ public class JellyfinServerService extends Service implements JellyfinController
                 cancelLegacyPlaybackNotification();
                 return;
             }
-            networkExecutor.execute(JellyfinServerService.this::pollAndUpdatePlaybackNotification);
+            if (!destroyed && !networkExecutor.isShutdown()) {
+                try {
+                    networkExecutor.execute(JellyfinServerService.this::pollAndUpdatePlaybackNotification);
+                } catch (java.util.concurrent.RejectedExecutionException ignored) {}
+            }
         }
     };
 
@@ -222,13 +226,25 @@ public class JellyfinServerService extends Service implements JellyfinController
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_SCREEN_OFF.equals(action)) {
                 boolean on = Intent.ACTION_SCREEN_ON.equals(action);
-                playbackReportTracker.onScreenChanged(on);
+                if (!destroyed && !networkExecutor.isShutdown()) {
+                    try {
+                        networkExecutor.execute(() -> {
+                            if (!destroyed) playbackReportTracker.onScreenChanged(on);
+                        });
+                    } catch (java.util.concurrent.RejectedExecutionException ignored) {}
+                }
                 org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("screen_state");
                 com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "interactive", on);
                 com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), evt);
             } else if (Intent.ACTION_POWER_CONNECTED.equals(action) || Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
                 boolean charging = Intent.ACTION_POWER_CONNECTED.equals(action);
-                playbackReportTracker.onPowerChanged(charging);
+                if (!destroyed && !networkExecutor.isShutdown()) {
+                    try {
+                        networkExecutor.execute(() -> {
+                            if (!destroyed) playbackReportTracker.onPowerChanged(charging);
+                        });
+                    } catch (java.util.concurrent.RejectedExecutionException ignored) {}
+                }
                 org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("power_state");
                 com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "plugged", charging);
                 com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), evt);
@@ -255,11 +271,13 @@ public class JellyfinServerService extends Service implements JellyfinController
     private volatile boolean destroyed;
     private final Runnable debouncedFfmpegLogScanRunnable = () -> {
         if (!destroyed && !networkExecutor.isShutdown()) {
-            networkExecutor.execute(() -> {
-                if (destroyed) return;
-                com.fishbowl.app.diagnostics.TranscodeLogTracker.scanFfmpegLogsIfDue(getApplicationContext());
-                syncFfmpegLogObserver();
-            });
+            try {
+                networkExecutor.execute(() -> {
+                    if (destroyed) return;
+                    com.fishbowl.app.diagnostics.TranscodeLogTracker.scanFfmpegLogsIfDue(getApplicationContext());
+                    syncFfmpegLogObserver();
+                });
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {}
         }
     };
     private final Runnable stickyRecoveryStartRunnable = () -> {
@@ -640,7 +658,7 @@ public class JellyfinServerService extends Service implements JellyfinController
     }
 
     private void updateNotificationState() {
-        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+        lockHandler.post(() -> {
             if (destroyed) return;
             JellyfinController.State jfState = controller != null ? controller.getState() : JellyfinController.State.STOPPED;
             boolean jfRunning = (jfState == JellyfinController.State.RUNNING);
@@ -1289,8 +1307,11 @@ public class JellyfinServerService extends Service implements JellyfinController
                     JellyfinEncodingConfig.retryPendingSoftwareFallbackIfNeeded(
                             getApplicationContext(), activePlaybackSessionCount, activeTranscodes, System.currentTimeMillis());
                 }
+                long pollWallNow = System.currentTimeMillis();
+                JellyfinEncodingConfig.restoreHardwareAfterCooldownIfDue(
+                        getApplicationContext(), activeTranscodes, pollWallNow);
                 JellyfinEncodingConfig.evaluateAutoShift(getApplicationContext(), activeTranscodes,
-                        thermal, ram.getTotalBytes(), ram.getAvailBytes(), lowMemory, System.currentTimeMillis());
+                        thermal, ram.getTotalBytes(), ram.getAvailBytes(), lowMemory, pollWallNow);
                 boolean suppressed = HostMaintenance.underPressure();
                 if (suppressed != optionalWorkSuppressed) {
                     optionalWorkSuppressed = suppressed;

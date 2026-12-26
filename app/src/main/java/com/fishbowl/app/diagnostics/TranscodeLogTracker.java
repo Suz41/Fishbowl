@@ -121,8 +121,22 @@ public final class TranscodeLogTracker {
      * mode. Skips the 256 KiB server log tail read and uses a 3s cooldown so real codec failures
      * trigger live software fallback in seconds rather than waiting for the 60s idle timer.
      */
+    private static final class PendingFallback {
+        final String codec;
+        final String stage;
+        final String category;
+        final String phase;
+        PendingFallback(String codec, String stage, String category, String phase) {
+            this.codec = codec;
+            this.stage = stage;
+            this.category = category;
+            this.phase = phase;
+        }
+    }
+
     public static void scanFfmpegLogsIfDue(Context context) {
         if (context == null) return;
+        List<PendingFallback> fallbacks = null;
         synchronized (SCAN_LOCK) {
             long now = SystemClock.elapsedRealtime();
             if (lastFfmpegScanElapsedMs > 0L && now - lastFfmpegScanElapsedMs < ACTIVE_HW_SCAN_COOLDOWN_MS) {
@@ -132,9 +146,10 @@ public final class TranscodeLogTracker {
             File logDir = new File(AppPaths.getJellyfinDataDir(), "log");
             if (!logDir.isDirectory() || !logDir.canRead()) return;
             long dirMod = logDir.lastModified();
-            scanFfmpegLogs(context, logDir);
+            fallbacks = scanFfmpegLogs(context, logDir);
             lastLogDirModifiedMs = dirMod;
         }
+        dispatchPendingFallbacks(context, fallbacks);
     }
 
     public static void scan(Context context, boolean force) {
@@ -143,6 +158,7 @@ public final class TranscodeLogTracker {
 
     public static void scan(Context context, boolean force, boolean idleScreenOff) {
         if (context == null) return;
+        List<PendingFallback> fallbacks = null;
         synchronized (SCAN_LOCK) {
             long now = SystemClock.elapsedRealtime();
             long cooldown = idleScreenOff ? IDLE_SCREEN_OFF_COOLDOWN_MS : SCAN_COOLDOWN_MS;
@@ -158,9 +174,18 @@ public final class TranscodeLogTracker {
             long dirMod = logDir.lastModified();
             boolean dirChanged = force || hasInProgressFfmpegJobs || lastLogDirModifiedMs != dirMod;
             if (dirChanged) {
-                scanFfmpegLogs(context, logDir);
+                fallbacks = scanFfmpegLogs(context, logDir);
                 lastLogDirModifiedMs = dirMod;
             }
+        }
+        dispatchPendingFallbacks(context, fallbacks);
+    }
+
+    private static void dispatchPendingFallbacks(Context context, List<PendingFallback> fallbacks) {
+        if (fallbacks == null || fallbacks.isEmpty()) return;
+        for (PendingFallback fb : fallbacks) {
+            com.fishbowl.app.JellyfinEncodingConfig.fallbackFromMediaCodecFailure(
+                    context, fb.codec, fb.stage, fb.category, fb.phase);
         }
     }
 
@@ -181,10 +206,11 @@ public final class TranscodeLogTracker {
         );
     }
 
-    private static void scanFfmpegLogs(Context context, File logDir) {
+    private static List<PendingFallback> scanFfmpegLogs(Context context, File logDir) {
+        List<PendingFallback> fallbacks = new ArrayList<>();
         File[] raw = logDir.listFiles((dir, name) ->
                 name.startsWith("FFmpeg.") && name.endsWith(".log"));
-        if (raw == null || raw.length == 0) return;
+        if (raw == null || raw.length == 0) return fallbacks;
 
         List<File> nonEmpty = new ArrayList<>();
         for (File f : raw) {
@@ -192,7 +218,7 @@ public final class TranscodeLogTracker {
                 nonEmpty.add(f);
             }
         }
-        if (nonEmpty.isEmpty()) return;
+        if (nonEmpty.isEmpty()) return fallbacks;
 
         Collections.sort(nonEmpty, Comparator.comparingLong(File::lastModified).reversed());
         int count = Math.min(MAX_FFMPEG_FILES, nonEmpty.size());
@@ -242,12 +268,11 @@ public final class TranscodeLogTracker {
                 String failedHwCodec = detectFailedMediaCodec(parsed);
                 long verifiedAtMs = com.fishbowl.app.JellyfinEncodingConfig.getVerifiedAtMs(context);
                 if (!failedHwCodec.isEmpty() && shouldTriggerFallbackForLog(f.lastModified(), verifiedAtMs)) {
-                    com.fishbowl.app.JellyfinEncodingConfig.fallbackFromMediaCodecFailure(
-                            context,
+                    fallbacks.add(new PendingFallback(
                             failedHwCodec,
                             parsed.optString("failedStage", "unknown"),
                             parsed.optString("failureCategory", "mediacodec_error"),
-                            parsed.optString("failurePhase", "unknown"));
+                            parsed.optString("failurePhase", "unknown")));
                 } else if (!"error".equals(parsed.optString("exitStatus"))
                         && !"in_progress".equals(parsed.optString("exitStatus"))
                         && parsed.optInt("openedSegmentsTail", 0) > 0) {
@@ -264,6 +289,38 @@ public final class TranscodeLogTracker {
             }
         }
         hasInProgressFfmpegJobs = sawInProgress;
+        return fallbacks;
+    }
+
+    private static void mergeCorrelatedStops(java.util.Map<String, List<CorrelatedStop>> incoming) {
+        mergeStopHistoryInto(CORRELATED_STOPS, incoming);
+    }
+
+    static void mergeStopHistoryInto(java.util.Map<String, List<CorrelatedStop>> target,
+                                     java.util.Map<String, List<CorrelatedStop>> incoming) {
+        if (target == null || incoming == null || incoming.isEmpty()) return;
+        for (java.util.Map.Entry<String, List<CorrelatedStop>> e : incoming.entrySet()) {
+            List<CorrelatedStop> merged = target.get(e.getKey());
+            if (merged == null) {
+                merged = new ArrayList<>();
+                target.put(e.getKey(), merged);
+            }
+            for (CorrelatedStop stop : e.getValue()) {
+                boolean replaced = false;
+                for (int i = 0; i < merged.size(); i++) {
+                    if (merged.get(i).stopAtMs == stop.stopAtMs) {
+                        if (stop.exitCode != null || merged.get(i).exitCode == null) {
+                            merged.set(i, stop);
+                        }
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) merged.add(stop);
+            }
+            Collections.sort(merged, Comparator.comparingLong(s -> s.stopAtMs));
+            while (merged.size() > MAX_STOPS_PER_PLAYLIST) merged.remove(0);
+        }
     }
 
     private static void scanLatestServerLog(Context context, File logDir, boolean force) {
@@ -281,14 +338,19 @@ public final class TranscodeLogTracker {
         }
         lastServerLogSignature = sig;
 
+        // Also include previous day's log when modified within 24h so 23:58 jobs correlate across midnight.
+        if (raw.length > 1 && raw[1] != null && raw[1].isFile() && raw[1].length() > 0L
+                && Math.abs(latest.lastModified() - raw[1].lastModified()) <= 86_400_000L) {
+            long prevOff = Math.max(0L, raw[1].length() - MAX_SERVER_LOG_TAIL_BYTES);
+            String prevTail = readSlice(raw[1], prevOff, MAX_SERVER_LOG_TAIL_BYTES);
+            mergeCorrelatedStops(parseCorrelatedFfmpegStopHistory(prevTail));
+        }
+
         long offset = Math.max(0L, latest.length() - MAX_SERVER_LOG_TAIL_BYTES);
         String tail = readSlice(latest, offset, MAX_SERVER_LOG_TAIL_BYTES);
         int trakt422 = countTrakt422Errors(tail);
         int fontWarn = countFontDirWarnings(tail);
-        java.util.Map<String, List<CorrelatedStop>> stops = parseCorrelatedFfmpegStopHistory(tail);
-        if (!stops.isEmpty()) {
-            CORRELATED_STOPS.putAll(stops);
-        }
+        mergeCorrelatedStops(parseCorrelatedFfmpegStopHistory(tail));
 
         SharedPreferences sp = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         int prevTrakt = sp.getInt(KEY_TRAKT_422, -1);

@@ -280,4 +280,19 @@ public class JellyfinEncodingConfigTest {
         assertFalse(clampedHigh.getBoolean("EnableThrottling"));
         assertEquals(600, clampedHigh.getInt("ThrottleDelaySeconds"));
     }
+
+    @Test
+    public void shouldRestoreHardwareAfterCooldownRespectsModeActivityAndExpiry() {
+        long t0 = 1_700_000_000_000L;
+        long until = t0 + 900_000L;
+        // Restores in both AUTO and manual HW once idle and expired
+        assertTrue(JellyfinEncodingConfig.shouldRestoreHardwareAfterCooldown("auto", true, until, 0, until));
+        assertTrue(JellyfinEncodingConfig.shouldRestoreHardwareAfterCooldown("hw", true, until, 0, until + 5_000L));
+        // Does not interrupt active transcodes, pre-expiry, manual SW, or unverified runtime
+        assertFalse(JellyfinEncodingConfig.shouldRestoreHardwareAfterCooldown("auto", true, until, 1, until + 5_000L));
+        assertFalse(JellyfinEncodingConfig.shouldRestoreHardwareAfterCooldown("hw", true, until, 0, until - 1L));
+        assertFalse(JellyfinEncodingConfig.shouldRestoreHardwareAfterCooldown("sw", true, until, 0, until + 5_000L));
+        assertFalse(JellyfinEncodingConfig.shouldRestoreHardwareAfterCooldown("auto", false, until, 0, until + 5_000L));
+        assertFalse(JellyfinEncodingConfig.shouldRestoreHardwareAfterCooldown("auto", true, 0L, 0, until + 5_000L));
+    }
 }

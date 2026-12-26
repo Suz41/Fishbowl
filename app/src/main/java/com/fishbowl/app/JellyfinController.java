@@ -2316,7 +2316,16 @@ public class JellyfinController {
     }
 
     private void appendLogLocked(String message) {
-        Log.i(TAG, message);
+        if (BuildConfig.DEBUG) {
+            Log.i(TAG, message);
+        } else {
+            String quickLower = message != null ? message.toLowerCase(Locale.ROOT) : "";
+            if (quickLower.startsWith("error:") || quickLower.startsWith("critical:")
+                    || quickLower.startsWith("health timeout:") || quickLower.startsWith("startup timeout:")
+                    || quickLower.contains("[ftl]") || quickLower.contains("[fatal]")) {
+                Log.w(TAG, "Server lifecycle error recorded (inspect in-app logs)");
+            }
+        }
         String ts = sdf.format(new Date());
         String entry = ts + "  " + message;
 

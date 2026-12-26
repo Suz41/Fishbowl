@@ -38,6 +38,7 @@ public final class JellyfinEncodingConfig {
     private static final String KEY_FALLBACK_RESTART_COUNT = "fallback_restart_count";
     private static final String KEY_FALLBACK_RESTART_WINDOW_MS = "fallback_restart_window_ms";
     private static final String KEY_LAST_PENDING_RETRY_MS = "last_pending_sw_retry_ms";
+    private static final String KEY_HW_COOLDOWN_UNTIL_MS = "hw_temp_cooldown_until_ms";
     private static final long AUTO_SHIFT_COOLDOWN_MS = 180_000L;
     static final long FALLBACK_RESTART_COOLDOWN_MS = 10L * 60_000L;
     static final long FALLBACK_RESTART_WINDOW_MS = 60L * 60_000L;
@@ -414,7 +415,8 @@ public final class JellyfinEncodingConfig {
                 .remove(KEY_LAST_FALLBACK_RESTART_MS)
                 .remove(KEY_FALLBACK_RESTART_COUNT)
                 .remove(KEY_FALLBACK_RESTART_WINDOW_MS)
-                .remove(KEY_LAST_PENDING_RETRY_MS);
+                .remove(KEY_LAST_PENDING_RETRY_MS)
+                .remove(KEY_HW_COOLDOWN_UNTIL_MS);
     }
 
     private static final com.fishbowl.app.core.HybridTranscodePolicy.ComboFailureCache COMBO_FAILURE_CACHE =
@@ -489,12 +491,16 @@ public final class JellyfinEncodingConfig {
                     plan.enableHardwareEncoding, plan.allowHevcEncoding, plan.allowAv1Encoding);
             applyLabel = ok ? "applied live" : "pending restart";
         }
-        prefs.edit()
+        SharedPreferences.Editor red = prefs.edit()
                 .putString("hw_accel_mode", plan.targetHwAccelType)
                 .putString(KEY_LAST_HW_FALLBACK, stamp + " · " + safeCodec + " (" + plan.reason + ", " + phase.id + ")")
                 .putString(KEY_LAST_SHIFT_NOTE, noteStamp + " · Hybrid fallback: " + plan.action.id + " (" + applyLabel + ")")
-                .putLong(KEY_LAST_SHIFT_MS, nowMs)
-                .apply();
+                .putLong(KEY_LAST_SHIFT_MS, nowMs);
+        if (plan.action == com.fishbowl.app.core.HybridTranscodePolicy.FallbackStageAction.COOLDOWN_TEMP_SW) {
+            red.putLong(KEY_HW_COOLDOWN_UNTIL_MS,
+                    nowMs + com.fishbowl.app.core.HybridTranscodePolicy.DEFAULT_FAILURE_COOLDOWN_MS);
+        }
+        red.apply();
         org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("hw_fallback_stage");
         com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "codec", safeCodec);
         com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "stage", safeStage);
@@ -504,6 +510,52 @@ public final class JellyfinEncodingConfig {
         com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "retryCount", count);
         com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(context, evt);
         Log.w(TAG, "Hybrid fallback applied: " + plan.action.id + " (" + plan.reason + ", " + applyLabel + ")");
+    }
+
+    static boolean shouldRestoreHardwareAfterCooldown(
+            String shiftMode, boolean verified, long cooldownUntilMs, int activeTranscodeCount, long nowMs) {
+        return activeTranscodeCount <= 0
+                && cooldownUntilMs > 0L
+                && nowMs >= cooldownUntilMs
+                && !SHIFT_SW.equals(shiftMode)
+                && verified;
+    }
+
+    /**
+     * Restores verified hardware acceleration after a transient resource-exhaustion cooldown expires,
+     * in both AUTO and manual HW modes, without interrupting active transcodes.
+     */
+    public static synchronized boolean restoreHardwareAfterCooldownIfDue(
+            Context context, int activeTranscodeCount, long nowMs) {
+        if (context == null || activeTranscodeCount > 0) return false;
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        long untilMs = prefs.getLong(KEY_HW_COOLDOWN_UNTIL_MS, 0L);
+        if (untilMs <= 0L || nowMs < untilMs) return false;
+        String shift = getShiftMode(context);
+        boolean verified = isVerifiedForCurrentFfmpeg(context);
+        if (!shouldRestoreHardwareAfterCooldown(shift, verified, untilMs, activeTranscodeCount, nowMs)) {
+            prefs.edit().remove(KEY_HW_COOLDOWN_UNTIL_MS).apply();
+            return false;
+        }
+        String enc = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_ENCODERS, ""));
+        EncodingOptions opts = loadEncodingConfig(context);
+        opts.hardwareAccelerationType = HW_ACCEL_MEDIACODEC;
+        opts.enableHardwareEncoding = !enc.isEmpty();
+        opts.allowHevcEncoding = enc.contains("hevc_mediacodec");
+        if (!saveEncodingXml(opts)) return false;
+        boolean liveOk = syncLiveModeIfRunning(context, HW_ACCEL_MEDIACODEC,
+                opts.enableHardwareEncoding, opts.allowHevcEncoding, false);
+        String stamp = new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(nowMs));
+        prefs.edit()
+                .remove(KEY_HW_COOLDOWN_UNTIL_MS)
+                .putString("hw_accel_mode", HW_ACCEL_MEDIACODEC)
+                .putString(KEY_LAST_SHIFT_NOTE, stamp + " · Restored HW after transient cooldown ("
+                        + (liveOk ? "applied live" : "next start HW") + ")")
+                .apply();
+        com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
+        Log.i(TAG, "Restored HW after transient resource-exhaustion cooldown (live=" + liveOk + ").");
+        return true;
     }
 
     public static synchronized boolean enableVerifiedMediaCodec(

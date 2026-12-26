@@ -735,6 +735,32 @@ public class DiagnosticFeaturesTest {
         assertTrue(keys.contains("2:200:10"));
     }
 
+    @Test public void phase7CrossDayStopHistoryMergeDedupAndCap() {
+        String pl = "cccccccccccccccccccccccccccccccc";
+        String day1 =
+                "[2026-12-25 23:58:10.000 +05:30] [INF] [16] TranscodingJob: Stopping ffmpeg process with q command for \"/cache/" + pl + ".m3u8\"\n"
+                + "[2026-12-25 23:59:58.000 +05:30] [INF] [16] TranscodingJob: Stopping ffmpeg process with q command for \"/cache/" + pl + ".m3u8\"\n";
+        String day2 =
+                "[2026-12-25 23:59:58.000 +05:30] [INF] [16] TranscodingJob: Stopping ffmpeg process with q command for \"/cache/" + pl + ".m3u8\"\n"
+                + "[2026-12-25 23:59:58.400 +05:30] [INF] [16] TranscodeManager: FFmpeg exited with code 0\n"
+                + "[2026-12-26 00:01:00.000 +05:30] [INF] [16] TranscodingJob: Stopping ffmpeg process with q command for \"/cache/" + pl + ".m3u8\"\n"
+                + "[2026-12-26 00:01:00.300 +05:30] [INF] [16] TranscodeManager: FFmpeg exited with code 0\n"
+                + "[2026-12-26 00:02:00.000 +05:30] [INF] [16] TranscodingJob: Stopping ffmpeg process with q command for \"/cache/" + pl + ".m3u8\"\n"
+                + "[2026-12-26 00:03:00.000 +05:30] [INF] [16] TranscodingJob: Stopping ffmpeg process with q command for \"/cache/" + pl + ".m3u8\"\n";
+
+        java.util.Map<String, java.util.List<TranscodeLogTracker.CorrelatedStop>> target = new java.util.HashMap<>();
+        TranscodeLogTracker.mergeStopHistoryInto(target, TranscodeLogTracker.parseCorrelatedFfmpegStopHistory(day1));
+        TranscodeLogTracker.mergeStopHistoryInto(target, TranscodeLogTracker.parseCorrelatedFfmpegStopHistory(day2));
+        java.util.List<TranscodeLogTracker.CorrelatedStop> list = target.get(pl);
+        assertNotNull(list);
+        // 5 unique stops capped to MAX_STOPS_PER_PLAYLIST=4, preserving newest and exitCode=0 on 23:59:58
+        assertEquals(4, list.size());
+        long midnightStop = TranscodeLogTracker.parseLogTimestampMs("[2026-12-25 23:59:58.000 +05:30]");
+        TranscodeLogTracker.CorrelatedStop matched = TranscodeLogTracker.findClosestStop(list, midnightStop);
+        assertNotNull(matched);
+        assertEquals(Integer.valueOf(0), matched.exitCode);
+    }
+
     private static void deleteRec(File f) {
         if (f.isDirectory()) {
             File[] kids = f.listFiles();
