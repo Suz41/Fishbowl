@@ -149,7 +149,9 @@ public class NativeExecutablesTest {
                     okManifest.getAbi(), okManifest.getMinAndroidApi(), okManifest.getTargetAndroidApi(),
                     "9.0.19", okManifest.getFfmpegVersion(), okManifest.getAspnetcoreVersion(),
                     okManifest.getSqliteVersion(), okManifest.getOpensslVersion(),
-                    okManifest.getJellyfinWebVersion(), okManifest.getLayout());
+                    okManifest.getJellyfinWebVersion(), okManifest.getLayout(),
+                    okManifest.getPackageRevision(), okManifest.getComponentDigests(),
+                    okManifest.getSourceArchiveSha256());
             NativeExecutables.CompatibilityResult bad = NativeExecutables.checkCompatibility(
                     nativeDir, prefix, mismatch, true);
             assertFalse(bad.getCompatible());

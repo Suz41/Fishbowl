@@ -28,7 +28,10 @@ data class RuntimeManifest @JvmOverloads constructor(
     val sqliteVersion: String = CURRENT_SQLITE_VERSION,
     val opensslVersion: String = CURRENT_OPENSSL_VERSION,
     val jellyfinWebVersion: String = CURRENT_WEB_VERSION,
-    val layout: String = "single-solid"
+    val layout: String = "single-solid",
+    val packageRevision: Int = 0,
+    val componentDigests: Map<String, String> = emptyMap(),
+    val sourceArchiveSha256: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("version", version)
@@ -49,6 +52,19 @@ data class RuntimeManifest @JvmOverloads constructor(
         put("opensslVersion", opensslVersion)
         put("jellyfinWebVersion", jellyfinWebVersion)
         put("layout", layout)
+        if (packageRevision > 0) {
+            put("packageRevision", packageRevision)
+        }
+        if (componentDigests.isNotEmpty()) {
+            val comps = JSONObject()
+            for ((k, v) in componentDigests.toSortedMap()) {
+                comps.put(k, v)
+            }
+            put("componentDigests", comps)
+        }
+        if (!sourceArchiveSha256.isNullOrBlank()) {
+            put("sourceArchiveSha256", sourceArchiveSha256)
+        }
         if (!downloadUrl.isNullOrBlank()) {
             put("downloadUrl", downloadUrl)
         }
@@ -56,27 +72,44 @@ data class RuntimeManifest @JvmOverloads constructor(
 
     companion object {
         @JvmStatic
-        fun fromJson(obj: JSONObject): RuntimeManifest = RuntimeManifest(
-            version = obj.optString("version", CURRENT_RUNTIME_VERSION),
-            runtimeTag = obj.optString("runtimeTag", CURRENT_RUNTIME_TAG),
-            archiveFormat = obj.optString("archiveFormat", "xz"),
-            sourceType = obj.optString("sourceType", "bundled-xz"),
-            archiveSha256 = obj.optString("archiveSha256", ""),
-            archiveBytes = obj.optLong("archiveBytes", 0L),
-            installedAtEpochMs = obj.optLong("installedAtEpochMs", 0L),
-            entryCount = obj.optInt("entryCount", 0),
-            downloadUrl = obj.optString("downloadUrl", "").ifBlank { null },
-            abi = obj.optString("abi", CURRENT_ABI),
-            minAndroidApi = obj.optInt("minAndroidApi", MIN_ANDROID_API),
-            targetAndroidApi = obj.optInt("targetAndroidApi", TARGET_ANDROID_API),
-            dotnetVersion = obj.optString("dotnetVersion", CURRENT_DOTNET_VERSION),
-            ffmpegVersion = obj.optString("ffmpegVersion", CURRENT_FFMPEG_VERSION),
-            aspnetcoreVersion = obj.optString("aspnetcoreVersion", CURRENT_ASPNETCORE_VERSION),
-            sqliteVersion = obj.optString("sqliteVersion", CURRENT_SQLITE_VERSION),
-            opensslVersion = obj.optString("opensslVersion", CURRENT_OPENSSL_VERSION),
-            jellyfinWebVersion = obj.optString("jellyfinWebVersion", CURRENT_WEB_VERSION),
-            layout = obj.optString("layout", "single-solid")
-        )
+        fun fromJson(obj: JSONObject): RuntimeManifest {
+            val compMap = LinkedHashMap<String, String>()
+            val compsObj = obj.optJSONObject("componentDigests")
+            if (compsObj != null) {
+                val keys = compsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = Archives.normalizeHexDigest(compsObj.optString(k, ""))
+                    if (k.isNotBlank() && v.length == 64) {
+                        compMap[k] = v
+                    }
+                }
+            }
+            return RuntimeManifest(
+                version = obj.optString("version", CURRENT_RUNTIME_VERSION),
+                runtimeTag = obj.optString("runtimeTag", CURRENT_RUNTIME_TAG),
+                archiveFormat = obj.optString("archiveFormat", "xz"),
+                sourceType = obj.optString("sourceType", "bundled-xz"),
+                archiveSha256 = obj.optString("archiveSha256", ""),
+                archiveBytes = obj.optLong("archiveBytes", 0L),
+                installedAtEpochMs = obj.optLong("installedAtEpochMs", 0L),
+                entryCount = obj.optInt("entryCount", 0),
+                downloadUrl = obj.optString("downloadUrl", "").ifBlank { null },
+                abi = obj.optString("abi", CURRENT_ABI),
+                minAndroidApi = obj.optInt("minAndroidApi", MIN_ANDROID_API),
+                targetAndroidApi = obj.optInt("targetAndroidApi", TARGET_ANDROID_API),
+                dotnetVersion = obj.optString("dotnetVersion", CURRENT_DOTNET_VERSION),
+                ffmpegVersion = obj.optString("ffmpegVersion", CURRENT_FFMPEG_VERSION),
+                aspnetcoreVersion = obj.optString("aspnetcoreVersion", CURRENT_ASPNETCORE_VERSION),
+                sqliteVersion = obj.optString("sqliteVersion", CURRENT_SQLITE_VERSION),
+                opensslVersion = obj.optString("opensslVersion", CURRENT_OPENSSL_VERSION),
+                jellyfinWebVersion = obj.optString("jellyfinWebVersion", CURRENT_WEB_VERSION),
+                layout = obj.optString("layout", "single-solid"),
+                packageRevision = obj.optInt("packageRevision", 0),
+                componentDigests = compMap,
+                sourceArchiveSha256 = obj.optString("sourceArchiveSha256", "").ifBlank { null }
+            )
+        }
 
         const val CURRENT_RUNTIME_VERSION: String = "12.4.0"
         const val CURRENT_DOTNET_VERSION: String = "10.0.16-2"
@@ -206,7 +239,7 @@ data class BundledRuntimeBundle(
 }
 
 /** Remote runtime package descriptor discovered from GitHub Releases or custom manifest. */
-data class RemoteRuntimePackage(
+data class RemoteRuntimePackage @JvmOverloads constructor(
     val version: String,
     val releaseTag: String,
     val assetName: String,
@@ -215,7 +248,13 @@ data class RemoteRuntimePackage(
     val sha256Url: String?,
     val sizeBytes: Long,
     val format: ArchiveFormat,
-    val notes: String
+    val notes: String,
+    val runtimeTag: String = "",
+    val layout: String = "single-solid",
+    val abi: String = RuntimeManifest.CURRENT_ABI,
+    val minAndroidApi: Int = RuntimeManifest.MIN_ANDROID_API,
+    val packageRevision: Int = 0,
+    val componentDigests: Map<String, String> = emptyMap()
 )
 
 /**
@@ -331,8 +370,26 @@ object RuntimePackageStore {
             val tag = rel.optString("tag_name", "")
             val body = rel.optString("body", "")
             val version = extractSemver(assetName) ?: extractSemver(tag) ?: RuntimeManifest.CURRENT_RUNTIME_VERSION
-            val inlineDigest = chosen.optString("digest", "").removePrefix("sha256:").takeIf {
-                it.matches(Regex("[0-9a-fA-F]{64}"))
+            val rawDigest = chosen.optString("digest", "").removePrefix("sha256:")
+            val inlineDigest = rawDigest.takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) }?.lowercase()
+            val runtimeTag = rel.optString("runtimeTag", "").ifBlank {
+                extractRuntimeTag(assetName, body, tag)
+            }
+            val layout = rel.optString("layout", "single-solid").ifBlank { "single-solid" }
+            val abi = rel.optString("abi", "").ifBlank { inferAbi(assetName) }
+            val minApi = rel.optInt("minAndroidApi", RuntimeManifest.MIN_ANDROID_API)
+            val revision = rel.optInt("packageRevision", extractPackageRevision(assetName, runtimeTag))
+            val compDigests = LinkedHashMap<String, String>()
+            val compObj = rel.optJSONObject("componentDigests")
+            if (compObj != null) {
+                val keys = compObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = Archives.normalizeHexDigest(compObj.optString(k, ""))
+                    if (k.isNotBlank() && v.length == 64) {
+                        compDigests[k] = v
+                    }
+                }
             }
 
             return RemoteRuntimePackage(
@@ -344,7 +401,13 @@ object RuntimePackageStore {
                 sha256Url = shaUrl,
                 sizeBytes = chosen.optLong("size", 0L),
                 format = format,
-                notes = body
+                notes = body,
+                runtimeTag = runtimeTag,
+                layout = layout,
+                abi = abi,
+                minAndroidApi = minApi,
+                packageRevision = revision,
+                componentDigests = compDigests
             )
         }
         return null
@@ -353,5 +416,30 @@ object RuntimePackageStore {
     private fun extractSemver(text: String): String? {
         val m = Regex("(\\d+\\.\\d+\\.\\d+)").find(text)
         return m?.groupValues?.getOrNull(1)
+    }
+
+    private fun extractRuntimeTag(assetName: String, body: String, releaseTag: String): String {
+        val tagPattern = Regex("""(jellyfin-\d+\.\d+\.\d+-dotnet[0-9.\-]+ffmpeg[0-9.\-]+sqlite[0-9.\-]+openssl[0-9.\-]+arm64)""", RegexOption.IGNORE_CASE)
+        tagPattern.find(assetName)?.groupValues?.getOrNull(1)?.let { return it }
+        tagPattern.find(body)?.groupValues?.getOrNull(1)?.let { return it }
+        tagPattern.find(releaseTag)?.groupValues?.getOrNull(1)?.let { return it }
+        return ""
+    }
+
+    private fun extractPackageRevision(assetName: String, runtimeTag: String): Int {
+        val revPattern = Regex("""(?:^|[-_.])(?:rev|r)(\d+)(?:$|[-_.])""", RegexOption.IGNORE_CASE)
+        revPattern.find(assetName)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        revPattern.find(runtimeTag)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        return 0
+    }
+
+    private fun inferAbi(assetName: String): String {
+        val lower = assetName.lowercase()
+        return when {
+            lower.contains("x86_64") || lower.contains("amd64") -> "x86_64"
+            lower.contains("armeabi-v7a") || lower.contains("armv7") -> "armeabi-v7a"
+            lower.contains("arm64") || lower.contains("aarch64") -> "arm64-v8a"
+            else -> RuntimeManifest.CURRENT_ABI
+        }
     }
 }

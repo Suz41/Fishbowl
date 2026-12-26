@@ -51,16 +51,7 @@ class RuntimeUpdater @JvmOverloads constructor(
             val remote = RuntimePackageStore.parseRemoteRuntimeRelease(json)
                 ?: return UpdateCheckResult.Unavailable("No independent runtime package found in releases")
 
-            val newerVersion = compareSemver(remote.version, currentVer) > 0
-            val differentSha = !remote.sha256.isNullOrBlank() &&
-                installed?.archiveSha256?.isNotBlank() == true &&
-                !remote.sha256.equals(installed.archiveSha256, ignoreCase = true)
-
-            if (newerVersion || (compareSemver(remote.version, currentVer) == 0 && differentSha)) {
-                UpdateCheckResult.UpdateAvailable(remote, currentVer)
-            } else {
-                UpdateCheckResult.UpToDate(currentVer)
-            }
+            evaluateRemoteUpdate(installed, remote, android.os.Build.VERSION.SDK_INT)
         } catch (t: Throwable) {
             Log.w(TAG, "Runtime update check failed: ${t.message}")
             UpdateCheckResult.Unavailable(t.message ?: t.javaClass.simpleName)
@@ -91,6 +82,19 @@ class RuntimeUpdater @JvmOverloads constructor(
         val targetArchive = File(cacheRoot, pkg.assetName)
         if (targetArchive.canonicalFile.parentFile != cacheRoot.canonicalFile) {
             return StagedInstall.InstallOutcome(false, "Rejected runtime asset path outside cache directory")
+        }
+
+        val installed = RuntimePackageStore.readInstalledManifest()
+        val currentVer = installed?.version ?: RuntimeManifest.CURRENT_RUNTIME_VERSION
+        val compatCheck = validateRemoteCompatibility(installed, pkg, android.os.Build.VERSION.SDK_INT)
+        if (compatCheck != null) {
+            callback?.onProgress(compatCheck, 0)
+            return StagedInstall.InstallOutcome(false, compatCheck)
+        }
+        if (compareSemver(pkg.version, currentVer) < 0) {
+            val err = "Refusing runtime downgrade: remote v${pkg.version} is older than installed v$currentVer."
+            callback?.onProgress(err, 0)
+            return StagedInstall.InstallOutcome(false, err)
         }
 
         return try {
@@ -168,6 +172,120 @@ class RuntimeUpdater @JvmOverloads constructor(
                 if (va != vb) return va.compareTo(vb)
             }
             return 0
+        }
+
+        private fun isValidSha256(value: String?): Boolean {
+            if (value.isNullOrBlank()) return false
+            val norm = Archives.normalizeHexDigest(value)
+            return norm.length == 64 && norm.matches(Regex("[0-9a-f]{64}"))
+        }
+
+        private fun isValidSemver(value: String?): Boolean =
+            !value.isNullOrBlank() && value.matches(Regex("^\\d+\\.\\d+\\.\\d+$"))
+
+        private fun validateRemoteCompatibility(
+            installed: RuntimeManifest?,
+            remote: RemoteRuntimePackage,
+            deviceApiLevel: Int
+        ): String? {
+            if (!isValidSemver(remote.version)) {
+                return "Malformed runtime package version: ${remote.version}"
+            }
+            val expectedAbi = installed?.abi?.ifBlank { RuntimeManifest.CURRENT_ABI } ?: RuntimeManifest.CURRENT_ABI
+            if (remote.abi.isNotBlank() && !remote.abi.equals(expectedAbi, ignoreCase = true)) {
+                return "Incompatible runtime ABI: ${remote.abi} (expected $expectedAbi)"
+            }
+            if (deviceApiLevel > 0 && remote.minAndroidApi > deviceApiLevel) {
+                return "Runtime requires Android API ${remote.minAndroidApi}+ (device is API $deviceApiLevel)"
+            }
+            val hasInlineSha = isValidSha256(remote.sha256)
+            val hasShaUrl = !remote.sha256Url.isNullOrBlank()
+            if (!hasInlineSha && !hasShaUrl) {
+                return "Refusing unverified runtime metadata: missing SHA-256 checksum."
+            }
+            return null
+        }
+
+        /**
+         * Canonical, manifest-aware identity comparison.
+         * Never compares a `single-solid` archive SHA-256 against a `split-components` `combinedDigest()`.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun evaluateRemoteUpdate(
+            installed: RuntimeManifest?,
+            remote: RemoteRuntimePackage,
+            deviceApiLevel: Int = 0
+        ): UpdateCheckResult {
+            val currentVer = installed?.version?.takeIf { isValidSemver(it) } ?: RuntimeManifest.CURRENT_RUNTIME_VERSION
+            val compatErr = validateRemoteCompatibility(installed, remote, deviceApiLevel)
+            if (compatErr != null) {
+                return UpdateCheckResult.Unavailable(compatErr)
+            }
+            val semverCmp = compareSemver(remote.version, currentVer)
+            if (semverCmp < 0) {
+                return UpdateCheckResult.UpToDate(currentVer)
+            }
+            if (semverCmp > 0) {
+                return UpdateCheckResult.UpdateAvailable(remote, currentVer)
+            }
+            if (installed == null || installed.sourceType == "legacy-gz") {
+                val remoteTag = remote.runtimeTag
+                val installedTag = installed?.runtimeTag.orEmpty()
+                return if (remoteTag.isNotBlank() && !remoteTag.equals(installedTag, ignoreCase = true)) {
+                    UpdateCheckResult.UpdateAvailable(remote, currentVer)
+                } else {
+                    UpdateCheckResult.UpToDate(currentVer)
+                }
+            }
+
+            // Equal semantic version: compare only structurally compatible identities.
+            if (installed.componentDigests.isNotEmpty() && remote.componentDigests.isNotEmpty()) {
+                return if (installed.componentDigests != remote.componentDigests) {
+                    UpdateCheckResult.UpdateAvailable(remote, currentVer)
+                } else {
+                    UpdateCheckResult.UpToDate(currentVer)
+                }
+            }
+
+            val sameLayout = installed.layout.equals(remote.layout, ignoreCase = true)
+            if (sameLayout) {
+                if (isValidSha256(remote.sha256) && isValidSha256(installed.archiveSha256)) {
+                    val sameDigest = Archives.normalizeHexDigest(remote.sha256!!)
+                        .equals(Archives.normalizeHexDigest(installed.archiveSha256), ignoreCase = true)
+                    return if (!sameDigest) {
+                        UpdateCheckResult.UpdateAvailable(remote, currentVer)
+                    } else {
+                        UpdateCheckResult.UpToDate(currentVer)
+                    }
+                }
+                if (remote.packageRevision > installed.packageRevision && remote.packageRevision > 0) {
+                    return UpdateCheckResult.UpdateAvailable(remote, currentVer)
+                }
+                return UpdateCheckResult.UpToDate(currentVer)
+            }
+
+            // Cross-layout comparison (e.g. split-components installed vs single-solid remote):
+            // NEVER compare remote archive SHA-256 against split combinedDigest().
+            if (!installed.sourceArchiveSha256.isNullOrBlank() && isValidSha256(remote.sha256)) {
+                val sameSource = Archives.normalizeHexDigest(installed.sourceArchiveSha256)
+                    .equals(Archives.normalizeHexDigest(remote.sha256!!), ignoreCase = true)
+                return if (!sameSource) {
+                    UpdateCheckResult.UpdateAvailable(remote, currentVer)
+                } else {
+                    UpdateCheckResult.UpToDate(currentVer)
+                }
+            }
+            if (remote.packageRevision > installed.packageRevision && remote.packageRevision > 0) {
+                return UpdateCheckResult.UpdateAvailable(remote, currentVer)
+            }
+            if (remote.runtimeTag.isNotBlank() &&
+                installed.runtimeTag.isNotBlank() &&
+                !remote.runtimeTag.equals(installed.runtimeTag, ignoreCase = true)
+            ) {
+                return UpdateCheckResult.UpdateAvailable(remote, currentVer)
+            }
+            return UpdateCheckResult.UpToDate(currentVer)
         }
     }
 }

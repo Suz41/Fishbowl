@@ -325,6 +325,13 @@ object StagedInstall {
                 "Extracted ${totalEntries.get()} entries across ${components.size} components (workers=$safeWorkers) in ${extractMs}ms"
             )
 
+            val compDigestMap = LinkedHashMap<String, String>(components.size)
+            for (c in components) {
+                val norm = Archives.normalizeHexDigest(c.expectedSha256)
+                if (norm.length == 64) {
+                    compDigestMap[c.id] = norm
+                }
+            }
             val manifest = RuntimeManifest(
                 version = runtimeVersion,
                 runtimeTag = runtimeTag,
@@ -334,7 +341,8 @@ object StagedInstall {
                 archiveBytes = if (totalCompBytes > 0L) totalCompBytes else totalBytesDone.get(),
                 installedAtEpochMs = System.currentTimeMillis(),
                 entryCount = totalEntries.get().toInt(),
-                layout = "split-components"
+                layout = "split-components",
+                componentDigests = compDigestMap
             )
             finishTransaction(
                 context = context,
