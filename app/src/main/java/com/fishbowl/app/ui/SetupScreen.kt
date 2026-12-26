@@ -473,7 +473,7 @@ class SetupScreen(
         val pct = ctrl.bootstrapProgressPercent
         val msg = ctrl.bootstrapProgressMessage
         val lastErr = JellyfinBootstrapper.getLastError()
-        val hasFailed = isFailed || (!lastErr.isNullOrEmpty() && !isInitializing && !isStarting)
+        val hasFailed = isFailed || (!initialized && !lastErr.isNullOrEmpty() && !isInitializing && !isStarting)
 
         if (hasFailed) {
             showHero("progress")

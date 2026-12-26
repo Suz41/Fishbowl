@@ -118,10 +118,23 @@ object BugReportHelper {
             "Describe what went wrong."
         }
 
+        val smokeDiag = com.fishbowl.app.JellyfinBootstrapper.getLastSmokeDiagnostics()
+        val lastRtErr = com.fishbowl.app.JellyfinBootstrapper.getLastError()
         val logs = if (!logExcerpt.isNullOrBlank()) {
-            "```text\n${logExcerpt.trim()}\n```"
+            "```text\n${sanitizeLogExcerpt(logExcerpt.trim())}\n```"
         } else {
             "Attach if available."
+        }
+        val runtimeDiagBlock = buildString {
+            if (!lastRtErr.isNullOrBlank()) {
+                append("- Last runtime error: ").append(com.fishbowl.app.install.ElfCheck.sanitizeDiagnosticText(lastRtErr, 300)).append("\n")
+            }
+            if (!smokeDiag.isNullOrBlank()) {
+                for (line in smokeDiag.lines()) {
+                    val clean = com.fishbowl.app.install.ElfCheck.sanitizeDiagnosticText(line, 360)
+                    if (clean.isNotEmpty()) append("- ").append(clean).append("\n")
+                }
+            }
         }
 
         return buildString {
@@ -132,10 +145,22 @@ object BugReportHelper {
             append("## Expected vs Actual Behavior\n")
             append("What did you expect, and what happened?\n\n")
             append(devSection).append("\n\n")
+            if (runtimeDiagBlock.isNotEmpty()) {
+                append("## Runtime Diagnostics\n")
+                append(runtimeDiagBlock).append("\n")
+            }
             append("## Logs / Screenshots\n")
             append(logs).append("\n\n")
             append("## Additional Information\n")
             append("Anything else?")
+        }
+    }
+
+    @JvmStatic
+    fun sanitizeLogExcerpt(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw.lines().joinToString("\n") { line ->
+            com.fishbowl.app.install.ElfCheck.sanitizeDiagnosticText(line, 512)
         }
     }
 

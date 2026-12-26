@@ -47,6 +47,7 @@ public class JellyfinBootstrapper {
     // Extraction parallelism for disjoint split-component offline archives; tuned by benchmark.
     private static final int DEFAULT_COMPONENT_EXTRACT_WORKERS = 3;
     private static volatile String lastError = null;
+    private static volatile String lastSmokeDiagnostics = null;
 
     public interface ProgressCallback {
         void onProgress(String statusMessage, int percent);
@@ -56,8 +57,16 @@ public class JellyfinBootstrapper {
         return lastError;
     }
 
+    public static String getLastSmokeDiagnostics() {
+        return lastSmokeDiagnostics;
+    }
+
     private static void setLastError(String error) {
         lastError = error;
+    }
+
+    private static void setLastSmokeDiagnostics(String diagnostics) {
+        lastSmokeDiagnostics = diagnostics;
     }
 
     private static String formatSize(long bytes) {
@@ -78,6 +87,7 @@ public class JellyfinBootstrapper {
         installCancelled.set(false);
         activeUpdater = null;
         lastError = null;
+        lastSmokeDiagnostics = null;
     }
 
     public static void invalidateSymlinkCache() {
@@ -134,8 +144,9 @@ public class JellyfinBootstrapper {
     public static boolean reinstallRuntime(Context context, ProgressCallback callback) {
         synchronized (EXTRACT_LOCK) {
             AppPaths.init(context);
-            isInitializedCached = false;
+            isInitializedCached = null;
             lastError = null;
+            lastSmokeDiagnostics = null;
             if (callback != null) {
                 callback.onProgress("Preparing staged runtime reinstallation...", 0);
             }
@@ -370,6 +381,7 @@ public class JellyfinBootstrapper {
 
     private static boolean initializeInternal(Context context, ProgressCallback callback) {
         lastError = null;
+        lastSmokeDiagnostics = null;
         if (isInitialized(context)) {
             File networkXml = new File(AppPaths.getJellyfinConfigDir(), "network.xml");
             if (!networkXml.exists() || networkXml.length() == 0) {
@@ -400,6 +412,8 @@ public class JellyfinBootstrapper {
             if (restored) {
                 isInitializedCached = null;
                 symlinksVerified = false;
+                com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(context, AppPaths.getPrefixDir());
+                ensureNativeLibrarySymlinks();
                 Log.w(TAG, "Rolled back pending runtime upgrade to previous working runtime.");
             }
             return restored;
@@ -566,8 +580,17 @@ public class JellyfinBootstrapper {
             }
 
             if (!outcome.getSuccess()) {
+                if (outcome.getSmokeResult() != null) {
+                    setLastSmokeDiagnostics(outcome.getSmokeResult().getDiagnostics());
+                }
                 String err = outcome.getErrorMessage() != null ? outcome.getErrorMessage() : "Staged runtime installation failed.";
                 setLastError(err);
+                installInProgress = false;
+                isInitializedCached = null;
+                if (isInitialized(context)) {
+                    com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(context, AppPaths.getPrefixDir());
+                    ensureNativeLibrarySymlinks();
+                }
                 return false;
             }
 
@@ -628,8 +651,9 @@ public class JellyfinBootstrapper {
         synchronized (EXTRACT_LOCK) {
             installCancelled.set(false);
             installInProgress = true;
-            isInitializedCached = false;
+            isInitializedCached = null;
             lastError = null;
+            lastSmokeDiagnostics = null;
             RuntimeUpdater updater = new RuntimeUpdater();
             activeUpdater = updater;
             final ProgressCallback stagedCallback = (callback == null) ? null : (msg, pct) -> {
@@ -644,7 +668,16 @@ public class JellyfinBootstrapper {
                         stagedCallback != null ? stagedCallback::onProgress : null
                 );
                 if (!outcome.getSuccess()) {
+                    if (outcome.getSmokeResult() != null) {
+                        setLastSmokeDiagnostics(outcome.getSmokeResult().getDiagnostics());
+                    }
                     setLastError(outcome.getErrorMessage() != null ? outcome.getErrorMessage() : "Remote runtime update failed");
+                    installInProgress = false;
+                    isInitializedCached = null;
+                    if (isInitialized(context)) {
+                        com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(context, AppPaths.getPrefixDir());
+                        ensureNativeLibrarySymlinks();
+                    }
                     return false;
                 }
                 cleanupLegacyMarkers();

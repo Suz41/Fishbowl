@@ -49,11 +49,12 @@ object StagedInstall {
         val streamProvider: () -> InputStream
     )
 
-    data class InstallOutcome(
+    data class InstallOutcome @JvmOverloads constructor(
         val success: Boolean,
         val errorMessage: String? = null,
         val manifest: RuntimeManifest? = null,
-        val pendingVerification: Boolean = false
+        val pendingVerification: Boolean = false,
+        val smokeResult: ElfCheck.SmokeResult? = null
     )
 
     /**
@@ -362,9 +363,11 @@ object StagedInstall {
         val backupDir: File,
         val manifestBackupFile: File,
         val journalEntry: InstallJournal.Entry,
+        val previousJournalEntry: InstallJournal.Entry?,
         val startNs: Long,
         val lockRaf: RandomAccessFile?,
-        val fileLock: FileLock?
+        val fileLock: FileLock?,
+        @Volatile var swapped: Boolean = false
     )
 
     private val lastBeginError = ThreadLocal<String?>()
@@ -412,6 +415,11 @@ object StagedInstall {
 
         val tStart = System.nanoTime()
         InstallJournal.recoverIfNeeded(filesDir)
+        val previousEntry = InstallJournal.read(filesDir)?.takeIf {
+            it.phase == InstallJournal.Phase.PENDING_VERIFICATION &&
+                it.backupPath.isNotBlank() &&
+                InstallJournal.isPrefixHealthy(File(it.backupPath))
+        }
 
         val livePrefix = AppPaths.prefixDir
         val requiredFree = minRequiredBytes ?: if (livePrefix.exists()) UPGRADE_MIN_REQUIRED_BYTES else CLEAN_MIN_REQUIRED_BYTES
@@ -441,7 +449,16 @@ object StagedInstall {
             previousManifestPath = manifestBackup.absolutePath
         )
         InstallJournal.write(entry, filesDir)
-        return InstallTx(filesDir, livePrefix, stageDir, backupDir, manifestBackup, entry, tStart, lockRaf, fileLock)
+        return InstallTx(filesDir, livePrefix, stageDir, backupDir, manifestBackup, entry, previousEntry, tStart, lockRaf, fileLock)
+    }
+
+    private fun restoreOrClearJournalBeforeSwap(tx: InstallTx) {
+        val prev = tx.previousJournalEntry
+        if (prev != null && prev.backupPath.isNotBlank() && InstallJournal.isPrefixHealthy(File(prev.backupPath))) {
+            InstallJournal.write(prev, tx.filesDir)
+        } else {
+            InstallJournal.clear(tx.filesDir)
+        }
     }
 
     private fun releaseTransactionLock(tx: InstallTx) {
@@ -491,7 +508,7 @@ object StagedInstall {
             val err = "Staged runtime verification failed: ${binaryCheck.formatError()}"
             Log.e(TAG, err)
             InstallJournal.deleteRecursively(tx.stageDir)
-            InstallJournal.clear(tx.filesDir)
+            restoreOrClearJournalBeforeSwap(tx)
             callback?.onProgress(err, 0)
             return InstallOutcome(false, err)
         }
@@ -502,25 +519,27 @@ object StagedInstall {
                 val err = "Offline runtime bundle incomplete; missing: ${missing.joinToString(", ")}"
                 Log.e(TAG, err)
                 InstallJournal.deleteRecursively(tx.stageDir)
-                InstallJournal.clear(tx.filesDir)
+                restoreOrClearJournalBeforeSwap(tx)
                 callback?.onProgress(err, 0)
                 return InstallOutcome(false, err)
             }
         }
 
         var smokeMs = 0L
+        var smokeResult: ElfCheck.SmokeResult? = null
         if (runProcessSmokeCheck && isAndroidArm64Runtime()) {
             callback?.onProgress("Running binary smoke verification...", 92)
             val tSmoke0 = System.nanoTime()
-            val smoke = ElfCheck.runSmokeChecks(tx.stageDir, 10L, nativeLibDir)
+            val smoke = ElfCheck.runSmokeChecks(tx.stageDir, 10L, nativeLibDir, AppPaths.homeDir)
+            smokeResult = smoke
             smokeMs = (System.nanoTime() - tSmoke0) / 1_000_000L
             if (!smoke.success) {
                 val err = "Runtime smoke check failed (${smoke.message})"
-                Log.e(TAG, err)
+                Log.e(TAG, "$err\n${smoke.diagnostics}")
                 InstallJournal.deleteRecursively(tx.stageDir)
-                InstallJournal.clear(tx.filesDir)
+                restoreOrClearJournalBeforeSwap(tx)
                 callback?.onProgress(err, 0)
-                return InstallOutcome(false, err)
+                return InstallOutcome(false, err, smokeResult = smoke)
             }
         }
 
@@ -549,10 +568,11 @@ object StagedInstall {
                 Log.e(TAG, err)
                 InstallJournal.deleteRecursively(tx.stageDir)
                 runCatching { tx.manifestBackupFile.delete() }
-                InstallJournal.clear(tx.filesDir)
+                restoreOrClearJournalBeforeSwap(tx)
                 callback?.onProgress(err, 0)
-                return InstallOutcome(false, err)
+                return InstallOutcome(false, err, smokeResult = smokeResult)
             }
+            tx.swapped = true
         }
 
         if (!tx.stageDir.renameTo(tx.livePrefix)) {
@@ -563,10 +583,11 @@ object StagedInstall {
             InstallJournal.deleteRecursively(tx.stageDir)
             runCatching { tx.manifestBackupFile.delete() }
             InstallJournal.write(tx.journalEntry.copy(phase = InstallJournal.Phase.ROLLED_BACK), tx.filesDir)
-            InstallJournal.clear(tx.filesDir)
+            restoreOrClearJournalBeforeSwap(tx)
+            com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(nativeLibDir, tx.livePrefix)
             val err = "Atomic runtime swap failed; previous installation restored."
             callback?.onProgress(err, 0)
-            return InstallOutcome(false, err)
+            return InstallOutcome(false, err, smokeResult = smokeResult)
         }
 
         if (!ElfCheck.verifyCoreFilesExist(tx.livePrefix)) {
@@ -577,10 +598,11 @@ object StagedInstall {
             }
             runCatching { tx.manifestBackupFile.delete() }
             InstallJournal.write(tx.journalEntry.copy(phase = InstallJournal.Phase.ROLLED_BACK), tx.filesDir)
-            InstallJournal.clear(tx.filesDir)
+            restoreOrClearJournalBeforeSwap(tx)
+            com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(nativeLibDir, tx.livePrefix)
             val err = "Runtime swap validation failed; rolled back safely."
             callback?.onProgress(err, 0)
-            return InstallOutcome(false, err)
+            return InstallOutcome(false, err, smokeResult = smokeResult)
         }
         val swapMs = (System.nanoTime() - tSwap0) / 1_000_000L
 
@@ -617,7 +639,7 @@ object StagedInstall {
             if (deferCleanup) "Runtime staged; awaiting server readiness verification..." else "Runtime installation complete!",
             100
         )
-        return InstallOutcome(true, null, manifest, pendingVerification = deferCleanup)
+        return InstallOutcome(true, null, manifest, pendingVerification = deferCleanup, smokeResult = smokeResult)
     }
 
     private fun abortTransaction(tx: InstallTx, t: Throwable, callback: ProgressCallback?): InstallOutcome {
@@ -628,7 +650,11 @@ object StagedInstall {
             tx.backupDir.renameTo(tx.livePrefix)
         }
         runCatching { tx.manifestBackupFile.delete() }
-        InstallJournal.clear(tx.filesDir)
+        if (!tx.swapped) {
+            restoreOrClearJournalBeforeSwap(tx)
+        } else {
+            InstallJournal.clear(tx.filesDir)
+        }
         val err = "Bootstrap extraction failed: ${cause.message ?: cause.javaClass.simpleName}"
         callback?.onProgress(err, 0)
         return InstallOutcome(false, err)

@@ -118,6 +118,7 @@ public class JellyfinController {
                 return t;
             });
     private final AtomicInteger launchGeneration = new AtomicInteger(0);
+    private final java.util.concurrent.atomic.AtomicBoolean runtimeReplacementInProgress = new java.util.concurrent.atomic.AtomicBoolean(false);
     private ScheduledFuture<?> pendingRecoveryFuture;
     private ScheduledFuture<?> sustainedUptimeResetFuture;
     private volatile long runningSinceElapsedMs = 0L;
@@ -975,50 +976,81 @@ public class JellyfinController {
             final String failurePrefix,
             final RuntimeTask task) {
         setContext(context);
+        if (!runtimeReplacementInProgress.compareAndSet(false, true)) {
+            synchronized (this) {
+                appendLogLocked("Ignoring duplicate runtime replacement request — operation already in progress");
+            }
+            return;
+        }
+        final boolean wasActive;
         synchronized (this) {
+            wasActive = (currentState == State.RUNNING || currentState == State.STARTING);
             launchGeneration.incrementAndGet();
             cancelPendingRecoveryLocked();
         }
         executor.execute(() -> {
-            stopAndWait();
-            waitForPortRelease();
-            final Context appContext = context.getApplicationContext();
-            BackupRestoreManager.createPreOperationBackupBlocking(appContext, logPrefix);
-            synchronized (JellyfinController.this) {
-                stopRequested = false;
-                lastError = null;
-                startupStartTimeMs = System.currentTimeMillis();
-                startupRequestNano = System.nanoTime();
-                benchQueueWaitMs = 0L;
-                benchRuntimeValidateMs = 0L;
-                // Runtime replacement must not reuse a clean signature from the old runtime.
-                clearCleanDbSignature(appContext);
-                setStateLocked(State.INITIALIZING);
-                appendLogLocked(startLog);
-            }
-            JellyfinServerService.ensureForeground(appContext);
-            long runtimeTaskStart = System.nanoTime();
-            boolean ok = task.run(appContext, (msg, pct) -> {
+            try {
+                stopAndWait();
+                waitForPortRelease();
+                final Context appContext = context.getApplicationContext();
+                BackupRestoreManager.createPreOperationBackupBlocking(appContext, logPrefix);
                 synchronized (JellyfinController.this) {
-                    bootstrapProgressMessage = msg;
-                    bootstrapProgressPercent = pct;
-                    appendLogLocked("[" + logPrefix + " " + pct + "%] " + msg);
+                    stopRequested = false;
+                    lastError = null;
+                    startupStartTimeMs = System.currentTimeMillis();
+                    startupRequestNano = System.nanoTime();
+                    benchQueueWaitMs = 0L;
+                    benchRuntimeValidateMs = 0L;
+                    // Runtime replacement must not reuse a clean signature from the old runtime.
+                    clearCleanDbSignature(appContext);
+                    setStateLocked(State.INITIALIZING);
+                    appendLogLocked(startLog);
                 }
-                notifyBootstrapProgress(msg, pct);
-            });
-            benchRuntimeValidateMs = elapsedMsSince(runtimeTaskStart);
-            if (!ok) {
-                synchronized (JellyfinController.this) {
+                JellyfinServerService.ensureForeground(appContext);
+                long runtimeTaskStart = System.nanoTime();
+                boolean ok = task.run(appContext, (msg, pct) -> {
+                    synchronized (JellyfinController.this) {
+                        bootstrapProgressMessage = msg;
+                        bootstrapProgressPercent = pct;
+                        appendLogLocked("[" + logPrefix + " " + pct + "%] " + msg);
+                    }
+                    notifyBootstrapProgress(msg, pct);
+                });
+                benchRuntimeValidateMs = elapsedMsSince(runtimeTaskStart);
+                if (!ok) {
                     String detail = JellyfinBootstrapper.getLastError();
-                    lastError = (detail != null && !detail.isEmpty())
-                            ? failurePrefix + " — " + detail
-                            : failurePrefix;
-                    appendLogLocked("ERROR: " + lastError);
-                    setStateLocked(State.FAILED);
+                    String smokeDiag = JellyfinBootstrapper.getLastSmokeDiagnostics();
+                    boolean previousHealthy = JellyfinBootstrapper.isInitialized(appContext);
+                    synchronized (JellyfinController.this) {
+                        lastError = (detail != null && !detail.isEmpty())
+                                ? failurePrefix + " — " + detail
+                                : failurePrefix;
+                        appendLogLocked("ERROR: " + lastError);
+                        if (smokeDiag != null && !smokeDiag.isEmpty()) {
+                            appendLogLocked("Smoke diagnostics: " + smokeDiag.replace('\n', ' '));
+                        }
+                        if (previousHealthy) {
+                            appendLogLocked("Previous verified runtime remained intact; symlinks refreshed.");
+                        }
+                    }
+                    if (previousHealthy && wasActive && !stopRequested) {
+                        com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(appContext, AppPaths.getPrefixDir());
+                        JellyfinBootstrapper.ensureNativeLibrarySymlinks();
+                        synchronized (JellyfinController.this) {
+                            appendLogLocked("Restarting previous verified runtime after failed " + logPrefix + "...");
+                        }
+                        launchServer(appContext);
+                        return;
+                    }
+                    synchronized (JellyfinController.this) {
+                        setStateLocked(State.FAILED);
+                    }
+                    return;
                 }
-                return;
+                launchServer(appContext);
+            } finally {
+                runtimeReplacementInProgress.set(false);
             }
-            launchServer(appContext);
         });
     }
 

@@ -249,8 +249,12 @@ class AboutScreen(
             initialized -> {
                 badgeTv?.text = "VERIFIED"
                 badgeTv?.setTextColor(0xFF22C55E.toInt())
-                statusTv.text = "Runtime binaries are verified in application storage."
-                statusTv.setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                statusTv.text = if (!lastErr.isNullOrEmpty()) {
+                    "Previous runtime verified and preserved.\nLast operation error: $lastErr"
+                } else {
+                    "Runtime binaries are verified in application storage."
+                }
+                statusTv.setTextColor(if (!lastErr.isNullOrEmpty()) 0xFFFACC15.toInt() else UiStyle.COLOR_SECONDARY_TEXT)
                 checklist?.visibility = View.VISIBLE
                 val info = cachedRuntimeInfo
                 val jfBadge = when {
