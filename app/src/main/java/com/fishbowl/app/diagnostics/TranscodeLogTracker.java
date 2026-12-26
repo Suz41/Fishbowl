@@ -429,6 +429,10 @@ public final class TranscodeLogTracker {
         DiagnosticHistory.put(obj, "hwaccel", hwaccel.isEmpty() ? "none" : hwaccel);
         DiagnosticHistory.put(obj, "audioChannels", emptyToNull(audioChannels));
         DiagnosticHistory.put(obj, "audioBitrate", emptyToNull(audioBitrate));
+        String audioWarn = detectLowMultichannelAudioBitrateWarning(acodec, audioChannels, audioBitrate);
+        if (!audioWarn.isEmpty()) {
+            DiagnosticHistory.put(obj, "audioQualityWarning", audioWarn);
+        }
         DiagnosticHistory.put(obj, "videoBitrate", emptyToNull(videoBitrate));
         DiagnosticHistory.put(obj, "outputFormat", emptyToNull(outputFormat));
         DiagnosticHistory.put(obj, "segmentType", emptyToNull(segmentType));
@@ -960,6 +964,36 @@ public final class TranscodeLogTracker {
             } catch (NumberFormatException ignored) {}
         }
         return out;
+    }
+
+    /**
+     * Flags starved multichannel audio encodes (for example ac3 5.1 at 128 kbps caused by
+     * very low client bitrate caps) without overriding client profiles or forcing downmixing.
+     */
+    static String detectLowMultichannelAudioBitrateWarning(String acodec, String audioChannels, String audioBitrate) {
+        if (acodec == null || audioChannels == null || audioBitrate == null) return "";
+        String ac = acodec.trim().toLowerCase(Locale.US);
+        if (!"ac3".equals(ac) && !"eac3".equals(ac) && !"aac".equals(ac)) return "";
+        int ch;
+        try { ch = Integer.parseInt(audioChannels.trim()); }
+        catch (NumberFormatException e) { return ""; }
+        if (ch < 6) return "";
+        int kbps = parseBitrateKbps(audioBitrate);
+        if (kbps <= 0) return "";
+        if ("ac3".equals(ac) && kbps < 192) return "ac3_multichannel_below_192kbps";
+        if (("eac3".equals(ac) || "aac".equals(ac)) && kbps < 160) return ac + "_multichannel_below_160kbps";
+        return "";
+    }
+
+    private static int parseBitrateKbps(String raw) {
+        String s = raw.trim().toLowerCase(Locale.US);
+        try {
+            if (s.endsWith("k")) return Integer.parseInt(s.substring(0, s.length() - 1));
+            long bps = Long.parseLong(s);
+            return bps >= 1000L ? (int) (bps / 1000L) : (int) bps;
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private static String formatBitrate(String raw) {

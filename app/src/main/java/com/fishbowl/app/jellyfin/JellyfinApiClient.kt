@@ -2231,6 +2231,62 @@ object JellyfinApiClient {
         )
     }
 
+    /**
+     * Patches only Jellyfin's native transcoding throttle fields so all other encoding fields
+     * (hardware mode, CRF, tone mapping, fonts, queues, extensions) stay untouched.
+     */
+    @JvmStatic
+    fun patchEncodingJsonForThrottling(
+        currentJson: JSONObject,
+        enableThrottling: Boolean,
+        throttleDelaySeconds: Int
+    ): JSONObject {
+        val patched = JSONObject(currentJson.toString())
+        patched.put("EnableThrottling", enableThrottling)
+        patched.put("ThrottleDelaySeconds", throttleDelaySeconds.coerceIn(30, 600))
+        return patched
+    }
+
+    /** Applies Jellyfin's native throttling controls live via GET -> patch -> POST -> GET. */
+    @JvmStatic
+    fun applyLiveThrottlingMode(
+        context: Context?,
+        enableThrottling: Boolean,
+        throttleDelaySeconds: Int
+    ): ApiResult<Boolean> {
+        val safeDelay = throttleDelaySeconds.coerceIn(30, 600)
+        val current = getEncodingConfiguration(context)
+        if (!current.success || current.data == null) {
+            return ApiResult(false, current.statusCode, current.authStatus, false,
+                current.errorMessage.ifEmpty { "Could not read live encoding config." })
+        }
+        val curEnabled = current.data.optBoolean("EnableThrottling", false)
+        val curDelay = current.data.optInt("ThrottleDelaySeconds", 180)
+        if (curEnabled == enableThrottling && curDelay == safeDelay) {
+            return ApiResult(true, current.statusCode, AuthStatus.READY, true)
+        }
+        val patched = patchEncodingJsonForThrottling(current.data, enableThrottling, safeDelay)
+        val post = executeAuthenticated(
+            context, "POST", "/System/Configuration/encoding", patched.toString()
+        ) { true }
+        if (!post.success) {
+            return ApiResult(false, post.statusCode, post.authStatus, false,
+                post.errorMessage.ifEmpty { "Failed to apply live throttling config." })
+        }
+        val verify = getEncodingConfiguration(context)
+        if (!verify.success || verify.data == null) {
+            return ApiResult(false, verify.statusCode, verify.authStatus, false,
+                verify.errorMessage.ifEmpty { "Live throttling config readback failed." })
+        }
+        val matched = verify.data.optBoolean("EnableThrottling", !enableThrottling) == enableThrottling
+            && verify.data.optInt("ThrottleDelaySeconds", -1) == safeDelay
+        return if (matched) {
+            ApiResult(true, verify.statusCode, AuthStatus.READY, true)
+        } else {
+            ApiResult(false, verify.statusCode, AuthStatus.FAILED, false, "Throttling readback mismatch")
+        }
+    }
+
     private fun <T> executeAuthenticated(
         context: Context?,
         method: String,

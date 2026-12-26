@@ -255,4 +255,29 @@ public class JellyfinEncodingConfigTest {
         // Input object must remain unmutated.
         assertEquals("mediacodec", input.getString("HardwareAccelerationType"));
     }
+
+    @Test
+    public void patchEncodingJsonForThrottlingPreservesHardwareAndClampsDelay() throws Exception {
+        org.json.JSONObject input = new org.json.JSONObject()
+                .put("HardwareAccelerationType", "mediacodec")
+                .put("EnableHardwareEncoding", true)
+                .put("AllowHevcEncoding", true)
+                .put("EnableThrottling", false)
+                .put("ThrottleDelaySeconds", 180)
+                .put("H264Crf", 23);
+
+        org.json.JSONObject on = com.fishbowl.app.jellyfin.JellyfinApiClient
+                .patchEncodingJsonForThrottling(input, true, 10);
+        assertTrue(on.getBoolean("EnableThrottling"));
+        assertEquals(30, on.getInt("ThrottleDelaySeconds"));
+        assertEquals("mediacodec", on.getString("HardwareAccelerationType"));
+        assertTrue(on.getBoolean("EnableHardwareEncoding"));
+        assertEquals(23, on.getInt("H264Crf"));
+        assertFalse(input.getBoolean("EnableThrottling"));
+
+        org.json.JSONObject clampedHigh = com.fishbowl.app.jellyfin.JellyfinApiClient
+                .patchEncodingJsonForThrottling(on, false, 9999);
+        assertFalse(clampedHigh.getBoolean("EnableThrottling"));
+        assertEquals(600, clampedHigh.getInt("ThrottleDelaySeconds"));
+    }
 }
