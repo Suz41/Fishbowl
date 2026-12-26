@@ -134,7 +134,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
         // Enable responsive mobile viewport: respects <meta name="viewport" content="width=device-width">
@@ -206,8 +206,12 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
             @Override 
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { 
                 if (request == null || request.getUrl() == null) return false;
+                String scheme = request.getUrl().getScheme();
+                if (scheme != null && !"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                    return true;
+                }
                 String host = request.getUrl().getHost();
-                if (!isLocalOrLanHost(host)) {
+                if (host == null || host.isEmpty() || !isLocalOrLanHost(host)) {
                     try {
                         Intent browserIntent = new Intent(Intent.ACTION_VIEW, request.getUrl());
                         startActivity(browserIntent);
@@ -263,8 +267,15 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                lastMainFrameUrl = url != null ? url : "";
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                lastMainFrameUrl = url != null ? url : "";
                 // Guarantee responsive mobile viewport for any UI missing meta tag
                 view.evaluateJavascript(
                     "(function() {" +
@@ -406,7 +417,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
     }
 
     private boolean isLocalOrLanHost(String host) {
-        if (host == null || host.isEmpty()) return true;
+        if (host == null || host.isEmpty()) return false;
         if ("127.0.0.1".equals(host) || "localhost".equals(host)) return true;
 
         try {
@@ -622,10 +633,12 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
         super.onDestroy();
     }
 
+    private volatile String lastMainFrameUrl = "";
+
     public class FishbowlWebBridge {
         @android.webkit.JavascriptInterface
         public void notifyPasswordChanged(String username, String password) {
-            String currentUrl = (web != null) ? web.getUrl() : null;
+            String currentUrl = lastMainFrameUrl;
             if (!isLocalServiceUrl(currentUrl)) {
                 Log.w(TAG, "Rejected unauthorized FishbowlWebBridge call from origin: " + currentUrl);
                 return;
@@ -650,12 +663,16 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
         if (url == null || url.isEmpty()) return false;
         try {
             android.net.Uri uri = android.net.Uri.parse(url);
+            String scheme = uri.getScheme();
             String host = uri.getHost();
             int port = uri.getPort();
+            if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                return false;
+            }
             if (host == null) return false;
-            boolean isLocal = "127.0.0.1".equals(host) || "localhost".equals(host) || isLocalOrLanHost(host);
-            boolean isAllowedPort = (port == 8096);
-            return isLocal && isAllowedPort;
+            // Restrict password-sync bridge strictly to loopback Jellyfin, never arbitrary LAN hosts.
+            boolean isLoopback = "127.0.0.1".equals(host) || "localhost".equals(host);
+            return isLoopback && port == 8096;
         } catch (Throwable t) {
             return false;
         }

@@ -362,15 +362,20 @@ public final class PasswordResetManager {
                 if (processedPins.contains(pin)) {
                     return;
                 }
+                if (processedPins.size() >= 64) {
+                    processedPins.clear();
+                }
                 processedPins.add(pin);
             }
 
             Log.i(TAG, "Active Jellyfin Password Reset PIN detected for user: " + userName);
 
             // 1. Write PIN to app-private filesDir/password_resets/jellyfin_password_reset_pin.txt
+            String safeUserFilePart = userName.replaceAll("[^A-Za-z0-9._-]", "_");
+            if (safeUserFilePart.isEmpty()) safeUserFilePart = "user";
             File passwordDir = getPasswordDirectory();
             File pinTextFile = new File(passwordDir, "jellyfin_password_reset_pin.txt");
-            File userPinTextFile = new File(passwordDir, "jellyfin_password_reset_" + userName + ".txt");
+            File userPinTextFile = new File(passwordDir, "jellyfin_password_reset_" + safeUserFilePart + ".txt");
 
             String content = "==================================================\n"
                     + "Fishbowl Jellyfin Password Reset PIN\n"
@@ -550,7 +555,7 @@ public final class PasswordResetManager {
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(detailedText))
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setCategory(NotificationCompat.CATEGORY_ALARM)
-                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                     .setAutoCancel(true)
                     .setTimeoutAfter(EXPIRATION_DURATION_MS)
                     .setContentIntent(activityPendingIntent)

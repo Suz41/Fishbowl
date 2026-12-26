@@ -29,9 +29,14 @@ public class CopyPinReceiver extends BroadcastReceiver {
             ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
                 ClipData clip = ClipData.newPlainText("Jellyfin Password Reset PIN", pin.trim());
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    android.os.PersistableBundle extras = new android.os.PersistableBundle();
+                    extras.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true);
+                    clip.getDescription().setExtras(extras);
+                }
                 cm.setPrimaryClip(clip);
             }
-            Toast.makeText(context, "Password Reset PIN copied: " + pin.trim(), Toast.LENGTH_LONG).show();
+            Toast.makeText(context, "Password Reset PIN copied to clipboard.", Toast.LENGTH_SHORT).show();
         }
 
         // Cancel the notification once copied

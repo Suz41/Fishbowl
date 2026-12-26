@@ -1611,10 +1611,19 @@ public final class BackupRestoreManager {
     public static void unzip(InputStream is, File targetDir) throws Exception {
         byte[] buffer = new byte[16384];
         String targetCanonical = targetDir.getCanonicalPath();
+        int entryCount = 0;
+        long totalExtractedBytes = 0L;
+        final int maxEntries = 20_000;
+        final long maxTotalBytes = 512L * 1024L * 1024L;
+        final long maxSingleEntryBytes = 64L * 1024L * 1024L;
 
         try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(is, 32768))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
+                entryCount++;
+                if (entryCount > maxEntries) {
+                    throw new SecurityException("Backup archive exceeds maximum entry count.");
+                }
                 String name = entry.getName();
                 if (name == null || name.startsWith("/") || name.startsWith("\\") || name.contains("..")) {
                     throw new SecurityException("Malicious zip entry path detected: " + name);
@@ -1631,9 +1640,15 @@ public final class BackupRestoreManager {
                 } else {
                     File parent = file.getParentFile();
                     if (parent != null && !parent.exists()) parent.mkdirs();
+                    long entryBytes = 0L;
                     try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(file), 32768)) {
                         int count;
                         while ((count = zis.read(buffer)) != -1) {
+                            entryBytes += count;
+                            totalExtractedBytes += count;
+                            if (entryBytes > maxSingleEntryBytes || totalExtractedBytes > maxTotalBytes) {
+                                throw new SecurityException("Backup archive exceeds safe extraction size limits.");
+                            }
                             bos.write(buffer, 0, count);
                         }
                     }

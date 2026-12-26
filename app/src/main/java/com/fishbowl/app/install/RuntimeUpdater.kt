@@ -85,7 +85,13 @@ class RuntimeUpdater @JvmOverloads constructor(
         if (!cacheRoot.exists() && !cacheRoot.mkdirs()) {
             return StagedInstall.InstallOutcome(false, "Cannot create runtime update cache directory")
         }
+        if (!pkg.assetName.matches(Regex("^[A-Za-z0-9._-]+$"))) {
+            return StagedInstall.InstallOutcome(false, "Rejected unsafe runtime asset name")
+        }
         val targetArchive = File(cacheRoot, pkg.assetName)
+        if (targetArchive.canonicalFile.parentFile != cacheRoot.canonicalFile) {
+            return StagedInstall.InstallOutcome(false, "Rejected runtime asset path outside cache directory")
+        }
 
         return try {
             callback?.onProgress("Checking runtime checksum...", 2)

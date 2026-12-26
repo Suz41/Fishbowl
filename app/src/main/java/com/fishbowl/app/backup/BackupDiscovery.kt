@@ -125,8 +125,19 @@ object BackupDiscovery {
         val buf = ByteArray(8192)
 
         ZipInputStream(BufferedInputStream(rawStream, 32768)).use { zis ->
+            var entryCount = 0
+            var drainedBytes = 0L
+            val maxEntries = 20_000
+            val maxDrainedBytes = 512L * 1024L * 1024L
             while (true) {
                 val entry = zis.nextEntry ?: break
+                entryCount++
+                if (entryCount > maxEntries) {
+                    return invalidInspection(
+                        name, sizeBytes, fallbackTimeMs, file, contentUri, isSafSource,
+                        "Archive exceeds maximum entry count"
+                    )
+                }
                 val entryName = entry.name.orEmpty()
                 if (entryName.startsWith("/") || entryName.startsWith("\\") || entryName.contains("..")) {
                     return invalidInspection(
@@ -150,8 +161,16 @@ object BackupDiscovery {
                     }
                     metaJsonText = String(baos.toByteArray(), StandardCharsets.UTF_8)
                 } else if (!entry.isDirectory) {
-                    while (zis.read(buf) > 0) {
-                        // Drain bytes to validate CRC32 per zip entry
+                    while (true) {
+                        val read = zis.read(buf)
+                        if (read <= 0) break
+                        drainedBytes += read
+                        if (drainedBytes > maxDrainedBytes) {
+                            return invalidInspection(
+                                name, sizeBytes, fallbackTimeMs, file, contentUri, isSafSource,
+                                "Archive exceeds safe uncompressed size limit"
+                            )
+                        }
                     }
                 }
                 zis.closeEntry()

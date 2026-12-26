@@ -282,6 +282,9 @@ object Archives {
                 while (name.startsWith("./") || name.startsWith("/")) {
                     name = if (name.startsWith("./")) name.substring(2) else name.substring(1)
                 }
+                while (name.endsWith("/")) {
+                    name = name.substring(0, name.length - 1)
+                }
                 if (name.isEmpty() || name == ".") continue
                 if (hasTraversalSegment(name)) {
                     throw SecurityException("Zip slip detected in archive entry: $name")
@@ -318,6 +321,9 @@ object Archives {
                     if (!destStartedEmpty || alreadySeen || targetFile.exists()) {
                         if (targetFile.exists() || isSymbolicLinkCompat(targetFile)) {
                             deleteEntry(targetFile)
+                            // Invalidate cached dir entries so subsequent writes re-verify canonical path.
+                            val prefix = targetFile.path + File.separator
+                            createdDirs.removeAll { it == targetFile.path || it.startsWith(prefix) }
                         }
                     }
                     var linkTarget = entry.linkName
@@ -363,10 +369,10 @@ object Archives {
                             totalPayloadBytes += count
                         }
                     }
-                    val mode = entry.mode
-                    // Skip redundant chmod syscalls on non-executable plain files; always apply execute/special bits
-                    if (mode != 0 && ((mode and 0x49) != 0 || (mode and 0xE00) != 0)) {
-                        posixOps.chmod(targetFile.getAbsolutePath(), mode)
+                    val safeMode = entry.mode and 0x1ED // rwxr-xr-x mask: strips setuid/setgid/sticky/world-write
+                    // Skip redundant chmod syscalls on non-executable plain files; always apply execute bits
+                    if (safeMode != 0 && (safeMode and 0x49) != 0) {
+                        posixOps.chmod(targetFile.getAbsolutePath(), safeMode)
                     }
                 }
 

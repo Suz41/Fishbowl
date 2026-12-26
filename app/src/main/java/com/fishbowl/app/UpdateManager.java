@@ -323,12 +323,13 @@ public final class UpdateManager {
                             }
                         }
 
-                        // Match checksum for the chosen APK
+                        // Match checksum strictly for the chosen APK asset
                         if (!bestApkName.isEmpty()) {
+                            String exactShaName = bestApkName + ".sha256";
                             for (int i = 0; i < assets.length(); i++) {
                                 JSONObject asset = assets.getJSONObject(i);
                                 String name = asset.optString("name", "");
-                                if (name.equals(bestApkName + ".sha256") || name.endsWith(".apk.sha256") || name.endsWith(".sha256")) {
+                                if (name.equals(exactShaName)) {
                                     checksumUrl = asset.optString("browser_download_url", "");
                                     break;
                                 }
@@ -595,50 +596,60 @@ public final class UpdateManager {
             return;
         }
 
-        // 1. SHA-256 Checksum Verification (if available)
+        // 1. Fail-closed SHA-256 Checksum Verification
         String expectedHash = "";
-        if (!sha256Url.isEmpty()) {
-            HttpURLConnection conn = null;
-            try {
-                URL url = new URL(sha256Url);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(10000);
-                conn.setRequestMethod("GET");
-                if (conn.getResponseCode() == 200) {
-                    BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+        if (sha256Url == null || sha256Url.isEmpty() || !sha256Url.toLowerCase(Locale.ROOT).startsWith("https://")) {
+            Log.e(TAG, "Rejecting APK update without HTTPS SHA-256 checksum URL.");
+            if (downloadedApkFile != null && downloadedApkFile.exists()) downloadedApkFile.delete();
+            notifyStateChanged(State.VERIFICATION_FAILED);
+            return;
+        }
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(sha256Url);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setRequestMethod("GET");
+            if (conn.getResponseCode() == 200) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
                     String line = reader.readLine();
                     if (line != null) {
-                        expectedHash = line.split("\\s+")[0].trim().toLowerCase();
+                        expectedHash = line.split("\\s+")[0].trim().toLowerCase(Locale.ROOT);
                     }
-                    reader.close();
                 }
-            } catch (Exception e) {
-                Log.w(TAG, "Could not fetch expected sha256 checksum", e);
-            } finally {
-                if (conn != null) conn.disconnect();
             }
+        } catch (Exception e) {
+            Log.w(TAG, "Could not fetch expected sha256 checksum", e);
+        } finally {
+            if (conn != null) conn.disconnect();
         }
 
-        if (!expectedHash.isEmpty()) {
-            String calculatedHash = calculateSHA256(downloadedApkFile);
-            if (calculatedHash == null || !calculatedHash.equalsIgnoreCase(expectedHash)) {
-                Log.e(TAG, "Checksum verification failed: expected=" + expectedHash + ", got=" + calculatedHash);
-                if (downloadedApkFile != null && downloadedApkFile.exists()) {
-                    downloadedApkFile.delete();
-                }
-                notifyStateChanged(State.VERIFICATION_FAILED);
-                return;
-            }
-            Log.i(TAG, "Checksum SHA-256 verification succeeded.");
+        if (!expectedHash.matches("[0-9a-f]{64}")) {
+            Log.e(TAG, "Rejecting APK update: missing or invalid expected SHA-256 checksum.");
+            if (downloadedApkFile != null && downloadedApkFile.exists()) downloadedApkFile.delete();
+            notifyStateChanged(State.VERIFICATION_FAILED);
+            return;
         }
+        String calculatedHash = calculateSHA256(downloadedApkFile);
+        if (calculatedHash == null || !calculatedHash.equalsIgnoreCase(expectedHash)) {
+            Log.e(TAG, "Checksum verification failed: expected=" + expectedHash + ", got=" + calculatedHash);
+            if (downloadedApkFile != null && downloadedApkFile.exists()) {
+                downloadedApkFile.delete();
+            }
+            notifyStateChanged(State.VERIFICATION_FAILED);
+            return;
+        }
+        Log.i(TAG, "Checksum SHA-256 verification succeeded.");
 
         // 2. Structural & Cryptographic Package Verification
         try {
             PackageManager pm = context.getPackageManager();
+            int archiveFlags = (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
+                    ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES)
+                    | PackageManager.GET_ACTIVITIES;
             PackageInfo archiveInfo = pm.getPackageArchiveInfo(
-                    downloadedApkFile.getAbsolutePath(),
-                    PackageManager.GET_SIGNATURES | PackageManager.GET_ACTIVITIES);
+                    downloadedApkFile.getAbsolutePath(), archiveFlags);
 
             if (archiveInfo == null || archiveInfo.packageName == null) {
                 Log.e(TAG, "Package archive info could not be parsed from downloaded APK");
@@ -665,29 +676,45 @@ public final class UpdateManager {
                 return;
             }
 
-            // Verify signature compatibility with currently installed package
+            // Fail-closed signature compatibility check with currently installed package
             try {
-                PackageInfo currentInfo = pm.getPackageInfo(currentPkg, PackageManager.GET_SIGNATURES);
-                if (currentInfo.signatures != null && currentInfo.signatures.length > 0 &&
-                        archiveInfo.signatures != null && archiveInfo.signatures.length > 0) {
-                    boolean sigMatch = false;
-                    for (android.content.pm.Signature curSig : currentInfo.signatures) {
-                        for (android.content.pm.Signature archSig : archiveInfo.signatures) {
-                            if (curSig.equals(archSig)) {
-                                sigMatch = true;
-                                break;
-                            }
-                        }
-                        if (sigMatch) break;
-                    }
-                    if (!sigMatch) {
-                        Log.e(TAG, "APK signature mismatch with currently installed certificate");
-                        if (downloadedApkFile.exists()) downloadedApkFile.delete();
-                        notifyStateChanged(State.VERIFICATION_FAILED);
-                        return;
-                    }
+                int currentFlags = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
+                        ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+                PackageInfo currentInfo = pm.getPackageInfo(currentPkg, currentFlags);
+                android.content.pm.Signature[] curSigs = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
+                        ? (currentInfo.signingInfo != null ? currentInfo.signingInfo.getApkContentsSigners() : null)
+                        : currentInfo.signatures;
+                android.content.pm.Signature[] archSigs = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
+                        ? (archiveInfo.signingInfo != null ? archiveInfo.signingInfo.getApkContentsSigners() : null)
+                        : archiveInfo.signatures;
+                if (curSigs == null || curSigs.length == 0 || archSigs == null || archSigs.length == 0) {
+                    Log.e(TAG, "Rejecting APK update: missing signing certificate metadata.");
+                    if (downloadedApkFile.exists()) downloadedApkFile.delete();
+                    notifyStateChanged(State.VERIFICATION_FAILED);
+                    return;
                 }
-            } catch (PackageManager.NameNotFoundException ignored) {}
+                boolean sigMatch = false;
+                for (android.content.pm.Signature curSig : curSigs) {
+                    for (android.content.pm.Signature archSig : archSigs) {
+                        if (curSig.equals(archSig)) {
+                            sigMatch = true;
+                            break;
+                        }
+                    }
+                    if (sigMatch) break;
+                }
+                if (!sigMatch) {
+                    Log.e(TAG, "APK signature mismatch with currently installed certificate");
+                    if (downloadedApkFile.exists()) downloadedApkFile.delete();
+                    notifyStateChanged(State.VERIFICATION_FAILED);
+                    return;
+                }
+            } catch (PackageManager.NameNotFoundException e) {
+                Log.e(TAG, "Cannot verify installed package certificate", e);
+                if (downloadedApkFile.exists()) downloadedApkFile.delete();
+                notifyStateChanged(State.VERIFICATION_FAILED);
+                return;
+            }
 
             Log.i(TAG, "Package archive structural, identity, and signature verification succeeded for " + archiveInfo.packageName);
             BackupRestoreManager.createPreOperationBackupBlocking(context.getApplicationContext(), "ApkOta");
