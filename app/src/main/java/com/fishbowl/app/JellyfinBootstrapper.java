@@ -84,6 +84,10 @@ public class JellyfinBootstrapper {
         symlinksVerified = false;
     }
 
+    public static boolean isInstallInProgress() {
+        return installInProgress;
+    }
+
     public static void cancelOngoingInstall() {
         installCancelled.set(true);
         RuntimeUpdater updater = activeUpdater;
@@ -446,6 +450,12 @@ public class JellyfinBootstrapper {
             }
         }
 
+        // Defer emitting 100% until installInProgress clears and isInitializedCached is updated,
+        // preventing SetupScreen from reopening in a false uninitialized state.
+        final ProgressCallback stagedCallback = (callback == null) ? null : (msg, pct) -> {
+            if (pct >= 100) return;
+            callback.onProgress(msg, pct);
+        };
         try {
             if (context == null) {
                 setLastError("Missing Android context for runtime installation");
@@ -500,7 +510,7 @@ public class JellyfinBootstrapper {
                         true,
                         Archives.DefaultPosixOps.INSTANCE,
                         stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
-                        callback != null ? callback::onProgress : null,
+                        stagedCallback != null ? stagedCallback::onProgress : null,
                         () -> installCancelled.get(),
                         true
                 );
@@ -546,7 +556,7 @@ public class JellyfinBootstrapper {
                         true,
                         Archives.DefaultPosixOps.INSTANCE,
                         stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
-                        callback != null ? callback::onProgress : null,
+                        stagedCallback != null ? stagedCallback::onProgress : null,
                         compressedBytes,
                         null,
                         () -> installCancelled.get(),
@@ -566,6 +576,14 @@ public class JellyfinBootstrapper {
             symlinksVerified = false;
             installInProgress = false;
             ensureNetworkConfig(context);
+            if (callback != null) {
+                callback.onProgress(
+                        outcome.getPendingVerification()
+                                ? "Runtime staged; awaiting server readiness verification..."
+                                : "Runtime installation complete!",
+                        100
+                );
+            }
             Log.i(TAG, "Jellyfin staged environment committed successfully (" + installedLayoutLabel + ", "
                     + (outcome.getManifest() != null ? outcome.getManifest().getEntryCount() : 0) + " entries)!");
             return true;
@@ -614,12 +632,16 @@ public class JellyfinBootstrapper {
             lastError = null;
             RuntimeUpdater updater = new RuntimeUpdater();
             activeUpdater = updater;
+            final ProgressCallback stagedCallback = (callback == null) ? null : (msg, pct) -> {
+                if (pct >= 100) return;
+                callback.onProgress(msg, pct);
+            };
             try {
                 StagedInstall.InstallOutcome outcome = updater.downloadAndInstall(
                         context,
                         pkg,
                         stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
-                        callback != null ? callback::onProgress : null
+                        stagedCallback != null ? stagedCallback::onProgress : null
                 );
                 if (!outcome.getSuccess()) {
                     setLastError(outcome.getErrorMessage() != null ? outcome.getErrorMessage() : "Remote runtime update failed");
@@ -627,8 +649,17 @@ public class JellyfinBootstrapper {
                 }
                 cleanupLegacyMarkers();
                 isInitializedCached = true;
+                symlinksVerified = false;
                 installInProgress = false;
                 ensureNetworkConfig(context);
+                if (callback != null) {
+                    callback.onProgress(
+                            outcome.getPendingVerification()
+                                    ? "Runtime update staged; awaiting server readiness verification..."
+                                    : "Runtime update complete!",
+                            100
+                    );
+                }
                 return true;
             } finally {
                 installInProgress = false;

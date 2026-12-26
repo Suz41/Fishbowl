@@ -535,12 +535,13 @@ class SetupScreen(
 
     fun updateProgress(message: String, percent: Int, onCompletedCallback: Runnable) {
         val overlay = rootView ?: return
-        if (!isVisible() && !JellyfinBootstrapper.isInitialized(activity)) {
+        val clamped = percent.coerceIn(0, 100)
+        // Never pop the overlay open solely for an error/0% callback when an existing runtime is healthy.
+        if (!isVisible() && clamped in 1..99 && !JellyfinBootstrapper.isInitialized(activity)) {
             overlay.visibility = View.VISIBLE
             onChromeVisibilityChanged.onChanged(true)
             overlay.bringToFront()
         }
-        val clamped = percent.coerceIn(0, 100)
         if (clamped >= 100) {
             stopAnimations()
             showHero("logo")
@@ -550,12 +551,16 @@ class SetupScreen(
             setPrimaryButtonEnabled("CONTINUE") { hide(manualClose = true) }
 
             overlay.postDelayed({
-                if (JellyfinBootstrapper.isInitialized(activity)) {
+                if (!JellyfinBootstrapper.isInstallInProgress() && JellyfinBootstrapper.isInitialized(activity)) {
                     hide(manualClose = true)
                 }
                 onCompletedCallback.run()
             }, 600)
         } else if (clamped <= 0) {
+            if (!JellyfinBootstrapper.getLastError().isNullOrEmpty()) {
+                renderState()
+                return
+            }
             stopAnimations()
             showHero("logo")
             logoHeroTitle?.text = "FISHBOWL"

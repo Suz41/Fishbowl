@@ -729,11 +729,18 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 !prevAnchor.isPaused &&
                 !isPaused
             ) {
+                val prevElapsedMs = (nowMs - prevAnchor.anchorElapsedMs).coerceAtLeast(0L)
                 val predictedTicks = prevAnchor.baseTicks +
-                    ((nowMs - prevAnchor.anchorElapsedMs).coerceAtLeast(0L) * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
-                // Keep smooth forward clock when Jellyfin Web sends slightly stale ticks (within 3s).
-                if (kotlin.math.abs(pb.positionTicks - predictedTicks) <= 3L * HomeJellyfinFormatter.TICKS_PER_SECOND) {
-                    prevAnchor
+                    (prevElapsedMs * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
+                val driftTicks = kotlin.math.abs(pb.positionTicks - predictedTicks)
+                // Keep smooth forward clock when Jellyfin Web sends slightly stale ticks (within 3s),
+                // and roll the anchor forward every 15s so the 60s ticker safety cap never snaps back.
+                if (driftTicks <= 3L * HomeJellyfinFormatter.TICKS_PER_SECOND) {
+                    if (prevElapsedMs >= 15_000L) {
+                        PositionAnchor(itemKey, maxOf(pb.positionTicks, predictedTicks), nowMs, isPaused)
+                    } else {
+                        prevAnchor
+                    }
                 } else {
                     PositionAnchor(itemKey, pb.positionTicks, nowMs, isPaused)
                 }
@@ -744,7 +751,8 @@ class HomeJellyfinSections @JvmOverloads constructor(
             val liveInitialTicks = if (isPaused) {
                 resolvedAnchor.baseTicks
             } else {
-                resolvedAnchor.baseTicks + ((nowMs - resolvedAnchor.anchorElapsedMs).coerceAtLeast(0L) * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
+                val elapsedMs = (nowMs - resolvedAnchor.anchorElapsedMs).coerceIn(0L, 60_000L)
+                resolvedAnchor.baseTicks + (elapsedMs * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
             }
             val liveCappedTicks = if (pb.durationTicks != null && pb.durationTicks > 0L) {
                 liveInitialTicks.coerceIn(0L, pb.durationTicks)

@@ -633,10 +633,14 @@ class DeviceDetailActivity : AppCompatActivity() {
         val nowMs = android.os.SystemClock.elapsedRealtime()
         val itemKey = "${pb.sessionId}:${pb.mediaTitle}"
         if (liveAnchorItemKey == itemKey && !liveIsPaused && !pb.isPaused) {
+            val prevElapsedMs = (nowMs - liveAnchorElapsedMs).coerceAtLeast(0L)
             val predicted = liveAnchorTicks +
-                ((nowMs - liveAnchorElapsedMs).coerceAtLeast(0L) * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
+                (prevElapsedMs * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
             if (kotlin.math.abs(pb.positionTicks - predicted) > 3L * HomeJellyfinFormatter.TICKS_PER_SECOND) {
                 liveAnchorTicks = pb.positionTicks
+                liveAnchorElapsedMs = nowMs
+            } else if (prevElapsedMs >= 15_000L) {
+                liveAnchorTicks = maxOf(pb.positionTicks, predicted)
                 liveAnchorElapsedMs = nowMs
             }
         } else {

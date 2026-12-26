@@ -129,7 +129,8 @@ class RuntimeUpdater @JvmOverloads constructor(
                     callback?.onProgress(msg, scaled.coerceIn(45, 100))
                 },
                 preverifiedSha256 = result.sha256Hex,
-                isCancelled = { cancelled }
+                isCancelled = { cancelled },
+                keepBackupUntilReadinessVerified = true
             )
             // Delete targetArchive after install completes or cleanly aborts (while preserving .part/.etag on transient download failures)
             runCatching { targetArchive.delete() }

@@ -1432,13 +1432,18 @@ public class JellyfinServerService extends Service implements JellyfinController
                     long nowMs = android.os.SystemClock.elapsedRealtime();
                     String key = pb.getSessionId() + ":" + pb.getMediaTitle();
                     if (key.equals(notifAnchorKey) && !pb.isPaused()) {
-                        long predicted = notifAnchorTicks + (Math.max(0L, nowMs - notifAnchorElapsedMs)
+                        long prevElapsedMs = Math.max(0L, nowMs - notifAnchorElapsedMs);
+                        long predicted = notifAnchorTicks + (prevElapsedMs
                                 * (com.fishbowl.app.ui.HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L));
                         if (Math.abs(pb.getPositionTicks() - predicted) > 3L * com.fishbowl.app.ui.HomeJellyfinFormatter.TICKS_PER_SECOND) {
                             notifAnchorTicks = pb.getPositionTicks();
                             notifAnchorElapsedMs = nowMs;
+                        } else if (prevElapsedMs >= 15_000L) {
+                            notifAnchorTicks = Math.max(pb.getPositionTicks(), predicted);
+                            notifAnchorElapsedMs = nowMs;
                         }
-                        overrideTicks = notifAnchorTicks + (Math.max(0L, nowMs - notifAnchorElapsedMs)
+                        long cappedElapsedMs = Math.max(0L, Math.min(60_000L, nowMs - notifAnchorElapsedMs));
+                        overrideTicks = notifAnchorTicks + (cappedElapsedMs
                                 * (com.fishbowl.app.ui.HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L));
                     } else {
                         notifAnchorKey = key;

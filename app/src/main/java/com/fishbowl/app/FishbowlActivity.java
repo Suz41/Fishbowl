@@ -744,15 +744,15 @@ public final class FishbowlActivity extends AppCompatActivity
     }
 
     private void ensureBootstrapStartedIfNeeded() {
-        if (controller == null || JellyfinBootstrapper.isInitialized(this)) return;
+        if (controller == null || JellyfinBootstrapper.isInstallInProgress() || JellyfinBootstrapper.isInitialized(this)) return;
         JellyfinController.State state = controller.getState();
         String lastErr = JellyfinBootstrapper.getLastError();
         boolean hasFailed = (state == JellyfinController.State.FAILED || state == JellyfinController.State.CRASHED)
                 || (lastErr != null && !lastErr.isEmpty() && state != JellyfinController.State.INITIALIZING && state != JellyfinController.State.STARTING);
         if (!hasFailed && state != JellyfinController.State.INITIALIZING && state != JellyfinController.State.STARTING) {
             Log.i(TAG, "ensureBootstrapStartedIfNeeded: starting Jellyfin runtime extraction");
+            // Single start path via foreground service avoids double controller.start() retry loops.
             triggerServerAction(JellyfinServerService.ACTION_START);
-            controller.start(getApplicationContext());
         }
     }
 
