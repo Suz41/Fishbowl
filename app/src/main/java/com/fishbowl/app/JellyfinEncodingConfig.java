@@ -172,12 +172,22 @@ public final class JellyfinEncodingConfig {
                                                 boolean enableHardwareEncoding,
                                                 boolean allowHevcEncoding,
                                                 boolean allowAv1Encoding) {
+        return syncLiveModeIfRunning(context, hwAccelType, enableHardwareEncoding,
+                allowHevcEncoding, allowAv1Encoding, false);
+    }
+
+    public static boolean syncLiveModeIfRunning(Context context, String hwAccelType,
+                                                boolean enableHardwareEncoding,
+                                                boolean allowHevcEncoding,
+                                                boolean allowAv1Encoding,
+                                                boolean disableHwDecodingOnly) {
         if (context == null) return false;
         JellyfinController jc = JellyfinController.getInstance();
         if (jc == null || !jc.isRunning()) return false;
         com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<Boolean> res =
                 com.fishbowl.app.jellyfin.JellyfinApiClient.applyLiveEncodingMode(
-                        context, hwAccelType, enableHardwareEncoding, allowHevcEncoding, allowAv1Encoding);
+                        context, hwAccelType, enableHardwareEncoding, allowHevcEncoding,
+                        allowAv1Encoding, disableHwDecodingOnly);
         boolean ok = res.getSuccess() && Boolean.TRUE.equals(res.getData());
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         if (ok) {
@@ -481,6 +491,9 @@ public final class JellyfinEncodingConfig {
         opts.enableHardwareEncoding = plan.enableHardwareEncoding;
         opts.allowHevcEncoding = plan.allowHevcEncoding;
         opts.allowAv1Encoding = plan.allowAv1Encoding;
+        if (plan.disableHardwareDecodingOnly) {
+            opts.hardwareDecodingCodecs = new java.util.ArrayList<>();
+        }
         saveEncodingXml(opts);
         com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
 
@@ -488,7 +501,8 @@ public final class JellyfinEncodingConfig {
         JellyfinController jc = JellyfinController.getInstance();
         if (jc != null && jc.isRunning()) {
             boolean ok = syncLiveModeIfRunning(context, plan.targetHwAccelType,
-                    plan.enableHardwareEncoding, plan.allowHevcEncoding, plan.allowAv1Encoding);
+                    plan.enableHardwareEncoding, plan.allowHevcEncoding, plan.allowAv1Encoding,
+                    plan.disableHardwareDecodingOnly);
             applyLabel = ok ? "applied live" : "pending restart";
         }
         SharedPreferences.Editor red = prefs.edit()

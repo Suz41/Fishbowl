@@ -48,6 +48,7 @@ public final class HybridTranscodePolicy {
         public final boolean allowHevcEncoding;
         public final boolean allowAv1Encoding;
         public final boolean clearVerifiedAllowlist;
+        public final boolean disableHardwareDecodingOnly;
         public final FailurePhase phase;
         public final String reason;
 
@@ -55,12 +56,22 @@ public final class HybridTranscodePolicy {
                             boolean enableHardwareEncoding, boolean allowHevcEncoding,
                             boolean allowAv1Encoding, boolean clearVerifiedAllowlist,
                             FailurePhase phase, String reason) {
+            this(action, targetHwAccelType, enableHardwareEncoding, allowHevcEncoding,
+                    allowAv1Encoding, clearVerifiedAllowlist, false, phase, reason);
+        }
+
+        public FallbackPlan(FallbackStageAction action, String targetHwAccelType,
+                            boolean enableHardwareEncoding, boolean allowHevcEncoding,
+                            boolean allowAv1Encoding, boolean clearVerifiedAllowlist,
+                            boolean disableHardwareDecodingOnly,
+                            FailurePhase phase, String reason) {
             this.action = action;
             this.targetHwAccelType = targetHwAccelType;
             this.enableHardwareEncoding = enableHardwareEncoding;
             this.allowHevcEncoding = allowHevcEncoding;
             this.allowAv1Encoding = allowAv1Encoding;
             this.clearVerifiedAllowlist = clearVerifiedAllowlist;
+            this.disableHardwareDecodingOnly = disableHardwareDecodingOnly;
             this.phase = phase == null ? FailurePhase.UNKNOWN : phase;
             this.reason = reason == null ? "" : reason;
         }
@@ -183,10 +194,21 @@ public final class HybridTranscodePolicy {
                     "hw_encoder_disabled_keep_hw_decode");
         }
 
-        // Decoder failure or both stages failed: live full SW fallback (zero server restart).
+        // Single-stage decoder fallback: keep verified HW encoding active (SW decode + HW encode).
+        // Empirically validated at 3.77x on SM6450 before escalating to full software.
+        if ("decoder".equals(stage)
+                && hwEncodeEnabled
+                && (h264HwEncoderVerified || hevcHwEncoderEnabled)) {
+            return new FallbackPlan(
+                    FallbackStageAction.SW_DECODE_HW_ENCODE,
+                    "mediacodec", true, hevcHwEncoderEnabled, false, false, true, safePhase,
+                    "hw_decoder_disabled_keep_hw_encode");
+        }
+
+        // Both stages failed or no verified single-stage fallback remains: live full SW fallback (zero server restart).
         return new FallbackPlan(
                 FallbackStageAction.FULL_SW_FALLBACK,
-                "none", false, false, false, true, safePhase,
+                "none", false, false, false, true, false, safePhase,
                 "decoder_or_combined_failure");
     }
 

@@ -2123,18 +2123,23 @@ object JellyfinApiClient {
      * seek strategy) is preserved verbatim.
      */
     @JvmStatic
+    @JvmOverloads
     fun patchEncodingJsonForMode(
         currentJson: JSONObject,
         hwAccelType: String,
         enableHardwareEncoding: Boolean,
         allowHevcEncoding: Boolean,
-        allowAv1Encoding: Boolean
+        allowAv1Encoding: Boolean,
+        disableHwDecodingOnly: Boolean = false
     ): JSONObject {
         val patched = JSONObject(currentJson.toString())
         patched.put("HardwareAccelerationType", hwAccelType)
         patched.put("EnableHardwareEncoding", enableHardwareEncoding)
         patched.put("AllowHevcEncoding", allowHevcEncoding)
         patched.put("AllowAv1Encoding", allowAv1Encoding)
+        if (disableHwDecodingOnly) {
+            patched.put("HardwareDecodingCodecs", JSONArray())
+        }
         return patched
     }
 
@@ -2155,12 +2160,14 @@ object JellyfinApiClient {
      * Avoids restarting the server and never interrupts healthy clients.
      */
     @JvmStatic
+    @JvmOverloads
     fun applyLiveEncodingMode(
         context: Context?,
         hwAccelType: String,
         enableHardwareEncoding: Boolean,
         allowHevcEncoding: Boolean,
-        allowAv1Encoding: Boolean
+        allowAv1Encoding: Boolean,
+        disableHwDecodingOnly: Boolean = false
     ): ApiResult<Boolean> {
         val current = getEncodingConfiguration(context)
         if (!current.success || current.data == null) {
@@ -2177,16 +2184,20 @@ object JellyfinApiClient {
         val curHwEnc = current.data.optBoolean("EnableHardwareEncoding", false)
         val curHevc = current.data.optBoolean("AllowHevcEncoding", false)
         val curAv1 = current.data.optBoolean("AllowAv1Encoding", false)
+        val curDecCodecs = current.data.optJSONArray("HardwareDecodingCodecs")
+        val decAlreadyEmpty = curDecCodecs == null || curDecCodecs.length() == 0
         if (curType.equals(hwAccelType, ignoreCase = true)
             && curHwEnc == enableHardwareEncoding
             && curHevc == allowHevcEncoding
             && curAv1 == allowAv1Encoding
+            && (!disableHwDecodingOnly || decAlreadyEmpty)
         ) {
             return ApiResult(true, current.statusCode, AuthStatus.READY, true)
         }
 
         val patched = patchEncodingJsonForMode(
-            current.data, hwAccelType, enableHardwareEncoding, allowHevcEncoding, allowAv1Encoding
+            current.data, hwAccelType, enableHardwareEncoding, allowHevcEncoding, allowAv1Encoding,
+            disableHwDecodingOnly
         )
         val post = executeAuthenticated(
             context, "POST", "/System/Configuration/encoding", patched.toString()
@@ -2215,10 +2226,13 @@ object JellyfinApiClient {
         val appliedHwEnc = verify.data.optBoolean("EnableHardwareEncoding", true)
         val appliedHevc = verify.data.optBoolean("AllowHevcEncoding", true)
         val appliedAv1 = verify.data.optBoolean("AllowAv1Encoding", true)
+        val appliedDecCodecs = verify.data.optJSONArray("HardwareDecodingCodecs")
+        val decCleared = appliedDecCodecs == null || appliedDecCodecs.length() == 0
         val matched = appliedType.equals(hwAccelType, ignoreCase = true)
             && appliedHwEnc == enableHardwareEncoding
             && appliedHevc == allowHevcEncoding
             && appliedAv1 == allowAv1Encoding
+            && (!disableHwDecodingOnly || decCleared)
         return if (matched) {
             ApiResult(true, verify.statusCode, AuthStatus.READY, true)
         } else {

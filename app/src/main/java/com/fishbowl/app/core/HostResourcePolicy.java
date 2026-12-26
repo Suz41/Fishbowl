@@ -55,31 +55,69 @@ public final class HostResourcePolicy {
     }
 
     /**
+     * Parses Linux PSI `some avg10=<val>` from `/proc/pressure/memory`.
+     * Returns `-1.0` when unavailable (for example, denied by SELinux on Android 16).
+     */
+    public static double parseMemoryPsiSomeAvg10(String raw) {
+        if (raw == null || raw.isEmpty()) return -1.0;
+        for (String line : raw.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (!trimmed.startsWith("some ")) continue;
+            for (String token : trimmed.split("\\s+")) {
+                if (token.startsWith("avg10=")) {
+                    try {
+                        double val = Double.parseDouble(token.substring(6));
+                        if (!Double.isNaN(val) && !Double.isInfinite(val) && val >= 0.0) {
+                            return val;
+                        }
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+        }
+        return -1.0;
+    }
+
+    /**
      * Multi-signal pressure classification correlating RAM, swap, thermal status, and low-RAM flag.
      * Low SwapFree alone is never treated as kill proof when abundant physical RAM remains.
      */
     public static PressureLevel classifyPressure(int thermalStatus, long totalRam, long availableRam,
                                                  boolean lowMemory, long swapTotalKiB, long swapFreeKiB,
                                                  boolean lowRamDevice) {
+        return classifyPressure(thermalStatus, totalRam, availableRam, lowMemory,
+                swapTotalKiB, swapFreeKiB, lowRamDevice, -1.0);
+    }
+
+    /**
+     * Multi-signal pressure classification adding optional Linux memory PSI (`some avg10`).
+     * Unknown PSI (`< 0.0`) is safely ignored so hosts that hide `/proc/pressure/memory` keep working.
+     */
+    public static PressureLevel classifyPressure(int thermalStatus, long totalRam, long availableRam,
+                                                 boolean lowMemory, long swapTotalKiB, long swapFreeKiB,
+                                                 boolean lowRamDevice, double psiSomeAvg10) {
         boolean ramKnown = totalRam > 0L && availableRam >= 0L;
         boolean swapKnown = swapTotalKiB > 0L && swapFreeKiB >= 0L;
         long swapFreeMiB = swapKnown ? (swapFreeKiB / 1024L) : -1L;
+        boolean psiKnown = psiSomeAvg10 >= 0.0 && !Double.isNaN(psiSomeAvg10) && !Double.isInfinite(psiSomeAvg10);
 
         if (lowMemory
                 || (ramKnown && availableRam < 256L * MIB)
                 || thermalStatus >= 4
-                || (swapKnown && ramKnown && swapFreeMiB < 64L && availableRam < 450L * MIB)) {
+                || (swapKnown && ramKnown && swapFreeMiB < 64L && availableRam < 450L * MIB)
+                || (psiKnown && psiSomeAvg10 >= 50.0 && ramKnown && availableRam < 600L * MIB)) {
             return PressureLevel.CRITICAL;
         }
         if (thermalStatus >= 3
                 || (ramKnown && availableRam < 384L * MIB)
                 || (lowRamDevice && ramKnown && availableRam < 512L * MIB)
-                || (swapKnown && ramKnown && swapFreeMiB < 128L && availableRam < 600L * MIB)) {
+                || (swapKnown && ramKnown && swapFreeMiB < 128L && availableRam < 600L * MIB)
+                || (psiKnown && psiSomeAvg10 >= 25.0)) {
             return PressureLevel.CONSTRAINED;
         }
         if (thermalStatus == 2
                 || (ramKnown && availableRam < 768L * MIB)
-                || (swapKnown && ramKnown && swapFreeMiB < 256L && availableRam < 900L * MIB)) {
+                || (swapKnown && ramKnown && swapFreeMiB < 256L && availableRam < 900L * MIB)
+                || (psiKnown && psiSomeAvg10 >= 10.0 && ramKnown && availableRam < 900L * MIB)) {
             return PressureLevel.MODERATE;
         }
         return PressureLevel.NORMAL;

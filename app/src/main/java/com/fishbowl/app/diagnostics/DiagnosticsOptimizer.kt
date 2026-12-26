@@ -106,9 +106,15 @@ object DiagnosticsOptimizer {
      */
     @JvmStatic
     fun buildBoundedDiagnosticsReport(rawReport: String, maxBytes: Int = 25000): String {
-        val bytes = rawReport.toByteArray(Charsets.UTF_8)
-        if (bytes.size <= maxBytes) return rawReport
-        val truncated = String(bytes, 0, maxBytes - 100, Charsets.UTF_8)
+        val sanitized = BugReportHelper.sanitizeLogExcerpt(rawReport)
+        val bytes = sanitized.toByteArray(Charsets.UTF_8)
+        if (bytes.size <= maxBytes) return sanitized
+        var cut = (maxBytes - 100).coerceAtLeast(0)
+        // Avoid splitting a multi-byte UTF-8 character at the truncation boundary.
+        while (cut > 0 && (bytes[cut].toInt() and 0xC0) == 0x80) {
+            cut--
+        }
+        val truncated = String(bytes, 0, cut, Charsets.UTF_8)
         return "$truncated\n\n[... DIAGNOSTIC REPORT TRUNCATED AT 25 KB BOUNDARY ...]"
     }
 
