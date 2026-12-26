@@ -18,24 +18,24 @@
     "offlineSelfContained": true,
     "layout": "split-components",
     "archiveFormat": "tar.xz",
-    "xzLevel": 6,
+    "xzLevel": 7,
     "bundleManifest": "app/src/main/assets/runtime-bundle-manifest.json",
     "archives": [
-      { "id": "native", "name": "runtime-native.tar.xz", "bytes": 42381140, "uncompressedBytes": 157506380, "entryCount": 782, "sha256": "457a29fcdf1f41302809ddb5ba3391e6d5f51156956f1d3a6413095527332ed4" },
-      { "id": "dotnet", "name": "runtime-dotnet.tar.xz", "bytes": 27739904, "uncompressedBytes": 108012918, "entryCount": 342, "sha256": "d0f4c76bbf5aa775193d1373a0b5002f40d9cef4ebb0bdb5997270101c2e3338" },
-      { "id": "jellyfin", "name": "runtime-jellyfin.tar.xz", "bytes": 13684584, "uncompressedBytes": 50461320, "entryCount": 149, "sha256": "cf06bc0fc5ad935d0e287bdec1440ed579eb750959c00d4061a615dfa2ff911c" },
-      { "id": "web", "name": "runtime-web.tar.xz", "bytes": 31966692, "uncompressedBytes": 57737643, "entryCount": 2363, "sha256": "9630519f53f45a26a4beb50cb8ffa8448f30ac2f6fd14e0d52e5b3b6b92eea95" }
+      { "id": "native", "name": "runtime-native.tar.xz", "bytes": 36922972, "uncompressedBytes": 135259141, "entryCount": 258, "sha256": "126d0bc1e40870fce386c4d1c9e7bec3f89c6edd062474a6ed58c04b83b77b3c" },
+      { "id": "dotnet", "name": "runtime-dotnet.tar.xz", "bytes": 26986860, "uncompressedBytes": 103849590, "entryCount": 340, "sha256": "532cc519835e29d172c9e50cb47b6779e8776f83e2ecdfca5adb3f6556ee1551" },
+      { "id": "jellyfin", "name": "runtime-jellyfin.tar.xz", "bytes": 13393856, "uncompressedBytes": 46657858, "entryCount": 126, "sha256": "3fe04455fdda631d409cea78826a8e5752eba85fda7586942e99fd7292077603" },
+      { "id": "web", "name": "runtime-web.tar.xz", "bytes": 31912620, "uncompressedBytes": 57737643, "entryCount": 2363, "sha256": "6dfbabe81a796e277846e7315cbc9d314393deeff379775cb26ecce61fd78ffd" }
     ],
-    "totalCompressedBytes": 115772320,
-    "totalUncompressedBytes": 373718261,
-    "entryCount": 3636,
+    "totalCompressedBytes": 109216308,
+    "totalUncompressedBytes": 343504232,
+    "entryCount": 3087,
     "minFreeStorageBytesCleanInstall": 629145600,
     "minFreeStorageBytesUpgrade": 891289600,
     "components": {
       "jellyfinServer": {
         "version": "12.4.0",
         "sourceCommit": "83d0d0e7f76e23e2e085c8ff67d28b772d35967d",
-        "managedCiRun": "51543672943",
+        "managedCiRun": "51618647725",
         "efCompiledModel": true,
         "pluginDiscoveryCache": true,
         "lazyPluginDeps": true,
@@ -45,6 +45,7 @@
         "ffmpegCapsCache": true,
         "splashscreenCache": true,
         "mediacodecBackend": true,
+        "mediacodecAsync": true,
         "license": "GPL-2.0",
         "source": "https://github.com/jellyfin/jellyfin"
       },
@@ -55,7 +56,7 @@
       "dotnetRuntime": {
         "version": "10.0.16-2",
         "rid": "linux-bionic-arm64",
-        "nativeCiRun": "51342532627",
+        "nativeCiRun": "51618647725",
         "license": "MIT",
         "source": "https://github.com/dotnet/runtime"
       },
