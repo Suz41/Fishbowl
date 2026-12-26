@@ -88,18 +88,22 @@ public final class PlaybackReportTracker {
 
     static void recordBucketTransition(ActiveRecord rec, String newBucket, String newModeLabel) {
         if (rec == null || newBucket == null || newBucket.isEmpty()) return;
-        if (rec.currentBucket != null && !rec.currentBucket.equals(newBucket)) {
+        boolean bucketChanged = rec.currentBucket != null
+                && !"other".equals(rec.currentBucket)
+                && !rec.currentBucket.equals(newBucket);
+        if (bucketChanged) {
             long offsetSec = (rec.screenOnMs + rec.screenOffMs + rec.pausedMs) / 1000L;
             if (rec.modeTransitions.size() < MAX_MODE_TRANSITIONS) {
                 rec.modeTransitions.add(offsetSec + "s:" + rec.currentBucket + "->" + newBucket);
             }
+            rec.modeChanges++;
         }
         rec.currentBucket = newBucket;
         if ("hw_video_transcode".equals(newBucket)) rec.hadHwVideoTranscode = true;
         else if ("sw_video_transcode".equals(newBucket)) rec.hadSwVideoTranscode = true;
         else if ("audio_only_transcode".equals(newBucket)) rec.hadAudioOnlyTranscode = true;
         if (newModeLabel != null && !newModeLabel.isEmpty()) {
-            if (rec.overallMode != null && !newModeLabel.equals(rec.overallMode)) {
+            if (!bucketChanged && rec.overallMode != null && !newModeLabel.equals(rec.overallMode)) {
                 rec.modeChanges++;
             }
             rec.overallMode = newModeLabel;

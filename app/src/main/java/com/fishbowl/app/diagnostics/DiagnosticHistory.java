@@ -868,12 +868,17 @@ public final class DiagnosticHistory {
             java.util.List<Double> startSecs = new java.util.ArrayList<>();
             int lmk = 0, crashes = 0, anrs = 0, restarts = 0, ffmpegJobCount = 0;
             java.util.Set<String> seenFfmpegJobs = new java.util.HashSet<>();
+            java.util.Set<String> seenExitKeys = new java.util.HashSet<>();
+            java.util.Set<String> seenHttpKeys = new java.util.HashSet<>();
             JSONObject lastCore = null, lastScan = null, prevScan = null, lastSplash = null;
             for (int i = 0; i < events.length(); i++) {
                 JSONObject e = events.optJSONObject(i);
                 if (e == null) continue;
                 String t = e.optString("type", "");
                 if ("startup_http_ready".equals(t) && e.has("totalMs") && !e.isNull("totalMs")) {
+                    int appPid = e.optInt("appPid", -1);
+                    int gen = e.optInt("launchGeneration", -1);
+                    if (appPid > 0 && gen > 0 && !seenHttpKeys.add(appPid + ":" + gen)) continue;
                     startEvents.add(e);
                     startSecs.add(e.optDouble("totalMs") / 1000.0);
                 } else if ("startup_core_complete".equals(t)) {
@@ -884,11 +889,19 @@ public final class DiagnosticHistory {
                 } else if ("splashscreen_post_scan".equals(t)) {
                     lastSplash = e;
                 } else if ("android_process_exit".equals(t)) {
+                    String dk = e.optString("dedupKey", "");
+                    if (!dk.isEmpty() && !seenExitKeys.add(dk)) continue;
+                    String procName = e.optString("processName", "");
+                    if (procName.contains(":sandboxed_process")) continue;
                     String r = e.optString("reason", "");
                     if ("low_memory".equals(r)) lmk++;
                     else if ("crash".equals(r) || "native_crash".equals(r)) crashes++;
                     else if ("anr".equals(r)) anrs++;
-                } else if ("restart_scheduled".equals(t) || "native_exit_unexpected".equals(t)) {
+                } else if ("jellyfin_auto_restart_scheduled".equals(t)
+                        || "sticky_service_recreated".equals(t)
+                        || "jellyfin_internal_restart".equals(t)
+                        || "restart_scheduled".equals(t)
+                        || "native_exit_unexpected".equals(t)) {
                     restarts++;
                 } else if ("ffmpeg_job_observed".equals(t)) {
                     if (seenFfmpegJobs.add(ffmpegJobIdentity(e))) {
@@ -1118,9 +1131,13 @@ public final class DiagnosticHistory {
                 JSONObject r = reports.optJSONObject(i);
                 if (r == null) continue;
                 String mode = r.optString("overallMode", "Unknown");
+                boolean hadVideoTranscode = r.optBoolean("hadHwVideoTranscode", false)
+                        || r.optBoolean("hadSwVideoTranscode", false)
+                        || r.optLong("hwVideoTranscodeMs", 0L) > 0L
+                        || r.optLong("swVideoTranscodeMs", 0L) > 0L;
                 int stalls = r.optInt("stallEvents");
-                if ("Direct Play".equals(mode) || "Direct Stream".equals(mode)) { dpN++; dpStall += stalls; }
-                else if ("Transcoding".equals(mode)) { trN++; trStall += stalls; }
+                if (!hadVideoTranscode && ("Direct Play".equals(mode) || "Direct Stream".equals(mode))) { dpN++; dpStall += stalls; }
+                else if ("Transcoding".equals(mode) || hadVideoTranscode) { trN++; trStall += stalls; }
                 String title = nonEmpty(r, "mediaTitle", "mediaType");
                 if (title.isEmpty()) title = "Playback session";
                 String verdict = r.optString("verdict", "Tracking");
@@ -1547,24 +1564,29 @@ public final class DiagnosticHistory {
 
     private static void appendIdleVsPlaying(StringBuilder sb, JSONArray samples) {
         int idleN = 0, playN = 0;
+        int idleCpuN = 0, playCpuN = 0;
         double idleCpu = 0, playCpu = 0, idlePss = 0, playPss = 0;
         for (int i = 0; i < samples.length(); i++) {
             JSONObject s = samples.optJSONObject(i);
             if (s == null || !s.has("sessionCount") || s.isNull("sessionCount")) continue;
             boolean playing = s.optInt("sessionCount") > 0;
             JSONObject jf = s.optJSONObject("jellyfinProcess");
-            double cpu = (jf != null && jf.has("cpuPercentAllCores") && !jf.isNull("cpuPercentAllCores"))
-                    ? jf.optDouble("cpuPercentAllCores") : 0.0;
+            boolean hasCpu = jf != null && jf.has("cpuPercentAllCores") && !jf.isNull("cpuPercentAllCores");
             double pss = (s.has("combinedPssKiB") && !s.isNull("combinedPssKiB"))
                     ? s.optDouble("combinedPssKiB") / 1024.0
                     : (jf != null && jf.has("pssKiB") && !jf.isNull("pssKiB") ? jf.optDouble("pssKiB") / 1024.0 : 0.0);
-            if (playing) { playN++; playCpu += cpu; playPss += pss; }
-            else { idleN++; idleCpu += cpu; idlePss += pss; }
+            if (playing) {
+                playN++; playPss += pss;
+                if (hasCpu) { playCpu += jf.optDouble("cpuPercentAllCores"); playCpuN++; }
+            } else {
+                idleN++; idlePss += pss;
+                if (hasCpu) { idleCpu += jf.optDouble("cpuPercentAllCores"); idleCpuN++; }
+            }
         }
         if (idleN > 0) sb.append(String.format(java.util.Locale.US,
-                "Idle (%d min): CPU %.2f%% · PSS %.0f MiB\n", idleN, idleCpu / idleN, idlePss / idleN));
+                "Idle (%d min): CPU %.2f%% · PSS %.0f MiB\n", idleN, idleCpuN > 0 ? idleCpu / idleCpuN : 0.0, idlePss / idleN));
         if (playN > 0) sb.append(String.format(java.util.Locale.US,
-                "Playing (%d min): CPU %.2f%% · PSS %.0f MiB\n", playN, playCpu / playN, playPss / playN));
+                "Playing (%d min): CPU %.2f%% · PSS %.0f MiB\n", playN, playCpuN > 0 ? playCpu / playCpuN : 0.0, playPss / playN));
     }
 
     static String buildComparisons(JSONArray events, JSONArray samples,
@@ -1575,11 +1597,15 @@ public final class DiagnosticHistory {
         JSONObject curHttp = null, prevHttp = null;
         JSONObject curScan = null, prevScan = null;
         if (events != null) {
+            java.util.Set<String> seenHttpGen = new java.util.HashSet<>();
             for (int i = events.length() - 1; i >= 0; i--) {
                 JSONObject e = events.optJSONObject(i);
                 if (e == null) continue;
                 String t = e.optString("type", "");
                 if ("startup_http_ready".equals(t)) {
+                    int appPid = e.optInt("appPid", -1);
+                    int gen = e.optInt("launchGeneration", -1);
+                    if (appPid > 0 && gen > 0 && !seenHttpGen.add(appPid + ":" + gen)) continue;
                     if (curHttp == null) curHttp = e;
                     else if (prevHttp == null) prevHttp = e;
                 } else if ("library_scan_completed".equals(t)) {
@@ -2337,16 +2363,25 @@ public final class DiagnosticHistory {
             JSONObject lastCore = null;
             JSONObject lastScan = null;
             JSONObject lastSplash = null;
+            java.util.Set<String> seenExitKeysExport = new java.util.HashSet<>();
             for (int i = 0; i < events.length(); i++) {
                 JSONObject e = events.optJSONObject(i);
                 if (e == null) continue;
                 String t = e.optString("type", "");
                 if ("android_process_exit".equals(t)) {
+                    String dk = e.optString("dedupKey", "");
+                    if (!dk.isEmpty() && !seenExitKeysExport.add(dk)) continue;
+                    String procName = e.optString("processName", "");
+                    if (procName.contains(":sandboxed_process")) continue;
                     String r = e.optString("reason", "");
                     if ("low_memory".equals(r)) lmkCount++;
                     else if ("crash".equals(r) || "native_crash".equals(r)) crashCount++;
                     else if ("anr".equals(r)) anrCount++;
-                } else if ("restart_scheduled".equals(t) || "native_exit_unexpected".equals(t)) {
+                } else if ("jellyfin_auto_restart_scheduled".equals(t)
+                        || "sticky_service_recreated".equals(t)
+                        || "jellyfin_internal_restart".equals(t)
+                        || "restart_scheduled".equals(t)
+                        || "native_exit_unexpected".equals(t)) {
                     restartCount++;
                 } else if ("startup_http_ready".equals(t)) {
                     lastHttp = e;

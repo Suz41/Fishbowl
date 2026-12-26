@@ -713,6 +713,28 @@ public class DiagnosticFeaturesTest {
         assertEquals(Integer.valueOf(1), TranscodeLogTracker.findClosestStop(hist.get(plA), tSecond).exitCode);
     }
 
+    @Test public void phase66DiagnosticsAccuracyRegressions() {
+        // Low multichannel audio bitrate warning
+        assertEquals("ac3_multichannel_below_192kbps",
+                TranscodeLogTracker.detectLowMultichannelAudioBitrateWarning("ac3", "6", "128k"));
+        assertEquals("", TranscodeLogTracker.detectLowMultichannelAudioBitrateWarning("ac3", "6", "384k"));
+        assertEquals("", TranscodeLogTracker.detectLowMultichannelAudioBitrateWarning("aac", "2", "128k"));
+
+        // Playback mode transition counter matches modeTransitions list (hw -> sw -> direct_play == 2)
+        PlaybackReportTracker.ActiveRecord rec = new PlaybackReportTracker.ActiveRecord();
+        PlaybackReportTracker.recordBucketTransition(rec, "hw_video_transcode", "Transcoding");
+        PlaybackReportTracker.recordBucketTransition(rec, "sw_video_transcode", "Transcoding");
+        PlaybackReportTracker.recordBucketTransition(rec, "direct_play", "Direct Play");
+        assertEquals(2, rec.modeTransitions.size());
+        assertEquals(2, rec.modeChanges);
+
+        // Exit dedup key round-trip
+        java.util.LinkedHashSet<String> keys = DiagnosticHistory.parseExitDedupKeys("1:100:3, 2:200:10, ,1:100:3");
+        assertEquals(2, keys.size());
+        assertTrue(keys.contains("1:100:3"));
+        assertTrue(keys.contains("2:200:10"));
+    }
+
     private static void deleteRec(File f) {
         if (f.isDirectory()) {
             File[] kids = f.listFiles();

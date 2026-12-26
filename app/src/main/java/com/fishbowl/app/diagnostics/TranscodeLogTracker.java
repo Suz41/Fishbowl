@@ -62,6 +62,7 @@ public final class TranscodeLogTracker {
     private static long lastScanElapsedMs = 0L;
     private static long lastFfmpegScanElapsedMs = 0L;
     private static long lastLogDirModifiedMs = -1L;
+    private static boolean hasInProgressFfmpegJobs = false;
     private static String lastServerLogSignature = "";
     private static long lastPrefWriteWallMs = 0L;
 
@@ -155,7 +156,7 @@ public final class TranscodeLogTracker {
             // Scan server log first so correlated graceful [q] / exit codes are ready for FFmpeg jobs.
             scanLatestServerLog(context, logDir, force);
             long dirMod = logDir.lastModified();
-            boolean dirChanged = force || lastLogDirModifiedMs != dirMod;
+            boolean dirChanged = force || hasInProgressFfmpegJobs || lastLogDirModifiedMs != dirMod;
             if (dirChanged) {
                 scanFfmpegLogs(context, logDir);
                 lastLogDirModifiedMs = dirMod;
@@ -196,6 +197,7 @@ public final class TranscodeLogTracker {
         Collections.sort(nonEmpty, Comparator.comparingLong(File::lastModified).reversed());
         int count = Math.min(MAX_FFMPEG_FILES, nonEmpty.size());
         long nowMs = System.currentTimeMillis();
+        boolean sawInProgress = false;
         // Persist oldest-to-newest among the bounded slice so newest appears last in the ring.
         for (int i = count - 1; i >= 0; i--) {
             File f = nonEmpty.get(i);
@@ -225,6 +227,9 @@ public final class TranscodeLogTracker {
                         }
                         if (stop.gracefulQuitRequested && stop.exitCode != null && stop.exitCode == 0) {
                             DiagnosticHistory.put(parsed, "stopCorrelation", "graceful_quit_exit_0");
+                            if ("graceful_stop_unconfirmed".equals(parsed.optString("exitStatus"))) {
+                                DiagnosticHistory.put(parsed, "exitStatus", "completed_unconfirmed");
+                            }
                         } else if (stop.exitCode != null && stop.exitCode != 0) {
                             DiagnosticHistory.put(parsed, "stopCorrelation", "exit_nonzero");
                         } else if (stop.gracefulQuitRequested) {
@@ -251,11 +256,14 @@ public final class TranscodeLogTracker {
                             parsed.optString("vcodec", ""));
                 }
             }
-            if (!"in_progress".equals(parsed != null ? parsed.optString("exitStatus") : "")) {
+            if ("in_progress".equals(parsed != null ? parsed.optString("exitStatus") : "")) {
+                sawInProgress = true;
+            } else {
                 if (SEEN_FILES.size() > 256) SEEN_FILES.clear();
                 SEEN_FILES.add(sigKey);
             }
         }
+        hasInProgressFfmpegJobs = sawInProgress;
     }
 
     private static void scanLatestServerLog(Context context, File logDir, boolean force) {
