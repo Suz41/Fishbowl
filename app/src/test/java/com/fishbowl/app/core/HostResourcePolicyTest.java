@@ -76,4 +76,49 @@ public class HostResourcePolicyTest {
         assertTrue(HostResourcePolicy.transcodeAdvisory(8, 2, 4096 * MIB, 1024 * MIB, false).contains("Moderate"));
         assertTrue(HostResourcePolicy.transcodeAdvisory(8, 0, 8192 * MIB, 4096 * MIB, false).contains("Normal"));
     }
+
+    @Test public void correlatesSwapWithRamWithoutPanickingOnLowSwapAlone() {
+        long swapTotal = 2097148L;
+        // Abundant RAM + tiny SwapFree stays NORMAL.
+        assertEquals(HostResourcePolicy.PressureLevel.NORMAL,
+                HostResourcePolicy.classifyPressure(1, 8192 * MIB, 2048 * MIB, false, swapTotal, 10 * 1024L, false));
+        // Constrained RAM + low SwapFree escalates to CONSTRAINED/CRITICAL.
+        assertEquals(HostResourcePolicy.PressureLevel.CONSTRAINED,
+                HostResourcePolicy.classifyPressure(1, 3500 * MIB, 500 * MIB, false, swapTotal, 96 * 1024L, false));
+        assertEquals(HostResourcePolicy.PressureLevel.CRITICAL,
+                HostResourcePolicy.classifyPressure(1, 3500 * MIB, 400 * MIB, false, swapTotal, 32 * 1024L, false));
+        assertEquals("correlated_ram_swap_pressure",
+                HostResourcePolicy.pressureReason(1, 3500 * MIB, 500 * MIB, false, swapTotal, 96 * 1024L, false));
+    }
+
+    @Test public void hysteresisEscalatesImmediatelyAndDeescalatesAfterHold() {
+        long t0 = 100_000L;
+        assertEquals(HostResourcePolicy.PressureLevel.CRITICAL,
+                HostResourcePolicy.applyHysteresis(
+                        HostResourcePolicy.PressureLevel.NORMAL,
+                        HostResourcePolicy.PressureLevel.CRITICAL, t0, t0 + 100L, 60_000L));
+        assertEquals(HostResourcePolicy.PressureLevel.CONSTRAINED,
+                HostResourcePolicy.applyHysteresis(
+                        HostResourcePolicy.PressureLevel.CONSTRAINED,
+                        HostResourcePolicy.PressureLevel.NORMAL, t0, t0 + 30_000L, 60_000L));
+        assertEquals(HostResourcePolicy.PressureLevel.NORMAL,
+                HostResourcePolicy.applyHysteresis(
+                        HostResourcePolicy.PressureLevel.CONSTRAINED,
+                        HostResourcePolicy.PressureLevel.NORMAL, t0, t0 + 60_000L, 60_000L));
+    }
+
+    @Test public void concurrentTranscodeCapsAdaptByMemoryTierAndPressure() {
+        assertEquals(1, HostResourcePolicy.recommendedMaxConcurrentTranscodes(
+                DeviceCapabilityModel.MemoryTier.TIER_2GB, HostResourcePolicy.PressureLevel.NORMAL, true));
+        assertEquals(2, HostResourcePolicy.recommendedMaxConcurrentTranscodes(
+                DeviceCapabilityModel.MemoryTier.TIER_3_4GB, HostResourcePolicy.PressureLevel.NORMAL, true));
+        assertEquals(1, HostResourcePolicy.recommendedMaxConcurrentTranscodes(
+                DeviceCapabilityModel.MemoryTier.TIER_3_4GB, HostResourcePolicy.PressureLevel.NORMAL, false));
+        assertEquals(1, HostResourcePolicy.recommendedMaxConcurrentTranscodes(
+                DeviceCapabilityModel.MemoryTier.TIER_3_4GB, HostResourcePolicy.PressureLevel.MODERATE, true));
+        assertEquals(0, HostResourcePolicy.recommendedMaxConcurrentTranscodes(
+                DeviceCapabilityModel.MemoryTier.TIER_3_4GB, HostResourcePolicy.PressureLevel.CONSTRAINED, false));
+        assertEquals(0, HostResourcePolicy.recommendedMaxConcurrentTranscodes(
+                DeviceCapabilityModel.MemoryTier.TIER_8GB_PLUS, HostResourcePolicy.PressureLevel.CRITICAL, true));
+    }
 }

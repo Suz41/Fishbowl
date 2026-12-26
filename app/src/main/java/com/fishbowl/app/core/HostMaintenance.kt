@@ -9,20 +9,71 @@ object HostMaintenance {
     private const val IDLE_GRACE_MS = 60_000L
     private val unavailable = mutableSetOf<String>()
     @Volatile private var pressureUntil = 0L
+    @Volatile private var lastHigherPressureAt = 0L
+    @Volatile private var currentPressure = HostResourcePolicy.PressureLevel.NORMAL
     @Volatile private var lastPlayback: Long? = null
 
     @JvmStatic fun underPressure(): Boolean = SystemClock.elapsedRealtime() < pressureUntil
 
+    @JvmStatic fun currentPressureLevel(): HostResourcePolicy.PressureLevel = currentPressure
+
+    @JvmStatic @Synchronized fun resetPressureForTesting() {
+        pressureUntil = 0L
+        lastHigherPressureAt = 0L
+        currentPressure = HostResourcePolicy.PressureLevel.NORMAL
+    }
+
     @JvmStatic @Synchronized fun memoryPressure() {
-        pressureUntil = maxOf(pressureUntil, SystemClock.elapsedRealtime() + IDLE_GRACE_MS)
+        val now = SystemClock.elapsedRealtime()
+        pressureUntil = maxOf(pressureUntil, now + IDLE_GRACE_MS)
+        lastHigherPressureAt = now
+        if (currentPressure.ordinal < HostResourcePolicy.PressureLevel.CONSTRAINED.ordinal) {
+            currentPressure = HostResourcePolicy.PressureLevel.CONSTRAINED
+        }
     }
 
     /** Extend, rather than oscillate, optional-work suppression until 60s after the last pressure observation. */
     @JvmStatic @Synchronized fun observeResources(thermalStatus: Int, totalRam: Long, availableRam: Long,
-                                                  lowMemory: Boolean, now: Long): String? {
-        val reason = HostResourcePolicy.pressureReason(thermalStatus, totalRam, availableRam, lowMemory)
+                                                  lowMemory: Boolean, now: Long): String? =
+        observeResources(thermalStatus, totalRam, availableRam, lowMemory, -1L, -1L, false, now)
+
+    /** Multi-signal pressure observation with swap+RAM correlation and hysteresis. */
+    @JvmStatic @Synchronized fun observeResources(thermalStatus: Int, totalRam: Long, availableRam: Long,
+                                                  lowMemory: Boolean, swapTotalKiB: Long, swapFreeKiB: Long,
+                                                  lowRamDevice: Boolean, now: Long): String? {
+        val raw = HostResourcePolicy.classifyPressure(
+            thermalStatus, totalRam, availableRam, lowMemory, swapTotalKiB, swapFreeKiB, lowRamDevice
+        )
+        if (raw.ordinal >= currentPressure.ordinal && raw != HostResourcePolicy.PressureLevel.NORMAL) {
+            lastHigherPressureAt = now
+        }
+        currentPressure = HostResourcePolicy.applyHysteresis(
+            currentPressure, raw, lastHigherPressureAt, now, HostResourcePolicy.PRESSURE_RECOVERY_HOLD_MS
+        )
+        val reason = HostResourcePolicy.pressureReason(
+            thermalStatus, totalRam, availableRam, lowMemory, swapTotalKiB, swapFreeKiB, lowRamDevice
+        )
         if (reason != null) pressureUntil = maxOf(pressureUntil, now + IDLE_GRACE_MS)
         return reason
+    }
+
+    /** Reads SwapTotal/SwapFree in KiB via procfs without requiring root; returns [-1, -1] if unavailable. */
+    @JvmStatic fun readSwapInfoKiB(): LongArray {
+        var total = -1L
+        var free = -1L
+        try {
+            File("/proc/meminfo").bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    if (line.startsWith("SwapTotal:")) {
+                        total = line.split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: -1L
+                    } else if (line.startsWith("SwapFree:")) {
+                        free = line.split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: -1L
+                    }
+                    if (total >= 0L && free >= 0L) break
+                }
+            }
+        } catch (_: Exception) {}
+        return longArrayOf(total, free)
     }
 
     @JvmStatic fun canRun(active: Boolean, hot: Boolean, lowMemory: Boolean, freeMb: Long, now: Long): Boolean {

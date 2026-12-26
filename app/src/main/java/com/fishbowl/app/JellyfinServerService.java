@@ -290,13 +290,17 @@ public class JellyfinServerService extends Service implements JellyfinController
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= TRIM_MEMORY_RUNNING_LOW) {
-            if (level != TRIM_MEMORY_UI_HIDDEN) HostMaintenance.memoryPressure();
+        if (level >= TRIM_MEMORY_RUNNING_MODERATE) {
             com.fishbowl.app.ui.HomeImageCache.clearMemory();
-            cachedNotifPortraitBmp = null;
-            cachedNotifSquareBmp = null;
-            cachedNotifPosterId = null;
-            cachedNotifPosterTag = null;
+            if (activePlaybackSessions.isEmpty()) {
+                cachedNotifPortraitBmp = null;
+                cachedNotifSquareBmp = null;
+                cachedNotifPosterId = null;
+                cachedNotifPosterTag = null;
+            }
+        }
+        if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) {
+            HostMaintenance.memoryPressure();
         }
     }
 
@@ -1242,10 +1246,17 @@ public class JellyfinServerService extends Service implements JellyfinController
                 int thermal = resourceMonitor.getThermalStatus();
                 com.fishbowl.app.diagnostics.DiagnosticsOptimizer.RamHealthInfo ram =
                         com.fishbowl.app.diagnostics.DiagnosticsOptimizer.getRamHealth(this);
+                long[] swap = HostMaintenance.readSwapInfoKiB();
+                boolean isLowRamDev = false;
+                try {
+                    android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+                    if (am != null) isLowRamDev = am.isLowRamDevice();
+                } catch (RuntimeException ignored) {}
                 lowMemory = ram.isLowMemory();
                 hot = thermal >= 2;
                 String reason = HostMaintenance.observeResources(thermal, ram.getTotalBytes(),
-                        ram.getAvailBytes(), lowMemory, android.os.SystemClock.elapsedRealtime());
+                        ram.getAvailBytes(), lowMemory, swap[0], swap[1], isLowRamDev,
+                        android.os.SystemClock.elapsedRealtime());
                 int activeTranscodes = (controller != null && controller.getTranscodeStatus() != null)
                         ? controller.getTranscodeStatus().activeSessionCount : 0;
                 if (activeTranscodes > 0 && JellyfinEncodingConfig.isActiveEngineHw(getApplicationContext())) {
@@ -1276,7 +1287,9 @@ public class JellyfinServerService extends Service implements JellyfinController
                     com.fishbowl.app.diagnostics.DiagnosticHistory.put(policy, "reason",
                             reason != null ? reason : suppressed ? "cooldown" : "recovered");
                     com.fishbowl.app.diagnostics.DiagnosticHistory.put(policy, "thermalStatus", thermal);
+                    com.fishbowl.app.diagnostics.DiagnosticHistory.put(policy, "pressureLevel", HostMaintenance.currentPressureLevel().id);
                     com.fishbowl.app.diagnostics.DiagnosticHistory.put(policy, "ramAvailableBytes", ram.getAvailBytes());
+                    if (swap[1] >= 0L) com.fishbowl.app.diagnostics.DiagnosticHistory.put(policy, "swapFreeKiB", swap[1]);
                     com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), policy);
                 }
             } catch (RuntimeException e) {

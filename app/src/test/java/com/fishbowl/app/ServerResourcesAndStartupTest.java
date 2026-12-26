@@ -101,6 +101,19 @@ public class ServerResourcesAndStartupTest {
         Map<String, String> roomy = ServerResources.buildDotnetEnv(80, 8 * gb, 4 * gb, false);
         assertNull(roomy.get("DOTNET_GCConserveMemory"));
         assertEquals(48, Integer.parseInt(roomy.get("DOTNET_ThreadPool_ForceMaxWorkerThreads"), 16));
+        assertEquals(4, Integer.parseInt(roomy.get("DOTNET_ThreadPool_ForceMinWorkerThreads"), 16));
+
+        Map<String, String> tier2g = ServerResources.buildDotnetEnv(65, 2 * gb, gb / 2, false);
+        assertEquals("6", tier2g.get("DOTNET_GCConserveMemory"));
+        assertEquals(2, Integer.parseInt(tier2g.get("DOTNET_ThreadPool_ForceMinWorkerThreads"), 16));
+        assertEquals(16, Integer.parseInt(tier2g.get("DOTNET_ThreadPool_ForceMaxWorkerThreads"), 16));
+
+        Map<String, String> tier6gRoomy = ServerResources.buildDotnetEnv(80, 6 * gb, 3 * gb, false);
+        assertNull(tier6gRoomy.get("DOTNET_GCConserveMemory"));
+        assertEquals(32, Integer.parseInt(tier6gRoomy.get("DOTNET_ThreadPool_ForceMaxWorkerThreads"), 16));
+
+        Map<String, String> tier6gTight = ServerResources.buildDotnetEnv(80, 6 * gb, gb + gb / 2, false);
+        assertEquals("2", tier6gTight.get("DOTNET_GCConserveMemory"));
     }
 
     @Test
