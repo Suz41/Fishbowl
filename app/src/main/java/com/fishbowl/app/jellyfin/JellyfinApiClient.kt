@@ -45,6 +45,7 @@ object JellyfinApiClient {
 
     const val PREFS_NAME = "fishbowl_jellyfin_api"
     private const val KEY_API_TOKEN = "api_token"
+    private const val ENC_TOKEN_PREFIX = "enc1:"
     private const val KEY_API_KEY_NAME = "api_key_name"
     private const val KEY_LAST_USER_ID = "last_user_id"
     private const val KEY_LAST_USERNAME = "last_username"
@@ -569,7 +570,18 @@ object JellyfinApiClient {
     fun getCachedToken(context: Context?): String? {
         if (context == null) return null
         val prefs = getPrefs(context)
-        return prefs.getString(KEY_API_TOKEN, null)?.trim()?.takeIf { it.isNotEmpty() }
+        val raw = prefs.getString(KEY_API_TOKEN, null)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return if (raw.startsWith(ENC_TOKEN_PREFIX)) {
+            com.fishbowl.app.security.FishbowlKeystoreCrypto.decrypt(context, raw.removePrefix(ENC_TOKEN_PREFIX))
+                ?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            // Transparently migrate legacy plaintext cached token to Keystore AES-256-GCM.
+            val encrypted = com.fishbowl.app.security.FishbowlKeystoreCrypto.encrypt(context, raw)
+            if (!encrypted.isNullOrBlank()) {
+                prefs.edit().putString(KEY_API_TOKEN, "$ENC_TOKEN_PREFIX$encrypted").apply()
+            }
+            raw
+        }
     }
 
     @JvmStatic
@@ -2507,10 +2519,16 @@ object JellyfinApiClient {
         status: AuthStatus
     ) {
         if (context == null) return
+        val encrypted = com.fishbowl.app.security.FishbowlKeystoreCrypto.encrypt(context, token)
         val editor = getPrefs(context).edit()
-            .putString(KEY_API_TOKEN, token)
             .putString(KEY_API_KEY_NAME, FISHBOWL_API_KEY_NAME)
             .putString(KEY_LAST_AUTH_STATUS, status.name)
+        if (!encrypted.isNullOrBlank()) {
+            editor.putString(KEY_API_TOKEN, "$ENC_TOKEN_PREFIX$encrypted")
+        } else {
+            // Fail closed: do not persist plaintext API tokens if encryption fails.
+            editor.remove(KEY_API_TOKEN)
+        }
         if (!userId.isNullOrBlank()) editor.putString(KEY_LAST_USER_ID, userId)
         if (!username.isNullOrBlank()) editor.putString(KEY_LAST_USERNAME, username)
         editor.apply()

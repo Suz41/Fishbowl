@@ -1,12 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <!--
-      Permits cleartext HTTP traffic strictly for local Jellyfin daemon and LAN communication
-      (Jellyfin: 8096) while enforcing system-level CA certificate trust anchors for external HTTPS.
+      Cleartext HTTP remains permitted for base-config solely because Android network security
+      configs cannot express RFC1918/private LAN CIDR wildcards, and Fishbowl's local LAN display
+      prober (NativeDisplayProbeEngine) queries smart TVs/DIAL/UPnP endpoints over HTTP on LAN IPs.
+      Loopback Jellyfin hosting runs on 127.0.0.1:8096. External APIs and update endpoints below
+      strictly forbid cleartext HTTP and require valid system-CA HTTPS certificates.
     -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">themoviedb.org</domain>
+        <domain includeSubdomains="true">omdbapi.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>

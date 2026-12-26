@@ -55,12 +55,21 @@ public final class FishbowlKeystoreCrypto {
         synchronized (sLock) {
             try {
                 SecretKey secretKey = getOrCreateSecretKey(context);
-                byte[] iv = new byte[GCM_IV_LENGTH_BYTES];
-                new SecureRandom().nextBytes(iv);
-
                 Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-                GCMParameterSpec spec = new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv);
-                cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);
+                byte[] iv;
+                if (Boolean.TRUE.equals(sUseKeystore)) {
+                    // Let AndroidKeyStore generate a randomized IV (required when randomizedEncryptionRequired=true).
+                    cipher.init(Cipher.ENCRYPT_MODE, secretKey);
+                    iv = cipher.getIV();
+                } else {
+                    iv = new byte[GCM_IV_LENGTH_BYTES];
+                    new SecureRandom().nextBytes(iv);
+                    cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv));
+                }
+                if (iv == null || iv.length != GCM_IV_LENGTH_BYTES) {
+                    Log.e(TAG, "Unexpected GCM IV length from cipher provider");
+                    return null;
+                }
 
                 byte[] plainBytes = plainText.getBytes(StandardCharsets.UTF_8);
                 byte[] cipherBytes = cipher.doFinal(plainBytes);
@@ -116,6 +125,9 @@ public final class FishbowlKeystoreCrypto {
                 ks.load(null);
                 sUseKeystore = true;
             } catch (Throwable t) {
+                if (isAndroidRuntime()) {
+                    throw new IllegalStateException("AndroidKeyStore unavailable; refusing insecure plaintext key fallback", t);
+                }
                 sUseKeystore = false;
             }
         }
@@ -132,19 +144,25 @@ public final class FishbowlKeystoreCrypto {
                         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                         .setKeySize(256)
-                        .setRandomizedEncryptionRequired(false); // We provide secure random IV explicitly
+                        .setRandomizedEncryptionRequired(true);
 
                 keyGenerator.init(builder.build());
                 keyGenerator.generateKey();
             }
             return (SecretKey) keyStore.getKey(KEY_ALIAS, null);
         } else {
-            // JVM unit test / non-AndroidKeyStore environment
+            // Non-Android JVM unit test runner only (blocked on real Android by isAndroidRuntime()).
             if (sFallbackKey == null) {
                 sFallbackKey = getOrCreateFallbackKey(context);
             }
             return sFallbackKey;
         }
+    }
+
+    private static boolean isAndroidRuntime() {
+        String vm = System.getProperty("java.vm.name");
+        return vm != null && (vm.toLowerCase(java.util.Locale.ROOT).contains("dalvik")
+                || vm.toLowerCase(java.util.Locale.ROOT).contains("art"));
     }
 
     private static SecretKey getOrCreateFallbackKey(Context context) throws Exception {

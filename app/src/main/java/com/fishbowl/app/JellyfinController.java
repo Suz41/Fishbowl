@@ -1622,7 +1622,17 @@ public class JellyfinController {
         processWorkers.execute(() -> {
             try {
                 int exitCode = process.waitFor();
+                // Pre-read disk/storage diagnostics outside synchronized lock to prevent lock contention.
+                final boolean wasStopRequested;
+                synchronized (JellyfinController.this) {
+                    if (process != jellyfinProcess || generation != launchGeneration.get()) return; // stale
+                    wasStopRequested = stopRequested;
+                }
+                long freeMb = wasStopRequested ? -1L : getAvailableInternalStorageMb();
+                String diskLog = wasStopRequested ? "" : getDiskLogs().toLowerCase(Locale.ROOT);
                 final boolean shouldRecover;
+                final String killReason;
+                final long killUptime;
                 synchronized (JellyfinController.this) {
                     if (process != jellyfinProcess || generation != launchGeneration.get()) return; // stale
                     lastExitCode = exitCode;
@@ -1630,23 +1640,22 @@ public class JellyfinController {
                     cancelHealthCheckLocked();
 
                     long uptime = (serverStartTimeMs > 0) ? (System.currentTimeMillis() - serverStartTimeMs) / 1000 : 0;
+                    killUptime = uptime;
 
                     if (stopRequested) {
                         shouldRecover = false;
                         if (exitCode == 137 || exitCode == 143) {
                             appendLogLocked("Jellyfin force-killed upon user stop request (exit " + exitCode + ")");
                             setStateLocked(State.STOPPED);
-                            recordKillEvent(ctx, "Manual Force-Stop (destroyForcibly / exit " + exitCode + ")", exitCode, uptime);
+                            killReason = "Manual Force-Stop (destroyForcibly / exit " + exitCode + ")";
                         } else {
                             appendLogLocked("Jellyfin stopped normally (exit " + exitCode + ")");
                             setStateLocked(State.STOPPED);
-                            recordKillEvent(ctx, "Manual Stop by User (exit " + exitCode + ")", exitCode, uptime);
+                            killReason = "Manual Stop by User (exit " + exitCode + ")";
                         }
                     } else {
                         shouldRecover = true;
-                        long freeMb = getAvailableInternalStorageMb();
-                        boolean diskFull = freeMb < 50;
-                        String diskLog = getDiskLogs().toLowerCase(Locale.ROOT);
+                        boolean diskFull = (freeMb >= 0L && freeMb < 50L);
                         if (diskLog.contains("database or disk is full") || diskLog.contains("sqlite_full")
                                 || diskLog.contains("no space left") || diskLog.contains("not enough space")
                                 || diskLog.contains("enospc")) {
@@ -1657,25 +1666,26 @@ public class JellyfinController {
                             lastError = "STORAGE IS FULL — Device internal storage is full (" + freeMb + " MB free). SQLite database or disk is full.";
                             appendLogLocked("CRITICAL: " + lastError);
                             setStateLocked(State.FAILED);
-                            recordKillEvent(ctx, "Storage Full (SQLite ENOSPC)", exitCode, uptime);
+                            killReason = "Storage Full (SQLite ENOSPC)";
                         } else if (exitCode == 137 || exitCode == 143) {
                             lastError = "PROCESS TERMINATED (exit " + exitCode + " - cause unconfirmed)";
                             appendLogLocked("ERROR: " + lastError);
                             setStateLocked(State.CRASHED);
-                            recordKillEvent(ctx, "Unexpected signal-like exit; cause unconfirmed", exitCode, uptime);
+                            killReason = "Unexpected signal-like exit; cause unconfirmed";
                         } else if (currentState == State.STARTING) {
                             lastError = "JELLYFIN FAILED TO START (exit " + exitCode + ")";
                             appendLogLocked("ERROR: " + lastError);
                             setStateLocked(State.FAILED);
-                            recordKillEvent(ctx, "Startup Sequence Failure", exitCode, uptime);
+                            killReason = "Startup Sequence Failure";
                         } else {
                             lastError = "JELLYFIN CRASHED (exit " + exitCode + ")";
                             appendLogLocked("ERROR: " + lastError);
                             setStateLocked(State.CRASHED);
-                            recordKillEvent(ctx, "Process Crash", exitCode, uptime);
+                            killReason = "Process Crash";
                         }
                     }
                 }
+                recordKillEvent(ctx, killReason, exitCode, killUptime);
 
                 // Clean up any orphaned FFmpeg transcode jobs left behind by unexpected termination.
                 if (shouldRecover) {

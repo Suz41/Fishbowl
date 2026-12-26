@@ -320,6 +320,7 @@ object BackupDiscovery {
     @JvmStatic
     fun collectCandidateBackupDirs(context: Context): List<File> {
         val dirs = LinkedHashSet<File>()
+        runCatching { BackupRestoreManager.getPrivateAutoBackupDirectory(context).let { dirs.add(it) } }
         runCatching { BackupRestoreManager.getBackupDirectory(context)?.let { dirs.add(it) } }
         runCatching {
             val mediaRoot = MediaStorageManager.getInstance(context).mediaRoot
@@ -346,6 +347,10 @@ object BackupDiscovery {
     fun collectStandaloneDbCandidates(context: Context?): List<DbCandidate> {
         val files = LinkedHashMap<String, String>()
         if (context != null) {
+            runCatching {
+                val privDb = File(BackupRestoreManager.getPrivateAutoBackupDirectory(context), "auto_jellyfin_backup.db")
+                files[privDb.absolutePath] = "Private Auto DB Backup"
+            }
             runCatching {
                 val mediaRoot = MediaStorageManager.getInstance(context).mediaRoot
                 if (mediaRoot != null) {

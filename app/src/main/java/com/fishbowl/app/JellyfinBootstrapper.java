@@ -74,6 +74,7 @@ public class JellyfinBootstrapper {
     }
 
     private static final Object EXTRACT_LOCK = new Object();
+    private static final Object NETWORK_XML_LOCK = new Object();
     private static volatile Boolean isInitializedCached = null;
     private static volatile boolean symlinksVerified = false;
     private static volatile boolean installInProgress = false;
@@ -224,40 +225,36 @@ public class JellyfinBootstrapper {
     }
 
     public static boolean isRemoteAccessEnabled() {
-        try {
-            File networkXml = new File(AppPaths.getJellyfinConfigDir(), "network.xml");
-            if (!networkXml.exists() || networkXml.length() == 0) return false;
-            String xml = new String(readAllBytesCompat(networkXml), StandardCharsets.UTF_8);
-            int start = xml.indexOf("<EnableRemoteAccess>");
-            if (start == -1) return false;
-            int end = xml.indexOf("</EnableRemoteAccess>", start);
-            if (end == -1) return false;
-            String val = xml.substring(start + "<EnableRemoteAccess>".length(), end).trim();
-            return "true".equalsIgnoreCase(val);
-        } catch (Throwable ignored) {
-            return false;
+        synchronized (NETWORK_XML_LOCK) {
+            try {
+                File networkXml = new File(AppPaths.getJellyfinConfigDir(), "network.xml");
+                if (!networkXml.exists() || networkXml.length() == 0) return false;
+                String xml = new String(readAllBytesCompat(networkXml), StandardCharsets.UTF_8);
+                int start = xml.indexOf("<EnableRemoteAccess>");
+                if (start == -1) return false;
+                int end = xml.indexOf("</EnableRemoteAccess>", start);
+                if (end == -1) return false;
+                String val = xml.substring(start + "<EnableRemoteAccess>".length(), end).trim();
+                return "true".equalsIgnoreCase(val);
+            } catch (Throwable ignored) {
+                return false;
+            }
         }
     }
 
     public static boolean setRemoteAccessEnabled(boolean enabled) {
-        try {
-            ensureJellyfinNetworkXml();
-            File networkXml = new File(AppPaths.getJellyfinConfigDir(), "network.xml");
-            String xml = new String(readAllBytesCompat(networkXml), StandardCharsets.UTF_8);
-            String updated = patchRemoteAccessXml(xml, enabled);
-            if (updated.equals(xml)) return true;
-            File tmp = new File(networkXml.getParentFile(), "network.xml.tmp");
-            try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write(updated.getBytes(StandardCharsets.UTF_8));
-                out.flush();
+        synchronized (NETWORK_XML_LOCK) {
+            try {
+                ensureJellyfinNetworkXml();
+                File networkXml = new File(AppPaths.getJellyfinConfigDir(), "network.xml");
+                String xml = new String(readAllBytesCompat(networkXml), StandardCharsets.UTF_8);
+                String updated = patchRemoteAccessXml(xml, enabled);
+                if (updated.equals(xml)) return true;
+                return InstallJournal.writeAtomically(networkXml, updated);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to update EnableRemoteAccess: " + t.getMessage());
+                return false;
             }
-            if (networkXml.exists()) networkXml.delete();
-            boolean ok = tmp.renameTo(networkXml);
-            if (!ok && tmp.exists()) tmp.delete();
-            return ok;
-        } catch (Throwable t) {
-            Log.w(TAG, "Failed to update EnableRemoteAccess: " + t.getMessage());
-            return false;
         }
     }
 
@@ -321,38 +318,38 @@ public class JellyfinBootstrapper {
     }
 
     public static void ensureJellyfinNetworkXml() {
-        try {
-            File configDir = AppPaths.getJellyfinConfigDir();
-            if (!configDir.exists()) configDir.mkdirs();
+        synchronized (NETWORK_XML_LOCK) {
+            try {
+                File configDir = AppPaths.getJellyfinConfigDir();
+                if (!configDir.exists()) configDir.mkdirs();
 
-            File networkXml = new File(configDir, "network.xml");
-            if (!networkXml.exists() || networkXml.length() == 0) {
-                String xmlContent = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-                        + "<NetworkConfiguration xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n"
-                        + "  <RequireHttps>false</RequireHttps>\n"
-                        + "  <InternalHttpPort>8096</InternalHttpPort>\n"
-                        + "  <InternalHttpsPort>8920</InternalHttpsPort>\n"
-                        + "  <PublicHttpPort>8096</PublicHttpPort>\n"
-                        + "  <PublicHttpsPort>8920</PublicHttpsPort>\n"
-                        + "  <AutoRunWebApp>false</AutoRunWebApp>\n"
-                        + "  <EnableRemoteAccess>false</EnableRemoteAccess>\n"
-                        + "  <LocalNetworkAddresses />\n"
-                        + "  <LocalNetworkSubnets />\n"
-                        + "  <KnownProxies />\n"
-                        + "  <IgnoreVirtualInterfaces>false</IgnoreVirtualInterfaces>\n"
-                        + "  <VirtualInterfaceNames />\n"
-                        + "  <EnablePublishedServerUriByRequest>true</EnablePublishedServerUriByRequest>\n"
-                        + "</NetworkConfiguration>";
-                try (FileOutputStream out = new FileOutputStream(networkXml)) {
-                    out.write(xmlContent.getBytes(StandardCharsets.UTF_8));
+                File networkXml = new File(configDir, "network.xml");
+                if (!networkXml.exists() || networkXml.length() == 0) {
+                    String xmlContent = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                            + "<NetworkConfiguration xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n"
+                            + "  <RequireHttps>false</RequireHttps>\n"
+                            + "  <InternalHttpPort>8096</InternalHttpPort>\n"
+                            + "  <InternalHttpsPort>8920</InternalHttpsPort>\n"
+                            + "  <PublicHttpPort>8096</PublicHttpPort>\n"
+                            + "  <PublicHttpsPort>8920</PublicHttpsPort>\n"
+                            + "  <AutoRunWebApp>false</AutoRunWebApp>\n"
+                            + "  <EnableRemoteAccess>false</EnableRemoteAccess>\n"
+                            + "  <LocalNetworkAddresses />\n"
+                            + "  <LocalNetworkSubnets />\n"
+                            + "  <KnownProxies />\n"
+                            + "  <IgnoreVirtualInterfaces>false</IgnoreVirtualInterfaces>\n"
+                            + "  <VirtualInterfaceNames />\n"
+                            + "  <EnablePublishedServerUriByRequest>true</EnablePublishedServerUriByRequest>\n"
+                            + "</NetworkConfiguration>";
+                    InstallJournal.writeAtomically(networkXml, xmlContent);
+                    Log.i(TAG, "Written default network.xml with LAN enabled and remote access (WAN) disabled by default.");
+                } else {
+                    Log.i(TAG, "Preserving existing custom network.xml.");
                 }
-                Log.i(TAG, "Written default network.xml with LAN enabled and remote access (WAN) disabled by default.");
-            } else {
-                Log.i(TAG, "Preserving existing custom network.xml.");
+                JellyfinEncodingConfig.ensureDefaultEncodingXml(null);
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to write network.xml: " + e.getMessage(), e);
             }
-            JellyfinEncodingConfig.ensureDefaultEncodingXml(null);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to write network.xml: " + e.getMessage(), e);
         }
     }
 

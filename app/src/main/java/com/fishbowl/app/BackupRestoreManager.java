@@ -114,6 +114,40 @@ public final class BackupRestoreManager {
         r.run();
     }
 
+    public static final String PRIVATE_AUTO_BACKUP_DIR_NAME = "auto_backups";
+    private static final String EXCLUDED_EXTERNAL_PREFS_API = "fishbowl_jellyfin_api.xml";
+
+    /**
+     * App-private directory (owner-only) for automatic backups containing database/config state.
+     * Prevents unintended exposure of server credentials and tokens on shared external storage.
+     */
+    public static File getPrivateAutoBackupDirectory(Context context) {
+        File base = (context != null && context.getFilesDir() != null)
+                ? context.getFilesDir()
+                : AppPaths.getFilesDir();
+        File dir = new File(base, PRIVATE_AUTO_BACKUP_DIR_NAME);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        try {
+            dir.setReadable(false, false);
+            dir.setReadable(true, true);
+            dir.setWritable(false, false);
+            dir.setWritable(true, true);
+            dir.setExecutable(false, false);
+            dir.setExecutable(true, true);
+        } catch (Throwable ignored) {}
+        return dir;
+    }
+
+    static boolean shouldIncludePrefInExport(String fileName, boolean isPrivateDestination) {
+        if (fileName == null || !fileName.endsWith(".xml")) return false;
+        if (!isPrivateDestination && EXCLUDED_EXTERNAL_PREFS_API.equals(fileName)) {
+            return false;
+        }
+        return true;
+    }
+
     /**
      * Resolves a writable backup directory preferring the configured FishbowlMedia root.
      */
@@ -254,7 +288,7 @@ public final class BackupRestoreManager {
                 BackupPart.coreDefaults(),
                 true,
                 BackupPreferences.getDestinationTreeUri(context),
-                null,
+                getPrivateAutoBackupDirectory(context),
                 3,
                 PREUPDATE_PREFIX
         );
@@ -291,7 +325,7 @@ public final class BackupRestoreManager {
                 BackupPart.coreDefaults(),
                 true,
                 BackupPreferences.getDestinationTreeUri(context),
-                null,
+                getPrivateAutoBackupDirectory(context),
                 3,
                 PREUPDATE_PREFIX
         );
@@ -318,6 +352,14 @@ public final class BackupRestoreManager {
                 ? req.getDestinationDirOverride()
                 : getBackupDirectory(context);
         long usableDest = localDestDir != null ? localDestDir.getUsableSpace() : usableCache;
+        boolean isPrivateDest = false;
+        if (req.getDestinationTreeUri() == null && localDestDir != null && context != null) {
+            try {
+                File privateRoot = getPrivateAutoBackupDirectory(context).getCanonicalFile();
+                isPrivateDest = localDestDir.getCanonicalFile().equals(privateRoot);
+            } catch (Throwable ignored) {}
+        }
+
         if (usableCache < 50 * 1024 * 1024L || (req.getDestinationTreeUri() == null && usableDest < 50 * 1024 * 1024L)) {
             long minMb = Math.min(usableCache, usableDest) / (1024 * 1024);
             if (callback != null) {
@@ -337,6 +379,7 @@ public final class BackupRestoreManager {
         DocumentFile createdSafDoc = null;
         boolean stoppedServerForBackup = false;
 
+        final boolean isPrivateDestFinal = isPrivateDest;
         try {
             synchronized (DB_MAINTENANCE_LOCK) {
                 boolean wasRunning = isJellyfinProcessRunning();
@@ -357,7 +400,7 @@ public final class BackupRestoreManager {
                     File prefsDir = new File(context.getApplicationInfo().dataDir, "shared_prefs");
                     File stagingPrefs = new File(stagingDir, BackupPart.PREFERENCES.getZipFolder());
                     if (prefsDir.exists() && prefsDir.isDirectory()) {
-                        File[] prefFiles = prefsDir.listFiles((d, name) -> name != null && name.endsWith(".xml"));
+                        File[] prefFiles = prefsDir.listFiles((d, name) -> shouldIncludePrefInExport(name, isPrivateDestFinal));
                         if (prefFiles != null) {
                             for (File pf : prefFiles) {
                                 if (!stagingPrefs.exists()) stagingPrefs.mkdirs();
@@ -2059,57 +2102,36 @@ public final class BackupRestoreManager {
 
                     boolean liveConfigured = isConfiguredJellyfinDatabase(liveDb);
 
-                    File rootDir = null;
-                    if (context != null) {
-                        try { rootDir = MediaStorageManager.getInstance(context).getMediaRoot(); } catch (Throwable ignored) {}
+                    File autoDir = getPrivateAutoBackupDirectory(context);
+                    File targetDb = new File(autoDir, "auto_jellyfin_backup.db");
+                    if (autoDir.exists() && autoDir.isDirectory()) {
+                        File[] staleDbs = autoDir.listFiles((d, name) -> name != null && (name.startsWith("auto_jellyfin_backup_") || name.contains(".tmp-")));
+                        if (staleDbs != null) {
+                            for (File stale : staleDbs) {
+                                try { stale.delete(); } catch (Throwable ignored) {}
+                            }
+                        }
                     }
-                    if (rootDir == null) rootDir = new File(MediaStorageManager.DEFAULT_MEDIA_ROOT);
-
-                    File fishbowlDataDir = new File(rootDir, "data");
-                    if (!fishbowlDataDir.exists()) fishbowlDataDir.mkdirs();
-
-                    File target1 = new File(fishbowlDataDir, "jellyfin.db");
-                    if (!liveConfigured && isConfiguredJellyfinDatabase(target1)) {
-                        Log.w(TAG, "Refusing to overwrite configured external jellyfin.db with unconfigured/empty live DB.");
-                    } else if (fishbowlDataDir.canWrite()) {
-                        File target1Tmp = new File(fishbowlDataDir, "jellyfin.db.tmp");
-                        copyFile(liveDb, target1Tmp);
-                        if (isDatabaseHealthy(target1Tmp)) {
-                            moveFileAtomicallyOrCopy(target1Tmp, target1);
-                            dropStaleWal(fishbowlDataDir);
+                    if (!liveConfigured && isConfiguredJellyfinDatabase(targetDb)) {
+                        Log.w(TAG, "Refusing to overwrite configured auto_jellyfin_backup.db with empty live DB.");
+                    } else if (autoDir.canWrite()) {
+                        File targetTmp = new File(autoDir, "auto_jellyfin_backup.db.tmp");
+                        copyFile(liveDb, targetTmp);
+                        if (isDatabaseHealthy(targetTmp)) {
+                            moveFileAtomicallyOrCopy(targetTmp, targetDb);
+                            try {
+                                targetDb.setReadable(false, false);
+                                targetDb.setReadable(true, true);
+                                targetDb.setWritable(false, false);
+                                targetDb.setWritable(true, true);
+                            } catch (Throwable ignored) {}
                         } else {
-                            target1Tmp.delete();
+                            targetTmp.delete();
                         }
                     }
 
-                    if (context != null) {
-                        File backupsDir = getBackupDirectory(context);
-                        if (backupsDir != null && backupsDir.exists()) {
-                            File[] staleDbs = backupsDir.listFiles((d, name) -> name != null && (name.startsWith("auto_jellyfin_backup_") || name.contains(".tmp-")));
-                            if (staleDbs != null) {
-                                for (File stale : staleDbs) {
-                                    try { stale.delete(); } catch (Throwable ignored) {}
-                                }
-                            }
-                        }
-                        if (backupsDir != null && (backupsDir.exists() || backupsDir.mkdirs()) && backupsDir.canWrite()) {
-                            File target2 = new File(backupsDir, "auto_jellyfin_backup.db");
-                            if (!liveConfigured && isConfiguredJellyfinDatabase(target2)) {
-                                Log.w(TAG, "Refusing to overwrite configured auto_jellyfin_backup.db with empty live DB.");
-                            } else {
-                                File target2Tmp = new File(backupsDir, "auto_jellyfin_backup.db.tmp");
-                                copyFile(liveDb, target2Tmp);
-                                if (isDatabaseHealthy(target2Tmp)) {
-                                    moveFileAtomicallyOrCopy(target2Tmp, target2);
-                                } else {
-                                    target2Tmp.delete();
-                                }
-                            }
-                        }
-                    }
-
-                    flushDisk(fishbowlDataDir);
-                    Log.i(TAG, "Auto-backup of Jellyfin database completed safely (" + liveDb.length() + " bytes)");
+                    flushDisk(autoDir);
+                    Log.i(TAG, "Auto-backup of Jellyfin database completed safely in app-private storage (" + liveDb.length() + " bytes)");
                 } catch (Throwable t) {
                     Log.w(TAG, "Auto-backup of Jellyfin database failed: " + t.getMessage());
                 }
