@@ -35,12 +35,12 @@ Fishbowl turns an ARM64 Android phone or tablet into a self-contained local Jell
 
 ## Bundled Offline Runtime
 
-The APK bundles a self-contained `split-components` `xz -7` runtime (`109,216,308` bytes compressed, `343,504,232` bytes uncompressed, `3,087` entries; zero internet required to install):
+The APK bundles a self-contained `split-components` `xz -7` runtime (`109,002,352` bytes compressed, `343,412,072` bytes uncompressed, `3,087` entries; zero internet required to install):
 
 | Component | Version |
 | --- | --- |
 | Jellyfin Server & Web | `12.4.0` (EF Core compiled model, plugin discovery cache, splashscreen SHA-256 cache, MediaCodec async backend) |
-| .NET / ASP.NET Core | `10.0.16-2` (`linux-bionic-arm64`) |
+| .NET / ASP.NET Core | `10.0.16-2` (`linux-bionic-arm64`, CI-built portable `System.Net.NetworkInformation.dll` with `0` Termux `resolv.conf` references) |
 | Jellyfin-FFmpeg | `8.1.3-2` (`Jellyfin-Fishbowl-8.1.3-2`, MediaCodec HLS patches) |
 | SQLite | `3.55.0` (`libe_sqlite3.so`) |
 | OpenSSL | `3.5.10` (`libssl.so.3`, `libcrypto.so.3`) |
@@ -52,6 +52,8 @@ See [docs/runtime-compatibility-manifest.json](docs/runtime-compatibility-manife
 ## What's Updated
 
 Full history is maintained in [CHANGELOG.md](CHANGELOG.md), Phase 8 details in [docs/adaptive-reliability.md](docs/adaptive-reliability.md), Phase 8.1-8.3 stabilization details in [docs/stabilization-report.md](docs/stabilization-report.md), and the Phase 7 RC report in [docs/production-readiness.md](docs/production-readiness.md).
+
+- **API 21-25 Compat, Portable `.NET 10.0.16` & OpenSSL Audit (`cdd8bd29`..`57864579`):** Eliminated all `84` `NewApi` and `1` `MissingSuperCall` lint findings via `AndroidCompat.java` (`0` app lint errors); fixed `Health Checks` rounding (`99.9%`); reproducibly rebuilt and overlaid portable `System.Net.NetworkInformation.dll` (`83,456` B, `0` Termux `resolv.conf` references, `-213,956` B `runtime-dotnet.tar.xz`); audited and preserved OpenSSL `libssl/libcrypto` `.so.3`/`.so.4`; removed/deferred Custom IP/URL & QR UI (`e18ffe15`). Verified on SM6450 (`REINSTALL RUNTIME` `12,009 ms`, `4/4` `200`, `13.0 ms` `/health`, `52` suites / `401` tests, R8 Release APK `122,216,864` B, CI green).
 
 - **Phase 8.1-8.3 (`a5f122b9`, `1735a305`):** Integrated live `TranscodeAdmissionController`, cached PSI probing, and adaptive live throttling in `JellyfinServerService`; added `FILTER_INIT_FAILURE`/`TONEMAP_FAILURE`/`CORRUPT_MEDIA` taxonomy and codec-list restoration; replaced hardcoded public DNS in `resolv.conf` with atomic `LinkProperties` DNS and exported `FISHBOWL_LOCAL_ADDRESSES`/`FISHBOWL_DNS_SERVERS`; excluded extraction time from replacement startup metrics; added disk-aware `pruneSegmentsForStorage()`; split `serverLmk` vs `cachedEvictions` with `ApplicationExitInfo.REASON_*` constants and synchronized monotonic lifetime counters; updated `THIRD_PARTY_LICENSES.md` and added `scripts/audit-termux-paths.py` (`51` suites / `400` tests, R8 Release APK `122,429,408` B).
 
@@ -70,12 +72,12 @@ Measured on **iQOO Z9x (`I2219`, Snapdragon 6 Gen 1 / `SM6450`, 3.39 GiB usable 
 
 | Metric | Result | Notes |
 | --- | ---: | --- |
-| Clean R8 Release APK (`arm64-v8a`) | **122,429,408 B** | `7/7` native `.so` libraries `16 KiB` aligned (`1735a305`, `F862C520...`) |
-| Unit tests / CI | **51 suites / 400 tests** | `0` failures; `lintDebug`, Debug, and R8 Release green (`a5f122b9` CI green) |
-| Warm startup / Clean stop | **7.41 s / 1.59 s** | R8 Release APK wall time (`6.97s` warm med in P6.6) |
+| Clean R8 Release APK (`arm64-v8a`) | **122,216,864 B** | `7/7` native `.so` libraries `16 KiB` aligned (`57864579`, `46CBAD9E...`) |
+| Unit tests / CI | **52 suites / 401 tests** | `0` failures, `0` app lint errors (`0` `NewApi`); `57864579` Linter & Build CI green |
+| Warm startup / Clean stop | **7.41 s / 1.59 s** | R8 Release APK wall time (`6.97s` warm med in P6.6; `12.0s` full reinstall+extract on `57864579`) |
 | Cold startup (`fastPath=false`) | **8.51–10.90 s** | `19.28 s` under `836 KiB` swap / thermal status 4 |
-| `/health` latency (5x avg) | **16.9 ms** | `13.0–19.5 ms` on R8 Release APK |
-| Idle memory (R8 Release app) | **52.4 MiB PSS** | `+8.3 MiB` SwapPss (Jellyfin `172.8 MiB` PSS in settled 30s Debug sample) |
+| `/health` latency (5x avg) | **13.0 ms** | `10.2–18.4 ms` post-reinstall on `57864579` R8 Release (`16.9 ms` in P7) |
+| Idle memory (R8 Release app) | **27.7 MiB PSS** | `+20.9 MiB` SwapPss (`e18ffe15` settled idle; `52.4 + 8.3 MiB` in P7) |
 | API Direct Play (`1x` / `3x`) | **206 (`280.5 ms` / `46–52 ms`)** | Simultaneous HTTP byte ranges |
 | API H.264 HW MPEG-TS / fMP4 | **2.53–2.78x / 2.90x** | `1920x872`, `-ndk_codec 1 -ndk_async 1` |
 | API Concurrent DP + HW TS | **2.79x** | Zero slowdown vs single `2.78x` stream |
