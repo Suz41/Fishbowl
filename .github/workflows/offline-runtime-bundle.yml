@@ -1,7 +1,7 @@
 name: Offline runtime bundle & benchmark
 on:
   push:
-    branches: [feature/offline-runtime-installation, feature/playback-engine-optimization]
+    branches: [feature/offline-runtime-installation, feature/playback-engine-optimization, feature/adaptive-reliability-phase8]
     paths:
       - '.github/workflows/offline-runtime-bundle.yml'
       - 'scripts/prune-runtime-artifacts.py'
@@ -17,6 +17,11 @@ on:
         description: 'Run ID of verified jellyfin-managed-integration artifact'
         required: false
         default: '51618647725'
+        type: string
+      dotnet_portable_run_id:
+        description: 'Run ID of verified dotnet-bionic-10.0.16-portable artifact (0 Termux resolv.conf)'
+        required: false
+        default: '52086705992'
         type: string
       xz_level:
         description: 'XZ compression preset (7 recommended: 16 MiB dict, best size/RAM balance)'
@@ -46,13 +51,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/in/native" "$RUNNER_TEMP/in/managed"
+          mkdir -p "$RUNNER_TEMP/in/native" "$RUNNER_TEMP/in/managed" "$RUNNER_TEMP/in/dotnet-portable"
           NATIVE_RUN="${{ inputs.native_run_id || '51618647725' }}"
           MANAGED_RUN="${{ inputs.managed_run_id || '51618647725' }}"
+          DOTNET_PORTABLE_RUN="${{ inputs.dotnet_portable_run_id || '52086705992' }}"
           gh run download "$NATIVE_RUN" -n android-native-integration-arm64 -D "$RUNNER_TEMP/in/native"
           gh run download "$MANAGED_RUN" -n jellyfin-managed-integration -D "$RUNNER_TEMP/in/managed"
+          gh run download "$DOTNET_PORTABLE_RUN" -n dotnet-bionic-10.0.16-portable -D "$RUNNER_TEMP/in/dotnet-portable"
           (cd "$RUNNER_TEMP/in/native" && sha256sum -c native-integration-candidate.tar.gz.sha256)
           (cd "$RUNNER_TEMP/in/managed" && sha256sum -c jellyfin-managed-candidate.tar.gz.sha256)
+          (cd "$RUNNER_TEMP/in/dotnet-portable" && sha256sum -c dotnet-bionic-10.0.16-portable.tar.xz.sha256)
 
       - name: Assemble unified offline usr/ tree
         run: |
@@ -127,6 +135,23 @@ jobs:
 
           # Start from verified native Android Bionic runtime (.NET/ASP.NET 10.0.16-2, FFmpeg 8.1.3-2, SQLite 3.55.0, OpenSSL 3.5.10)
           cp -a "$NAT/usr/." "$USR/"
+
+          # Replace Termux-patched System.Net.NetworkInformation.dll with reproducible upstream-built
+          # Android-portable System.Net.NetworkInformation.dll (0 com.termux references, catches
+          # DirectoryNotFoundException, honors FISHBOWL_RESOLV_CONF and FISHBOWL_DNS_SERVERS).
+          mkdir -p "$WORK/dotnet-portable"
+          tar -xJf "$RUNNER_TEMP/in/dotnet-portable/dotnet-bionic-10.0.16-portable.tar.xz" -C "$WORK/dotnet-portable" --wildcards '*/System.Net.NetworkInformation.dll'
+          PORTABLE_NI=$(find "$WORK/dotnet-portable" -name 'System.Net.NetworkInformation.dll' -type f | head -n 1)
+          test -s "$PORTABLE_NI"
+          python3 - "$PORTABLE_NI" <<'PY'
+          import pathlib, sys
+          data = pathlib.Path(sys.argv[1]).read_bytes()
+          u16 = data.decode("utf-16le", errors="ignore")
+          assert "com.termux" not in u16 and b"com.termux" not in data, "Termux ref found in portable NetInfo"
+          assert "FISHBOWL_RESOLV_CONF" in u16 and "FISHBOWL_DNS_SERVERS" in u16, "Missing Fishbowl DNS fallback"
+          print("VERIFIED: portable System.Net.NetworkInformation.dll has 0 com.termux refs")
+          PY
+          cp -a "$PORTABLE_NI" "$USR/lib/dotnet/shared/Microsoft.NETCore.App/10.0.16/System.Net.NetworkInformation.dll"
 
           # Replace lib/jellyfin with latest optimized managed overlay (preserving web separately)
           rm -rf "$USR/lib/jellyfin"
@@ -216,7 +241,7 @@ jobs:
             "components": {
               "jellyfinServer": { "version": "12.4.0", "sourceCommit": "83d0d0e7f76e23e2e085c8ff67d28b772d35967d", "managedCiRun": "${{ inputs.managed_run_id || '51618647725' }}", "efCompiledModel": true, "pluginDiscoveryCache": true, "lazyPluginDeps": true, "deferredInit": true, "setupServerSkip": true, "migrationFastPath": true, "ffmpegCapsCache": true, "splashscreenCache": true, "mediacodecBackend": true, "mediacodecAsync": true },
               "jellyfinWeb": { "version": "12.4.0", "source": "${EXPECTED_LEGACY}" },
-              "dotnetRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64", "nativeCiRun": "${{ inputs.native_run_id || '51618647725' }}" },
+              "dotnetRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64", "nativeCiRun": "${{ inputs.native_run_id || '51618647725' }}", "portableNetInfoCiRun": "${{ inputs.dotnet_portable_run_id || '52086705992' }}" },
               "aspnetcoreRuntime": { "version": "10.0.16-2", "rid": "linux-bionic-arm64" },
               "ffmpeg": { "version": "8.1.3-2", "extraVersion": "Jellyfin-Fishbowl-8.1.3-2", "mediacodecCompiled": true, "mediacodecHlsPatch": true, "v4l2m2mEnabled": false },
               "sqlite": { "version": "3.55.0", "library": "libe_sqlite3.so" },
@@ -234,6 +259,8 @@ jobs:
             --metadata-json "$RUNNER_TEMP/bundle-work/evidence/runtime-metadata.json" \
             --xz-level "${{ inputs.xz_level || '7' }}"
           cp -a "$RUNNER_TEMP/bundle-work/evidence" "$RUNNER_TEMP/bundle-out/evidence"
+          python3 scripts/audit-termux-paths.py "$RUNNER_TEMP/bundle-out/split-components/runtime-dotnet.tar.xz" | tee "$RUNNER_TEMP/bundle-out/evidence/termux-audit.txt"
+          grep -q 'Total resolv.conf Termux references: 0' "$RUNNER_TEMP/bundle-out/evidence/termux-audit.txt"
           ls -lh "$RUNNER_TEMP/bundle-out/single-solid" "$RUNNER_TEMP/bundle-out/split-components"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

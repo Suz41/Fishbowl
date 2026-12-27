@@ -163,11 +163,15 @@ CORECLR_SO=$(find "$WORK/runtime/artifacts/bin/coreclr" -maxdepth 3 -name 'libco
 if [[ -n "$CORECLR_SO" && ! -f "$SHARED_DST/libcoreclr.so" ]]; then
   cp -a "$(dirname "$CORECLR_SO")/." "$SHARED_DST/"
 fi
-FXR_SO=$(find "$WORK/runtime/artifacts/bin" -maxdepth 4 -name 'libhostfxr.so' 2>/dev/null | head -n 1 || true)
-if [[ -n "$FXR_SO" ]]; then
-  cp -av "$FXR_SO" "$FXR_DST/libhostfxr.so"
+if [[ -s "$SHARED_DST/libhostfxr.so" ]]; then
+  cp -av "$SHARED_DST/libhostfxr.so" "$FXR_DST/libhostfxr.so"
+else
+  FXR_SO=$(find "$WORK/runtime/artifacts/bin" -maxdepth 4 -path '*arm64*' -name 'libhostfxr.so' 2>/dev/null | head -n 1 || true)
+  if [[ -n "$FXR_SO" ]]; then
+    cp -av "$FXR_SO" "$FXR_DST/libhostfxr.so"
+  fi
 fi
-POLICY_SO=$(find "$WORK/runtime/artifacts/bin" -maxdepth 4 -name 'libhostpolicy.so' 2>/dev/null | head -n 1 || true)
+POLICY_SO=$(find "$WORK/runtime/artifacts/bin" -maxdepth 4 -path '*arm64*' -name 'libhostpolicy.so' 2>/dev/null | head -n 1 || true)
 if [[ -n "$POLICY_SO" && ! -f "$SHARED_DST/libhostpolicy.so" ]]; then
   cp -av "$POLICY_SO" "$SHARED_DST/libhostpolicy.so"
 fi
@@ -178,7 +182,12 @@ fi
 test -s "$SHARED_DST/System.Net.NetworkInformation.dll"
 test -s "$SHARED_DST/libcoreclr.so"
 test -s "$FXR_DST/libhostfxr.so"
-find "$SHARED_DST" -maxdepth 1 -type f -name '*.so' -o -name '*.dll' | wc -l | tee "$ART/evidence/dotnet-staged-count.txt"
+find "$SHARED_DST" -maxdepth 1 -type f \( -name '*.so' -o -name '*.dll' \) | wc -l | tee "$ART/evidence/dotnet-staged-count.txt"
+# Reject any non-AArch64 or misaligned .so accidentally picked up from host build output.
+for so in "$FXR_DST/libhostfxr.so" "$SHARED_DST/libcoreclr.so" "$SHARED_DST/libclrjit.so" "$SHARED_DST/libhostpolicy.so" "$SHARED_DST/libSystem.Native.so"; do
+  test -s "$so"
+  python3 "$HERE/verify-android-elf.py" --readelf "$TC/bin/llvm-readelf" "$so"
+done
 
 # Verify ZERO Termux strings in the rebuilt System.Net.NetworkInformation.dll and CoreCLR libs.
 python3 - "$ART/usr/lib/dotnet" <<'PY'
