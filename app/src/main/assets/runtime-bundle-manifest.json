@@ -7,8 +7,8 @@
   "minAndroidApi": 24,
   "targetAndroidApi": 35,
   "xzLevel": 7,
-  "totalCompressedBytes": 109216308,
-  "totalUncompressedBytes": 343504232,
+  "totalCompressedBytes": 109002352,
+  "totalUncompressedBytes": 343412072,
   "entryCount": 3087,
   "components": {
     "jellyfinServer": {
@@ -33,7 +33,9 @@
     "dotnetRuntime": {
       "version": "10.0.16-2",
       "rid": "linux-bionic-arm64",
-      "nativeCiRun": "51618647725"
+      "nativeCiRun": "51618647725",
+      "portableNetInfoCiRun": "52086705992",
+      "bundleCiRun": "52106707752"
     },
     "aspnetcoreRuntime": {
       "version": "10.0.16-2",
@@ -75,15 +77,15 @@
     },
     {
       "id": "dotnet",
-      "archiveSha256": "532cc519835e29d172c9e50cb47b6779e8776f83e2ecdfca5adb3f6556ee1551",
-      "compressedBytes": 26986860,
-      "uncompressedBytes": 103849590,
+      "archiveSha256": "9e96634737aac8112c498634c0aaa4eba08f2bbca9bab19601cbae562d779058",
+      "compressedBytes": 26772904,
+      "uncompressedBytes": 103757430,
       "entryCount": 340,
       "parts": [
         {
           "name": "runtime-dotnet.tar.xz",
-          "bytes": 26986860,
-          "sha256": "532cc519835e29d172c9e50cb47b6779e8776f83e2ecdfca5adb3f6556ee1551"
+          "bytes": 26772904,
+          "sha256": "9e96634737aac8112c498634c0aaa4eba08f2bbca9bab19601cbae562d779058"
         }
       ]
     },
