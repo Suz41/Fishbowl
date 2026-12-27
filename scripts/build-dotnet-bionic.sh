@@ -89,7 +89,8 @@ SSL="$WORK/ssl"
 PATCH_DIR="$WORK/bionic-patches"
 mkdir -p "$PATCH_DIR"
 for pf in 0007-set-TargetsLinuxBionic-from-TargetRid.patch 0014-enable-coreclr-for-linux-bionic.patch 0017-hostpolicy-runtime-contract-buffer-terminator.patch 0018-no-xplat-eventsource-on-linux-bionic.patch 0019-system-native-ioctl-check-on-bionic.patch 0020-single-file-native-libs-on-linux-bionic.patch 0021-runtime-native-libs-System.Security.Cryptography.Native-ocsp-bio.patch; do
-  curl -fsSL --proto '=https' --retry 3 "https://raw.githubusercontent.com/termux/termux-packages/$TERMUX_REF/packages/dotnet10.0/$pf" -o "$PATCH_DIR/$pf"
+  curl -fsSL --proto '=https' --retry 6 --retry-delay 3 --retry-all-errors "https://raw.githubusercontent.com/termux/termux-packages/$TERMUX_REF/packages/dotnet10.0/$pf" -o "$PATCH_DIR/$pf"
+  sleep 1
   sed 's|^--- a/src/runtime/|--- a/|; s|^+++ b/src/runtime/|+++ b/|; s|^diff --git a/src/runtime/|diff --git a/|' "$PATCH_DIR/$pf" > "$PATCH_DIR/$pf.norm"
   if git -C "$WORK/runtime" apply --check -p1 "$PATCH_DIR/$pf.norm" 2>/dev/null; then
     git -C "$WORK/runtime" apply -p1 "$PATCH_DIR/$pf.norm"
@@ -105,7 +106,8 @@ APTROOT="$WORK/apt"
 mkdir -p "$APTROOT/lists/partial" "$APTROOT/archives/partial" "$APTROOT/keys" "$WORK/deps"
 touch "$APTROOT/status"
 for key in agnostic-apollo grimler kcubeterm landfillbaby mradityaalok 2096779623 thunder-coding termux-autobuilds; do
-  curl -fsSL --proto '=https' --retry 3 "https://raw.githubusercontent.com/termux/termux-packages/$TERMUX_REF/packages/termux-keyring/$key.gpg" -o "$APTROOT/keys/$key.gpg"
+  curl -fsSL --proto '=https' --retry 6 --retry-delay 3 --retry-all-errors "https://raw.githubusercontent.com/termux/termux-packages/$TERMUX_REF/packages/termux-keyring/$key.gpg" -o "$APTROOT/keys/$key.gpg"
+  sleep 1
 done
 cat "$APTROOT"/keys/*.gpg > "$APTROOT/termux.gpg"
 printf 'deb [arch=aarch64 signed-by=%s] https://packages.termux.dev/apt/termux-main stable main\n' "$APTROOT/termux.gpg" > "$APTROOT/sources.list"
