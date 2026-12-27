@@ -10,7 +10,7 @@ This license applies only to original Fishbowl contributions and does not relice
 
 ## 1. Bundled Runtime & App Dependencies (`feature/adaptive-reliability-phase8` branch)
 
-Component presence and versions reflect the current `feature/adaptive-reliability-phase8` build (`v1.4.11-beta.1`, `versionCode 101418`). See [`docs/runtime-compatibility-manifest.json`](docs/runtime-compatibility-manifest.json) and [`app/src/main/assets/runtime-bundle-manifest.json`](app/src/main/assets/runtime-bundle-manifest.json) for machine-readable archive checksums and component metadata.
+Component presence and versions reflect the current `feature/adaptive-reliability-phase8` build (`v1.5.0-beta.1`, `versionCode 101500`). See [`docs/runtime-compatibility-manifest.json`](docs/runtime-compatibility-manifest.json) and [`app/src/main/assets/runtime-bundle-manifest.json`](app/src/main/assets/runtime-bundle-manifest.json) for machine-readable archive checksums and component metadata.
 
 ### Bundled Server Runtime (ARM64 Bionic)
 

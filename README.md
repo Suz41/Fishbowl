@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=feature%2Fadaptive-reliability-phase8&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
   <a href="https://github.com/Suz41/Fishbowl/tree/feature/adaptive-reliability-phase8"><img src="https://img.shields.io/badge/Branch-feature%2Fadaptive--reliability--phase8-orange?style=flat-square" alt="Branch" /></a>
-  <img src="https://img.shields.io/badge/Version-v1.4.11--beta.1-00A4DC?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-v1.5.0--beta.1-00A4DC?style=flat-square" alt="Version" />
   <a href="https://jellyfin.org"><img src="https://img.shields.io/badge/Jellyfin-12.4.0-9B59B6?style=flat-square&logo=jellyfin&logoColor=white" alt="Jellyfin" /></a>
   <img src="https://img.shields.io/badge/Target%20SDK-35%20(Android%2015)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Target SDK 35" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-F1C40F?style=flat-square" alt="License" /></a>
@@ -52,6 +52,8 @@ See [docs/runtime-compatibility-manifest.json](docs/runtime-compatibility-manife
 ## What's Updated
 
 Full history is maintained in [CHANGELOG.md](CHANGELOG.md), Phase 8 details in [docs/adaptive-reliability.md](docs/adaptive-reliability.md), Phase 8.1-8.3 stabilization details in [docs/stabilization-report.md](docs/stabilization-report.md), and the Phase 7 RC report in [docs/production-readiness.md](docs/production-readiness.md).
+
+- **Phase 8.5 & v1.5.0-beta.1 Preparation (`feature/adaptive-reliability-phase8`):** Removed global blue header progress bar and replaced boxy startup card with minimal unboxed inline strip (`1/4`–`4/4`, `2dp` white bar); replaced stacked multi-client Now Playing cards with a single card and selector chip strip; simplified `BENCH` Summary (2x3 grid, combined `RAM + swap`, deduplicated `Recent Plays`, `DETAILS` tab preserving lifetime counters and full technical specs); turned granted permissions green; upgraded `Accounts & Passwords` (avatar cards, masked password with `SHOW`/`HIDE`); unified `About Fishbowl` `RUNTIME & SPECS` card; fixed `libx264` HW/SW classification, `completed_exit_0` status, battery counter caveat, and `DiagnosticHistory.trimMemoryCaches()` on `TRIM_MEMORY_UI_HIDDEN`. Prepared version `1.5.0-beta.1` (`101500`); see [docs/release-notes-v1.5.0-beta.1.md](docs/release-notes-v1.5.0-beta.1.md).
 
 - **API 21-25 Compat, Portable `.NET 10.0.16` & OpenSSL Audit (`cdd8bd29`..`57864579`):** Eliminated all `84` `NewApi` and `1` `MissingSuperCall` lint findings via `AndroidCompat.java` (`0` app lint errors); fixed `Health Checks` rounding (`99.9%`); reproducibly rebuilt and overlaid portable `System.Net.NetworkInformation.dll` (`83,456` B, `0` Termux `resolv.conf` references, `-213,956` B `runtime-dotnet.tar.xz`); audited and preserved OpenSSL `libssl/libcrypto` `.so.3`/`.so.4`; removed/deferred Custom IP/URL & QR UI (`e18ffe15`). Verified on SM6450 (`REINSTALL RUNTIME` `12,009 ms`, `4/4` `200`, `13.0 ms` `/health`, `52` suites / `401` tests, R8 Release APK `122,216,864` B, CI green).
 

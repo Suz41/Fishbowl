@@ -394,7 +394,7 @@ public class BackupRestoreSecurityTest {
 
     /**
      * Test 10: Dynamic backup manifest version correctness:
-     * - Manifest contains active BuildConfig VERSION_NAME (1.4.11-beta.1) and VERSION_CODE (101418).
+     * - Manifest contains active BuildConfig VERSION_NAME (1.5.0-beta.1) and VERSION_CODE (101500).
      * - Hardcoded legacy versions (1.4.8, 101414) are rejected.
      */
     @Test
@@ -402,8 +402,8 @@ public class BackupRestoreSecurityTest {
         String currentVersion = BuildConfig.VERSION_NAME;
         long currentVersionCode = BuildConfig.VERSION_CODE;
 
-        Assert.assertEquals("Version name must be 1.4.11-beta.1", "1.4.11-beta.1", currentVersion);
-        Assert.assertEquals("Version code must be 101418", 101418L, currentVersionCode);
+        Assert.assertEquals("Version name must be 1.5.0-beta.1", "1.5.0-beta.1", currentVersion);
+        Assert.assertEquals("Version code must be 101500", 101500L, currentVersionCode);
 
         File metaFile = new File(stagingDir, BackupRestoreManager.META_FILENAME);
         String metaJson = "{\n" +
@@ -420,8 +420,8 @@ public class BackupRestoreSecurityTest {
         String content = BackupRestoreManager.readFileToString(metaFile);
         Assert.assertFalse("Must not contain obsolete version 1.4.8", content.contains("\"1.4.8\""));
         Assert.assertFalse("Must not contain obsolete version code 101414", content.contains("101414"));
-        Assert.assertTrue("Must contain current version 1.4.11-beta.1", content.contains("1.4.11-beta.1"));
-        Assert.assertTrue("Must contain current version code 101418", content.contains("101418"));
+        Assert.assertTrue("Must contain current version 1.5.0-beta.1", content.contains("1.5.0-beta.1"));
+        Assert.assertTrue("Must contain current version code 101500", content.contains("101500"));
     }
 
     /**

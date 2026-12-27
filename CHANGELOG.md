@@ -1,9 +1,20 @@
 # Changelog
 
 All notable changes to Fishbowl (standalone Jellyfin Server `12.4.0` for Android ARM64) are documented here.
-Versioning follows `app/build.gradle` (`v1.4.11-beta.1`, `versionCode 101418`). Release tags are gated on maintainer approval and production keystore signing.
+Versioning follows `app/build.gradle` (`v1.5.0-beta.1`, `versionCode 101500`). Release tags are gated on maintainer approval and production keystore signing in GitHub Actions.
 
-## Unreleased — Phase 8: Adaptive Reliability, P0 Smoke Fix & Stabilization (`feature/adaptive-reliability-phase8`)
+## Unreleased — v1.5.0-beta.1 Preparation: Phase 8.5 UI, Diagnostics & Reliability (`feature/adaptive-reliability-phase8`)
+
+### UI & UX
+- **Single selected Now Playing card (`HomeJellyfinSections.kt`):** Replaced stacked multi-client play cards with one active card plus a compact monochrome chip selector and `X / Y CLIENTS` counter (hidden when `<= 1` client is playing). Preserves selection across reordered polls and updates anchors for all active sessions.
+- **Minimal startup strip & header cleanup (`FishbowlActivity.java`, `HomeScreen.kt`):** Removed root `headerProgressBar` and `headerStatusBanner` (eliminating the global blue header bar) and replaced the bulky startup card with a single unboxed monospace row (`1/4`–`4/4`) over a `2dp` white bar (emerald on brief Ready grace).
+- **Simplified `BENCH` Summary (`LogsScreen.kt`):** Added 2x3 quick-glance stat grid (showing combined `RAM + swap` total instead of bare RAM), plain-English stability line, deduplicated `Recent Plays` list, dropped redundant `REFRESH` button, renamed `RESULTS` to `DETAILS`, and tinted poster/OLED modal progress bars white.
+- **Settings polish (`SettingsScreen.kt`, `AboutScreen.kt`):** Turned granted/exempt permission labels green (`#34D399`); upgraded `Accounts & Passwords` with bordered avatar cards, `ADMIN`/`USER` badges, green/amber password status dots, compact `SET PASSWORD` + outlined `RESET` buttons, and masked password input with `SHOW`/`HIDE` toggle; unified `About Fishbowl` into one `RUNTIME & SPECS` card (fixing `Pack`/`age` wrap), monochrome `OPEN SOURCE` section (`FFmpeg GPL-3.0+`), and fixed `FishBowl` typo.
+
+### Diagnostics, Reliability & Release Prep
+- **Phase 8.5B/8.5E fixes:** Added `DiagnosticHistory.trimMemoryCaches()` invoked on `TRIM_MEMORY_UI_HIDDEN` in `JellyfinServerService`; exposed monotonic lifetime counters in `DETAILS`'s `Stability` note when exceeding the rolling 500-event window; annotated `Battery & Temp` with `1% steps vs charge counter`; updated `TranscodeLogTracker` to emit `completed_exit_0` (while keeping `playbackConfirmed: false`) when graceful `q` correlates with exit code `0`; fixed `PlaybackSession.resolveHwAccel` so explicit software video encoders (`libx264`, `libx265`, `libvpx`, `libsvtav1`) classify honestly as `SW` even if Jellyfin reports `mediacodec`.
+- **Phase 8.5F triage:** Confirmed `ArgumentOutOfRangeException` on `SessionManager_PlaybackStop` (`User` null) originates inside the third-party `Jellyfin.Plugin.PlaybackReporting` plugin (left unmodified).
+- **Version bump (`1.5.0-beta.1` / `101500`):** Updated `app/build.gradle`, `RuntimeConfig.kt`, `docs/runtime-compatibility-manifest.json`, `THIRD_PARTY_LICENSES.md`, `SECURITY.md`, tests, and added [docs/release-notes-v1.5.0-beta.1.md](docs/release-notes-v1.5.0-beta.1.md).
 
 ### Added & Fixed (API 21-25 Compat, Portable `.NET 10.0.16`, OpenSSL Audit — `cdd8bd29`..`57864579`)
 - **Zero `NewApi` / API 21-25 compatibility (`cdd8bd29`):** Added `AndroidCompat.java` (`isAlive`, `destroyForcibly`, `waitFor`, `readAllBytes`, `moveReplace`) and API guards eliminating all `84` `NewApi` and `1` `MissingSuperCall` lint findings (`0` app lint errors; `AndroidCompatTest.java`); fixed `DiagnosticHistory` `Health Checks` rounding (`1011 / 1012` -> `99.9%`).

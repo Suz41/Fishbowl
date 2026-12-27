@@ -10,7 +10,8 @@ Security fixes and compatibility updates are actively maintained on the followin
 
 | Version | Status | Notes |
 | :--- | :--- | :--- |
-| **v1.4.x** (v1.4.8+) | Supported | Current active production release line |
+| **v1.5.x** (beta) | Supported | Active pre-release stabilization line (`targetSdk 35`, native runtime) |
+| **v1.4.x** (v1.4.8+) | Supported | Current published release line |
 | **< v1.4.0** | Unsupported | Deprecated legacy releases; upgrade to latest |
 
 ---
