@@ -299,11 +299,13 @@ public final class DiagnosticHistory {
 
     private static void bumpLifetimeCounter(Context context, String key) {
         if (context == null || key == null || key.isEmpty()) return;
-        try {
-            android.content.SharedPreferences p =
-                    context.getSharedPreferences(PREF_LIFETIME_COUNTERS, Context.MODE_PRIVATE);
-            p.edit().putLong(key, p.getLong(key, 0L) + 1L).apply();
-        } catch (RuntimeException ignored) {}
+        synchronized (LOCK) {
+            try {
+                android.content.SharedPreferences p =
+                        context.getSharedPreferences(PREF_LIFETIME_COUNTERS, Context.MODE_PRIVATE);
+                p.edit().putLong(key, p.getLong(key, 0L) + 1L).apply();
+            } catch (RuntimeException ignored) {}
+        }
     }
 
     private static long getLifetimeCounter(Context context, String key) {
@@ -539,17 +541,19 @@ public final class DiagnosticHistory {
                 put(item, "historicalRecord", true);
                 if (!append(app, "events", LIMIT_EVENTS, item)) return;
                 String procName = exit.getProcessName() != null ? exit.getProcessName() : "";
+                int exitReasonCode = exit.getReason();
                 if (procName.contains(":sandboxed_process")) {
                     bumpLifetimeCounter(app, "webviewSandboxedExits");
-                } else if (exit.getReason() == 3) {
+                } else if (exitReasonCode == ApplicationExitInfo.REASON_LOW_MEMORY) {
                     if (isServerForegroundImportance(exit.getImportance())) {
                         bumpLifetimeCounter(app, "serverLmk");
                     } else {
                         bumpLifetimeCounter(app, "cachedEvictions");
                     }
-                } else if (exit.getReason() == 4 || exit.getReason() == 5) {
+                } else if (exitReasonCode == ApplicationExitInfo.REASON_CRASH
+                        || exitReasonCode == ApplicationExitInfo.REASON_CRASH_NATIVE) {
                     bumpLifetimeCounter(app, "crashes");
-                } else if (exit.getReason() == 6) {
+                } else if (exitReasonCode == ApplicationExitInfo.REASON_ANR) {
                     bumpLifetimeCounter(app, "anrs");
                 }
                 seenKeys.add(dedupKey);
@@ -2497,7 +2501,7 @@ public final class DiagnosticHistory {
             if (sel.contains(SEC_STARTUP_CRASH)) {
                 out.append("\nAUTO CRASH & STARTUP SUMMARY\n");
                 out.append("Rolling window (last ").append(LIMIT_EVENTS).append(" events): ")
-                        .append("Server LMK (imp<=230) ").append(lmkCount)
+                        .append("Server LMK (imp<=230/unknown) ").append(lmkCount)
                         .append(" · Cached UI evictions (imp>=300) ").append(cachedEvictCount)
                         .append(" · WebView sandbox ").append(webviewExitCount)
                         .append(" · Crash ").append(crashCount)

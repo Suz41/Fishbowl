@@ -2192,8 +2192,15 @@ object JellyfinApiClient {
         val curAv1 = current.data.optBoolean("AllowAv1Encoding", false)
         val curDecCodecs = current.data.optJSONArray("HardwareDecodingCodecs")
         val decAlreadyEmpty = curDecCodecs == null || curDecCodecs.length() == 0
+        val curDecSet = mutableSetOf<String>()
+        if (curDecCodecs != null) {
+            for (i in 0 until curDecCodecs.length()) {
+                val c = curDecCodecs.optString(i, "").trim().lowercase(java.util.Locale.US)
+                if (c.isNotEmpty()) curDecSet.add(c)
+            }
+        }
         val decAlreadyRestored = restoreDecodingCodecs.isNullOrEmpty() || (
-            curDecCodecs != null && curDecCodecs.length() >= restoreDecodingCodecs.size
+            curDecSet == restoreDecodingCodecs.map { it.trim().lowercase(java.util.Locale.US) }.toSet()
         )
         if (curType.equals(hwAccelType, ignoreCase = true)
             && curHwEnc == enableHardwareEncoding
