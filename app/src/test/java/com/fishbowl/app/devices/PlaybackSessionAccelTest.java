@@ -122,5 +122,21 @@ public class PlaybackSessionAccelTest {
         assertEquals("HW", com.fishbowl.app.JellyfinEncodingConfig.formatEngineBadge("hw", "mediacodec"));
         assertEquals("SW", com.fishbowl.app.JellyfinEncodingConfig.formatEngineBadge("hw", "none"));
         assertEquals("SW", com.fishbowl.app.JellyfinEncodingConfig.formatEngineBadge("sw", "mediacodec"));
+
+        // Explicit libx264 output codec must classify as SW even if Jellyfin reports mediacodec backend.
+        JellyfinApiClient.TranscodingInfoDetails swTi = new JellyfinApiClient.TranscodingInfoDetails(
+                "aac", "libx264", "ts", false, true, 3_000_000L, 24.0, 20.0,
+                1280, 720, 2, "mediacodec", Collections.emptyList()
+        );
+        JellyfinApiClient.SessionInfo swX264Session = new JellyfinApiClient.SessionInfo(
+                "s3", "d3", "Browser", "Web", "12.4", "u1", "suz",
+                "10.0.0.4", true, null, null, false, np,
+                new JellyfinApiClient.PlayStateInfo(false, 200L, "Transcode", false, null, null),
+                null, null, Collections.emptyList(), Collections.emptyList(), false,
+                swTi, null
+        );
+        PlaybackSession swX264 = PlaybackSession.fromSession(swX264Session);
+        assertEquals("SW", swX264.accelBadgeText());
+        assertEquals("TRANSCODE · SW", swX264.modeWithAccelLabel(false));
     }
 }

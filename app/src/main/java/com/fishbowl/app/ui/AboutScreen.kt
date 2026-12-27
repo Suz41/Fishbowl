@@ -4,6 +4,7 @@ import android.app.Activity
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -12,10 +13,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.fishbowl.app.BuildConfig
-import com.fishbowl.app.FishbowlQuickSettingsTileService
 import com.fishbowl.app.JellyfinBootstrapper
 import com.fishbowl.app.JellyfinController
-import com.fishbowl.app.UpdateManager
 import com.fishbowl.app.core.InstalledRuntimeInfo
 import com.fishbowl.app.install.RuntimeManifest
 import com.fishbowl.app.install.RuntimeUpdater
@@ -32,6 +31,7 @@ class AboutScreen(
     private val bgExecutor: ExecutorService,
     private val onShowSetupOverlay: Runnable
 ) {
+    private var runtimeStatusDot: View? = null
     private var runtimeStatusBadge: TextView? = null
     private var runtimeStatusText: TextView? = null
     private var runtimeChecklistContainer: LinearLayout? = null
@@ -46,82 +46,75 @@ class AboutScreen(
             orientation = LinearLayout.VERTICAL
         }
 
+        // Minimal hero header
+        val heroRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 2))
+            addView(TextView(activity).apply {
+                text = "Fishbowl"
+                textSize = 16f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = UiStyle.dp(activity, 8) })
+            addView(TextView(activity).apply {
+                text = "v${BuildConfig.VERSION_NAME}"
+                textSize = 10.5f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                background = UiStyle.roundedDrawable(0xFF18181B.toInt(), UiStyle.dp(activity, 4))
+                setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 2), UiStyle.dp(activity, 6), UiStyle.dp(activity, 2))
+            })
+        }
+        content.addView(heroRow)
+
         content.addView(TextView(activity).apply {
-            text = "Fishbowl is an all-in-one local Jellyfin media server for Android, bundling Jellyfin Server, .NET 10 runtime, and native FFmpeg transcoding with zero trackers."
-            textSize = 12f
-            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            setLineSpacing(UiStyle.dp(activity, 3).toFloat(), 1.15f)
-            setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 10))
+            text = "Standalone local Jellyfin server for Android · Zero trackers"
+            textSize = 11.5f
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 12))
         })
 
         content.addView(buildRuntimeStatusCard())
 
         content.addView(TextView(activity).apply {
-            text = "SYSTEM ARCHITECTURE & SPECS"
-            textSize = 10f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
+            text = "OPEN SOURCE"
+            textSize = 9.5f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(UiStyle.COLOR_MUTED_TEXT)
-            letterSpacing = 0.1f
-            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 6))
-        })
-
-        specsContainer = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        content.addView(specsContainer)
-        renderSpecsRows(cachedRuntimeInfo)
-        refreshRuntimeInfoAsync()
-
-        content.addView(TextView(activity).apply {
-            text = "OPEN SOURCE LICENSING"
-            textSize = 10f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(0xFFC084FC.toInt())
-            letterSpacing = 0.1f
-            setPadding(0, UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 6))
+            letterSpacing = 0.09f
+            setPadding(0, UiStyle.dp(activity, 12), 0, UiStyle.dp(activity, 4))
         })
 
         val licenses = listOf(
-            Triple("Fishbowl", "GNU GPL v3.0", 0xFFC084FC.toInt()),
-            Triple("Jellyfin Server Core", "GNU GPL v2.0", 0xFF60A5FA.toInt()),
-            Triple("FFmpeg Transcoder", "LGPL v2.1+ / GPL v2.0+", 0xFFFB923C.toInt()),
-            Triple("Microsoft .NET Runtime", "MIT License", 0xFF2DD4BF.toInt())
+            "Fishbowl" to "GPL-3.0",
+            "Jellyfin Core" to "GPL-2.0",
+            "FFmpeg" to "GPL-3.0+",
+            ".NET Runtime" to "MIT"
         )
-        for ((k, v, c) in licenses) {
-            content.addView(coloredSpecRow(k, v, c))
-            content.addView(UiStyle.createDivider(activity))
+        licenses.forEachIndexed { idx, (k, v) ->
+            if (idx > 0) content.addView(UiStyle.createHairlineDivider(activity))
+            content.addView(specRow(k, v, UiStyle.COLOR_SECONDARY_TEXT))
         }
 
+        content.addView(UiStyle.createHairlineDivider(activity))
         val licActionRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 4))
+            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 2))
 
-            val textCol = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(TextView(activity).apply {
-                    text = "License Text & Notices"
-                    textSize = 13f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-                })
-                addView(TextView(activity).apply {
-                    text = "View third-party notices and legal disclaimers"
-                    textSize = 10.5f
-                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                    setPadding(0, UiStyle.dp(activity, 1), 0, 0)
-                })
-            }
-            addView(textCol, LinearLayout.LayoutParams(0, -2, 1.0f))
+            addView(TextView(activity).apply {
+                text = "Notices & Disclaimers"
+                textSize = 12f
+                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            }, LinearLayout.LayoutParams(0, -2, 1.0f))
 
-            val btnViewLicenses = Button(activity).apply {
-                UiStyle.styleSecondaryButton(activity, this, "VIEW NOTICES")
-                textSize = 10f
+            addView(Button(activity).apply {
+                UiStyle.styleSecondaryButton(activity, this, "VIEW")
+                textSize = 9.5f
+                setPadding(UiStyle.dp(activity, 12), 0, UiStyle.dp(activity, 12), 0)
                 setOnClickListener { showLicensesDialog() }
-            }
-            addView(btnViewLicenses, LinearLayout.LayoutParams(UiStyle.dp(activity, 110), UiStyle.dp(activity, 32)))
+            }, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 30)))
         }
         content.addView(licActionRow)
 
@@ -142,12 +135,9 @@ class AboutScreen(
                 UiStyle.COLOR_SURFACE_ELEVATED,
                 UiStyle.borderColor(),
                 UiStyle.dp(activity, 1),
-                UiStyle.dp(activity, 8)
+                UiStyle.dp(activity, 10)
             )
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = UiStyle.dp(activity, 6)
-                bottomMargin = UiStyle.dp(activity, 8)
-            }
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
         }
 
         val headerRow = LinearLayout(activity).apply {
@@ -155,33 +145,46 @@ class AboutScreen(
             gravity = Gravity.CENTER_VERTICAL
         }
         headerRow.addView(TextView(activity).apply {
-            text = "Runtime Components Status"
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            text = "RUNTIME & SPECS"
+            textSize = 9.5f
+            letterSpacing = 0.09f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
         }, LinearLayout.LayoutParams(0, -2, 1.0f))
 
+        val badgeRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        runtimeStatusDot = View(activity).apply {
+            background = UiStyle.circleDrawable(UiStyle.COLOR_SUCCESS)
+        }
+        badgeRow.addView(runtimeStatusDot, LinearLayout.LayoutParams(UiStyle.dp(activity, 6), UiStyle.dp(activity, 6)).apply {
+            rightMargin = UiStyle.dp(activity, 5)
+        })
         runtimeStatusBadge = TextView(activity).apply {
             textSize = 9.5f
             letterSpacing = 0.08f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         }
-        headerRow.addView(runtimeStatusBadge)
+        badgeRow.addView(runtimeStatusBadge)
+        headerRow.addView(badgeRow)
         item.addView(headerRow)
 
         runtimeStatusText = TextView(activity).apply {
-            textSize = 11.5f
+            textSize = 11f
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            setPadding(0, UiStyle.dp(activity, 5), 0, UiStyle.dp(activity, 6))
+            setPadding(0, UiStyle.dp(activity, 6), 0, UiStyle.dp(activity, 4))
+            visibility = View.GONE
         }
         item.addView(runtimeStatusText)
 
-        runtimeChecklistContainer = LinearLayout(activity).apply {
+        specsContainer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, UiStyle.dp(activity, 8))
+            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 8))
         }
-        item.addView(runtimeChecklistContainer)
+        runtimeChecklistContainer = specsContainer
+        item.addView(specsContainer)
 
         btnSettingsRetry = UiStyle.createActionButton(activity, "RETRY SETUP", Color.WHITE, Color.BLACK).apply {
             visibility = View.GONE
@@ -191,112 +194,98 @@ class AboutScreen(
                 controller?.reinstallRuntime(activity)
             }
         }
-        item.addView(btnSettingsRetry)
-
-        val btnViewSetup = Button(activity).apply {
-            UiStyle.styleSecondaryButton(activity, this, "VIEW SETUP OVERVIEW & LOGS")
-            textSize = 10f
-            setOnClickListener { onShowSetupOverlay.run() }
-        }
-        item.addView(btnViewSetup, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)).apply {
+        item.addView(btnSettingsRetry, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 34)).apply {
             bottomMargin = UiStyle.dp(activity, 6)
         })
 
-        btnSettingsReinstall = Button(activity).apply {
-            UiStyle.styleSecondaryButton(activity, this, "REINSTALL RUNTIME")
-            textSize = 10f
-            setOnClickListener { showReinstallConfirmation() }
+        val actionPair = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 34))
         }
-        item.addView(btnSettingsReinstall, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)))
-
         val btnCheckRuntimeUpdate = Button(activity).apply {
-            UiStyle.styleSecondaryButton(activity, this, "CHECK RUNTIME UPDATE")
-            textSize = 10f
+            UiStyle.styleSecondaryButton(activity, this, "CHECK UPDATE")
+            textSize = 9.5f
         }
         btnCheckRuntimeUpdate.setOnClickListener { checkForRuntimeUpdateAsync(btnCheckRuntimeUpdate) }
-        item.addView(btnCheckRuntimeUpdate, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 36)).apply {
+        actionPair.addView(btnCheckRuntimeUpdate, LinearLayout.LayoutParams(0, -1, 1.0f).apply {
+            rightMargin = UiStyle.dp(activity, 4)
+        })
+
+        btnSettingsReinstall = Button(activity).apply {
+            UiStyle.styleSecondaryButton(activity, this, "REINSTALL")
+            textSize = 9.5f
+            setOnClickListener { showReinstallConfirmation() }
+        }
+        actionPair.addView(btnSettingsReinstall, LinearLayout.LayoutParams(0, -1, 1.0f).apply {
+            leftMargin = UiStyle.dp(activity, 4)
+        })
+        item.addView(actionPair)
+
+        val btnViewSetup = Button(activity).apply {
+            UiStyle.styleSecondaryButton(activity, this, "SETUP & LOGS")
+            textSize = 9.5f
+            setOnClickListener { onShowSetupOverlay.run() }
+        }
+        item.addView(btnViewSetup, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 32)).apply {
             topMargin = UiStyle.dp(activity, 6)
         })
 
         refreshRuntimeStatusUI()
+        refreshRuntimeInfoAsync()
         return item
     }
 
     fun refreshRuntimeStatusUI() {
         val statusTv = runtimeStatusText ?: return
         val badgeTv = runtimeStatusBadge
-        val checklist = runtimeChecklistContainer
-        checklist?.removeAllViews()
+        val dot = runtimeStatusDot
+        val specsBox = specsContainer
         val initialized = JellyfinBootstrapper.isInitialized(activity)
         val lastErr = JellyfinBootstrapper.getLastError()
         val state = controller?.state ?: JellyfinController.State.UNINITIALIZED
 
         when {
             state == JellyfinController.State.INITIALIZING -> {
+                dot?.background = UiStyle.circleDrawable(UiStyle.COLOR_WARNING)
                 badgeTv?.text = "INSTALLING"
-                badgeTv?.setTextColor(0xFFFACC15.toInt())
+                badgeTv?.setTextColor(UiStyle.COLOR_WARNING)
                 val bMsg = controller?.bootstrapProgressMessage
                 val bPct = controller?.bootstrapProgressPercent ?: 0
-                val msg = if (!bMsg.isNullOrEmpty()) {
-                    "$bMsg ($bPct%)\nPlease keep the application open until installation finishes."
-                } else {
-                    "Extracting & configuring runtime components..."
-                }
-                statusTv.text = msg
-                statusTv.setTextColor(0xFFFACC15.toInt())
-                checklist?.visibility = View.GONE
+                statusTv.text = if (!bMsg.isNullOrEmpty()) "$bMsg ($bPct%)" else "Installing runtime..."
+                statusTv.setTextColor(UiStyle.COLOR_WARNING)
+                statusTv.visibility = View.VISIBLE
+                specsBox?.visibility = View.GONE
             }
             initialized -> {
-                badgeTv?.text = "VERIFIED"
-                badgeTv?.setTextColor(0xFF22C55E.toInt())
-                statusTv.text = if (!lastErr.isNullOrEmpty()) {
-                    "Previous runtime verified and preserved.\nLast operation error: $lastErr"
+                if (!lastErr.isNullOrEmpty()) {
+                    dot?.background = UiStyle.circleDrawable(UiStyle.COLOR_WARNING)
+                    badgeTv?.text = "VERIFIED"
+                    badgeTv?.setTextColor(UiStyle.COLOR_WARNING)
+                    statusTv.text = "Previous runtime preserved · $lastErr"
+                    statusTv.setTextColor(UiStyle.COLOR_WARNING)
+                    statusTv.visibility = View.VISIBLE
                 } else {
-                    "Runtime binaries are verified in application storage."
+                    dot?.background = UiStyle.circleDrawable(UiStyle.COLOR_SUCCESS)
+                    badgeTv?.text = "VERIFIED"
+                    badgeTv?.setTextColor(UiStyle.COLOR_SUCCESS)
+                    statusTv.visibility = View.GONE
                 }
-                statusTv.setTextColor(if (!lastErr.isNullOrEmpty()) 0xFFFACC15.toInt() else UiStyle.COLOR_SECONDARY_TEXT)
-                checklist?.visibility = View.VISIBLE
-                val info = cachedRuntimeInfo
-                val jfBadge = when {
-                    info != null && info.mediaCodecBackendInstalled -> "${info.jellyfinVersion} (HW gated)"
-                    info != null -> info.jellyfinVersion
-                    else -> RuntimeManifest.CURRENT_RUNTIME_VERSION
-                }
-                val dotnetBadge = info?.dotnetVersion ?: "Detecting..."
-                val ffmpegBadge = info?.ffmpegVersion ?: "Detecting..."
-                val dbTlsBadge = if (info != null) "SQLite ${info.sqliteVersion}" else "Detecting..."
-                checklist?.addView(runtimeComponentRow("Fishbowl App", BuildConfig.VERSION_NAME, Color.WHITE))
-                checklist?.addView(runtimeComponentRow("Jellyfin Core", jfBadge, 0xFFE4E4E7.toInt()))
-                checklist?.addView(runtimeComponentRow(".NET Runtime", dotnetBadge, 0xFFE4E4E7.toInt()))
-                checklist?.addView(runtimeComponentRow("FFmpeg", ffmpegBadge, 0xFFE4E4E7.toInt()))
-                checklist?.addView(runtimeComponentRow("Database", dbTlsBadge, 0xFFE4E4E7.toInt()))
-                JellyfinBootstrapper.getInstalledRuntimeManifest()?.let { manifest ->
-                    val pkgInfo = buildString {
-                        append(manifest.archiveFormat.uppercase(Locale.ROOT))
-                        append(" (").append(manifest.sourceType)
-                        if (manifest.layout.isNotBlank()) {
-                            append(" · ").append(manifest.layout)
-                        }
-                        append(")")
-                        if (manifest.entryCount > 0) {
-                            append(" · ").append(manifest.entryCount).append(" entries")
-                        }
-                    }
-                    checklist?.addView(runtimeComponentRow("Package", pkgInfo, UiStyle.COLOR_SECONDARY_TEXT))
-                }
-                if (info == null) refreshRuntimeInfoAsync()
+                specsBox?.visibility = View.VISIBLE
+                renderSpecsRows(cachedRuntimeInfo)
+                if (cachedRuntimeInfo == null) refreshRuntimeInfoAsync()
             }
             else -> {
+                dot?.background = UiStyle.circleDrawable(UiStyle.COLOR_DANGER)
                 badgeTv?.text = "INCOMPLETE"
-                badgeTv?.setTextColor(0xFFF43F5E.toInt())
-                val msg = if (!lastErr.isNullOrEmpty()) {
-                    "Error detail: $lastErr\nTap RETRY SETUP or REINSTALL RUNTIME to unpack fresh runtime binaries."
+                badgeTv?.setTextColor(UiStyle.COLOR_DANGER)
+                statusTv.text = if (!lastErr.isNullOrEmpty()) {
+                    "Error: $lastErr"
                 } else {
-                    "One or more runtime components are missing from storage.\nTap RETRY SETUP or REINSTALL RUNTIME to unpack fresh runtime binaries."
+                    "Runtime files missing. Tap RETRY SETUP or REINSTALL."
                 }
-                statusTv.text = msg
-                statusTv.setTextColor(0xFFF43F5E.toInt())
-                checklist?.visibility = View.GONE
+                statusTv.setTextColor(UiStyle.COLOR_DANGER)
+                statusTv.visibility = View.VISIBLE
+                specsBox?.visibility = View.GONE
             }
         }
 
@@ -327,78 +316,59 @@ class AboutScreen(
         val box = specsContainer ?: return
         box.removeAllViews()
         val jfText = when {
-            info != null && info.mediaCodecBackendInstalled -> "v${info.jellyfinVersion} (MediaCodec backend gated)"
-            info != null -> "v${info.jellyfinVersion} (.NET 10)"
-            else -> "v${RuntimeManifest.CURRENT_RUNTIME_VERSION}"
+            info != null && info.mediaCodecBackendInstalled -> "${info.jellyfinVersion} (HW gated)"
+            info != null -> info.jellyfinVersion
+            else -> RuntimeManifest.CURRENT_RUNTIME_VERSION
         }
-        val specs = listOf(
-            Pair("Fishbowl App", "v${BuildConfig.VERSION_NAME}"),
-            Pair("Jellyfin Server", jfText),
-            Pair(".NET Runtime", info?.let { "v${it.dotnetVersion}" } ?: "Detecting..."),
-            Pair("FFmpeg", info?.ffmpegVersion ?: "Detecting..."),
-            Pair("Hardware Accel", info?.hwAccelLabel ?: "Checking..."),
-            Pair("Database Engine", info?.let { "SQLite ${it.sqliteVersion}" } ?: "Detecting..."),
-            Pair("TLS / OpenSSL", info?.openSslLabel ?: "Detecting..."),
-            Pair("Device / ABI", info?.let { "${it.androidLabel} · ${it.archLabel}" } ?: "Android ${Build.VERSION.RELEASE}"),
-            Pair("Package ID", activity.packageName),
-            Pair("Privacy", "100% local · Zero trackers")
-        )
-        for ((k, v) in specs) {
-            box.addView(coloredSpecRow(k, v, UiStyle.COLOR_PRIMARY_TEXT))
-            box.addView(UiStyle.createDivider(activity))
+        val manifest = JellyfinBootstrapper.getInstalledRuntimeManifest()
+        val bundleLabel = manifest?.let {
+            val fmt = it.archiveFormat.uppercase(Locale.ROOT)
+            if (it.entryCount > 0) String.format(Locale.US, "%s · %,d files", fmt, it.entryCount) else fmt
+        }
+        val rows = buildList {
+            add("Jellyfin" to jfText)
+            add(".NET" to (info?.dotnetVersion ?: "—"))
+            add("FFmpeg" to (info?.ffmpegVersion ?: "—"))
+            add("SQLite" to (info?.sqliteVersion ?: "—"))
+            add("OpenSSL" to (info?.openSslLabel ?: "—"))
+            add("HW Accel" to (info?.hwAccelLabel ?: "—"))
+            if (!bundleLabel.isNullOrBlank()) add("Bundle" to bundleLabel)
+            add("Device" to (info?.let { "${it.androidLabel} · ${it.archLabel}" } ?: "Android ${Build.VERSION.RELEASE}"))
+            add("Package" to activity.packageName)
+        }
+        rows.forEachIndexed { idx, (k, v) ->
+            if (idx > 0) box.addView(UiStyle.createHairlineDivider(activity))
+            box.addView(specRow(k, v, UiStyle.COLOR_PRIMARY_TEXT))
         }
     }
 
-    private fun coloredSpecRow(label: String, value: String, valueColor: Int): View {
+    private fun specRow(label: String, value: String, valueColor: Int): View {
         return LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 8))
+            setPadding(0, UiStyle.dp(activity, 7), 0, UiStyle.dp(activity, 7))
             addView(TextView(activity).apply {
                 text = label
-                textSize = 12f
+                textSize = 11.5f
                 setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            }, LinearLayout.LayoutParams(0, -2, 0.42f).apply { rightMargin = UiStyle.dp(activity, 8) })
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 0.34f).apply { rightMargin = UiStyle.dp(activity, 10) })
             addView(TextView(activity).apply {
                 text = value
                 textSize = 11f
-                typeface = Typeface.MONOSPACE
-                setTypeface(typeface, Typeface.BOLD)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
                 setTextColor(valueColor)
                 gravity = Gravity.END
                 maxLines = 2
-            }, LinearLayout.LayoutParams(0, -2, 0.58f))
-        }
-    }
-
-    private fun runtimeComponentRow(name: String, badge: String, color: Int): View {
-        return LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, UiStyle.dp(activity, 3), 0, UiStyle.dp(activity, 3))
-            addView(View(activity).apply {
-                background = UiStyle.roundedDrawable(color, UiStyle.dp(activity, 3))
-            }, LinearLayout.LayoutParams(UiStyle.dp(activity, 6), UiStyle.dp(activity, 6)).apply {
-                rightMargin = UiStyle.dp(activity, 8)
-            })
-            addView(TextView(activity).apply {
-                text = name
-                textSize = 11.5f
-                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-            }, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
-            addView(TextView(activity).apply {
-                text = badge
-                textSize = 10.5f
-                typeface = Typeface.MONOSPACE
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(color)
-            })
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 0.66f))
         }
     }
 
     fun showReinstallConfirmation() {
         val tv = TextView(activity).apply {
-            text = "This will extract a fresh copy of FishBowl and FFmpeg runtime files.\n\nYour existing media libraries, user accounts, database, and configurations will NOT be deleted."
+            text = "This extracts a fresh copy of the Fishbowl and FFmpeg runtime files.\n\nYour media libraries, accounts, database, and settings will NOT be deleted."
             textSize = 11.5f
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
             setLineSpacing(UiStyle.dp(activity, 2).toFloat(), 1.15f)
@@ -422,12 +392,12 @@ class AboutScreen(
 
     private fun checkForRuntimeUpdateAsync(triggerBtn: Button) {
         triggerBtn.isEnabled = false
-        triggerBtn.text = "CHECKING RUNTIME..."
+        triggerBtn.text = "CHECKING..."
         bgExecutor.execute {
             val res = JellyfinBootstrapper.checkForRuntimeUpdate(activity.applicationContext)
             activity.runOnUiThread {
                 triggerBtn.isEnabled = true
-                triggerBtn.text = "CHECK RUNTIME UPDATE"
+                triggerBtn.text = "CHECK UPDATE"
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 when (res) {
                     is RuntimeUpdater.UpdateCheckResult.UpdateAvailable -> {
@@ -469,22 +439,6 @@ class AboutScreen(
         }
     }
 
-    private fun requestQuickSettingsTile() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            FishbowlQuickSettingsTileService.requestAddTile(
-                activity,
-                { Toast.makeText(activity, "Fishbowl Quick Settings tile added!", Toast.LENGTH_SHORT).show() },
-                { Toast.makeText(activity, "Quick Settings tile request cancelled or already present.", Toast.LENGTH_SHORT).show() }
-            )
-        } else {
-            Toast.makeText(
-                activity,
-                "To add the Fishbowl tile: swipe down twice from the top of your screen, tap Edit (pencil icon), and drag the Fishbowl tile into active tiles.",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-    }
-
     private fun showLicensesDialog() {
         val tv = TextView(activity).apply {
             textSize = 10.5f
@@ -502,7 +456,7 @@ class AboutScreen(
                 Copyright (c) Jellyfin Contributors
                 Licensed under the GNU General Public License v2.0.
 
-                3. FFmpeg (LGPL-2.1+ / GPL-2.0+)
+                3. FFmpeg (GPL-3.0+ with --enable-gpl --enable-version3)
                 Copyright (c) FFmpeg Developers
 
                 4. Microsoft .NET Runtime (MIT)

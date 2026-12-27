@@ -24,7 +24,6 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -80,8 +79,6 @@ public final class FishbowlActivity extends AppCompatActivity
     private int activeTab = 0;
     private LinearLayout rootLayout;
     private View headerBar;
-    private ProgressBar headerProgressBar;
-    private TextView headerStatusBanner;
     private FrameLayout contentContainer;
     private LinearLayout bottomNavLayout;
     private View navDivider;
@@ -523,22 +520,6 @@ public final class FishbowlActivity extends AppCompatActivity
         headerBar = buildHeaderBar();
         rootLayout.addView(headerBar);
 
-        headerProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        headerProgressBar.setIndeterminate(false);
-        headerProgressBar.setMax(100);
-        headerProgressBar.setProgress(0);
-        headerProgressBar.setVisibility(View.GONE);
-        rootLayout.addView(headerProgressBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiStyle.dp(this, 3)));
-
-        headerStatusBanner = new TextView(this);
-        headerStatusBanner.setTextSize(12f);
-        headerStatusBanner.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        headerStatusBanner.setPadding(UiStyle.dp(this, 16), UiStyle.dp(this, 6), UiStyle.dp(this, 16), UiStyle.dp(this, 6));
-        headerStatusBanner.setBackgroundColor(UiStyle.COLOR_SURFACE_ELEVATED);
-        headerStatusBanner.setTextColor(UiStyle.COLOR_SECONDARY_TEXT);
-        headerStatusBanner.setVisibility(View.GONE);
-        rootLayout.addView(headerStatusBanner);
-
         contentContainer = new FrameLayout(this);
         rootLayout.addView(contentContainer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
 
@@ -871,8 +852,6 @@ public final class FishbowlActivity extends AppCompatActivity
     private void setChromeVisibilityForSetup(boolean setupActive) {
         if (setupActive) {
             if (headerBar != null) headerBar.setVisibility(View.GONE);
-            if (headerProgressBar != null) headerProgressBar.setVisibility(View.GONE);
-            if (headerStatusBanner != null) headerStatusBanner.setVisibility(View.GONE);
             if (bottomNavLayout != null) bottomNavLayout.setVisibility(View.GONE);
             if (navDivider != null) navDivider.setVisibility(View.GONE);
             updateContentInsetsForTab();
@@ -888,65 +867,8 @@ public final class FishbowlActivity extends AppCompatActivity
         if (controller == null) return;
         if (setupScreen != null) setupScreen.renderState();
 
-        JellyfinController.State state = controller.getState();
-        JellyfinController.StartupStage stage = controller.getStartupStage();
-
-        if (headerProgressBar != null) {
-            boolean isSetupActive = setupScreen != null && setupScreen.isVisible();
-            if (isSetupActive) setChromeVisibilityForSetup(true);
-
-            boolean showLoading = !isSetupActive && (state == JellyfinController.State.INITIALIZING || state == JellyfinController.State.STARTING);
-            if (showLoading) {
-                headerProgressBar.setVisibility(View.VISIBLE);
-                if (headerStatusBanner != null) headerStatusBanner.setVisibility(View.VISIBLE);
-
-                String bMsg = controller.getBootstrapProgressMessage();
-                int bPct = controller.getBootstrapProgressPercent();
-                int progressVal;
-                String stageText;
-
-                if (state == JellyfinController.State.INITIALIZING && bMsg != null && !bMsg.isEmpty()) {
-                    progressVal = Math.max(5, bPct);
-                    stageText = "1/4 " + bMsg + " (" + progressVal + "%)";
-                } else {
-                    switch (stage) {
-                        case STARTING_RUNTIME:
-                            progressVal = (bPct > 0) ? bPct : 25;
-                            stageText = (bMsg != null && !bMsg.isEmpty()) ? "1/4 " + bMsg : "1/4 Starting runtime environment...";
-                            break;
-                        case LAUNCHING_SERVER:
-                            progressVal = 50;
-                            stageText = "2/4 Launching Jellyfin server process...";
-                            break;
-                        case WAITING_FOR_SERVER:
-                            progressVal = 70;
-                            stageText = "3/4 Binding HTTP ports...";
-                            break;
-                        case CHECKING_READINESS:
-                            progressVal = 90;
-                            stageText = "4/4 Polling readiness & migrating database...";
-                            break;
-                        case READY:
-                            progressVal = 100;
-                            stageText = "Server Ready";
-                            break;
-                        default:
-                            progressVal = 15;
-                            stageText = "Initializing Jellyfin server...";
-                            break;
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    headerProgressBar.setProgress(progressVal, true);
-                } else {
-                    headerProgressBar.setProgress(progressVal);
-                }
-                if (headerStatusBanner != null) headerStatusBanner.setText(stageText);
-            } else {
-                headerProgressBar.setVisibility(View.GONE);
-                if (headerStatusBanner != null) headerStatusBanner.setVisibility(View.GONE);
-            }
-        }
+        boolean isSetupActive = setupScreen != null && setupScreen.isVisible();
+        if (isSetupActive) setChromeVisibilityForSetup(true);
 
         if (homeScreen != null) homeScreen.renderState();
         if (aboutScreen != null) aboutScreen.refreshRuntimeStatusUI();

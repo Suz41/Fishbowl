@@ -826,6 +826,20 @@ data class PlaybackSession(
                     HwAccelDetails(null, "Not applicable", "Not applicable", "Not applicable")
                 }
             }
+            val rawVc = ti.videoCodec?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val explicitSwVideo = ti.isVideoDirect != true && (
+                rawVc.startsWith("libx264") || rawVc.startsWith("libx265") ||
+                    rawVc.startsWith("libvpx") || rawVc.startsWith("libsvtav1") ||
+                    rawVc == "x264" || rawVc == "x265" || rawVc == "sw"
+                )
+            if (explicitSwVideo) {
+                return HwAccelDetails(
+                    enabled = false,
+                    backend = "Software",
+                    decoder = "Software",
+                    encoder = "Software (${rawVc.uppercase(Locale.ROOT)})"
+                )
+            }
             val rawHw = ti.hardwareAccelerationType?.trim().orEmpty()
             return if (rawHw.isEmpty() || rawHw.equals("none", ignoreCase = true)) {
                 HwAccelDetails(

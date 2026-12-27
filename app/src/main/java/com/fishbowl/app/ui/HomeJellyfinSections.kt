@@ -56,6 +56,9 @@ class HomeJellyfinSections @JvmOverloads constructor(
     private var devicesSection: LinearLayout? = null
     private var devicesListContainer: LinearLayout? = null
     private var nowPlayingSection: LinearLayout? = null
+    private var nowPlayingCountText: TextView? = null
+    private var nowPlayingClientScroll: HorizontalScrollView? = null
+    private var nowPlayingClientStrip: LinearLayout? = null
     private var nowPlayingListContainer: LinearLayout? = null
 
     // Authoritative state (transient API failures preserve prior library visibility)
@@ -66,6 +69,8 @@ class HomeJellyfinSections @JvmOverloads constructor(
     private var cachedSessions: List<JellyfinApiClient.SessionInfo> = emptyList()
     private val sessionAnchors = HashMap<String, PositionAnchor>()
     private val expandedSessionIds = HashSet<String>()
+    private var selectedSessionKey: String? = null
+    private var selectedDeviceId: String? = null
 
     private data class PositionAnchor(
         val itemKey: String,
@@ -199,6 +204,8 @@ class HomeJellyfinSections @JvmOverloads constructor(
     fun clearLiveRuntimeSessions() {
         cachedSessions = emptyList()
         sessionAnchors.clear()
+        selectedSessionKey = null
+        selectedDeviceId = null
         mainHandler.removeCallbacks(tickerRunnable)
         renderDevices(emptyList())
         renderNowPlaying(emptyList())
@@ -259,7 +266,36 @@ class HomeJellyfinSections @JvmOverloads constructor(
                 topMargin = if (compactDocked) 0 else UiStyle.dp(activity, 16)
             }
         }
-        section.addView(buildSectionHeader("NOW PLAYING"))
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        headerRow.addView(buildSectionHeader("NOW PLAYING"), LinearLayout.LayoutParams(0, -2, 1.0f))
+        nowPlayingCountText = TextView(activity).apply {
+            textSize = 9.5f
+            letterSpacing = 0.06f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            visibility = View.GONE
+        }
+        headerRow.addView(nowPlayingCountText)
+        section.addView(headerRow)
+
+        val strip = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        nowPlayingClientStrip = strip
+        nowPlayingClientScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            visibility = View.GONE
+            addView(strip, FrameLayout.LayoutParams(-2, -2))
+        }
+        section.addView(nowPlayingClientScroll, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = UiStyle.dp(activity, 6)
+        })
+
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
@@ -446,6 +482,11 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
         val playingSessions = sessions.filter { it.nowPlaying != null }
         if (playingSessions.isEmpty()) {
+            selectedSessionKey = null
+            selectedDeviceId = null
+            nowPlayingCountText?.visibility = View.GONE
+            nowPlayingClientScroll?.visibility = View.GONE
+            nowPlayingClientStrip?.removeAllViews()
             section.visibility = View.GONE
             nowPlayingDockHost?.visibility = View.GONE
             return
@@ -453,15 +494,136 @@ class HomeJellyfinSections @JvmOverloads constructor(
         section.visibility = View.VISIBLE
         nowPlayingDockHost?.visibility = View.VISIBLE
 
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val parsedSessions = playingSessions.map { s ->
+            val pb = PlaybackSession.fromSession(s)
+            Triple(s, pb, pb.sessionId.ifBlank { pb.deviceId })
+        }
+        val currentIds = parsedSessions.mapTo(HashSet()) { it.third }
+
+        // Keep anchors fresh for every active client so switching chips never jumps timestamps.
+        val resolvedAnchors = HashMap<String, PositionAnchor>(parsedSessions.size)
+        for ((session, pb, sessionKey) in parsedSessions) {
+            val np = session.nowPlaying ?: continue
+            val isPaused = pb.isPaused
+            val itemKey = "${np.itemId}:${np.name}"
+            val prevAnchor = sessionAnchors[sessionKey]
+            val resolvedAnchor = if (
+                prevAnchor != null &&
+                prevAnchor.itemKey == itemKey &&
+                !prevAnchor.isPaused &&
+                !isPaused
+            ) {
+                val prevElapsedMs = (nowMs - prevAnchor.anchorElapsedMs).coerceAtLeast(0L)
+                val predictedTicks = prevAnchor.baseTicks +
+                    (prevElapsedMs * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
+                val driftTicks = kotlin.math.abs(pb.positionTicks - predictedTicks)
+                if (driftTicks <= 3L * HomeJellyfinFormatter.TICKS_PER_SECOND) {
+                    if (prevElapsedMs >= 15_000L) {
+                        PositionAnchor(itemKey, maxOf(pb.positionTicks, predictedTicks), nowMs, isPaused)
+                    } else {
+                        prevAnchor
+                    }
+                } else {
+                    PositionAnchor(itemKey, pb.positionTicks, nowMs, isPaused)
+                }
+            } else {
+                PositionAnchor(itemKey, pb.positionTicks, nowMs, isPaused)
+            }
+            sessionAnchors[sessionKey] = resolvedAnchor
+            resolvedAnchors[sessionKey] = resolvedAnchor
+        }
+        expandedSessionIds.retainAll(currentIds)
+        sessionAnchors.keys.retainAll(currentIds)
+
+        val selectedIdx = parsedSessions.indexOfFirst { it.third == selectedSessionKey }
+            .takeIf { it >= 0 }
+            ?: parsedSessions.indexOfFirst {
+                !selectedDeviceId.isNullOrBlank() && it.second.deviceId == selectedDeviceId
+            }.takeIf { it >= 0 }
+            ?: 0
+        val (selectedSession, selectedPb, activeSessionKey) = parsedSessions[selectedIdx]
+        selectedSessionKey = activeSessionKey
+        selectedDeviceId = selectedPb.deviceId.takeIf { it.isNotBlank() }
+
+        val clientStrip = nowPlayingClientStrip
+        val clientScroll = nowPlayingClientScroll
+        if (parsedSessions.size > 1 && clientStrip != null && clientScroll != null) {
+            nowPlayingCountText?.apply {
+                text = "${selectedIdx + 1} / ${parsedSessions.size} CLIENTS"
+                visibility = View.VISIBLE
+            }
+            clientScroll.visibility = View.VISIBLE
+            clientStrip.removeAllViews()
+            val nameCounts = parsedSessions.groupingBy { (_, pb, _) ->
+                pb.deviceName.takeIf { it.isNotBlank() && it != "Unknown Device" } ?: pb.clientName
+            }.eachCount()
+
+            parsedSessions.forEachIndexed { idx, (_, chipPb, chipKey) ->
+                val isSelected = idx == selectedIdx
+                val baseLabel = chipPb.deviceName.takeIf { it.isNotBlank() && it != "Unknown Device" } ?: chipPb.clientName
+                val chipLabel = if ((nameCounts[baseLabel] ?: 0) > 1 && chipPb.clientName != "Unknown Client") {
+                    "$baseLabel · ${chipPb.clientName}"
+                } else {
+                    baseLabel
+                }
+                val isHw = chipPb.videoMode == PlaybackSession.StreamMode.TRANSCODING && chipPb.hardwareAccel.enabled == true
+                val dotColor = when {
+                    chipPb.isPaused -> PlaybackSession.COLOR_TRANSCODING
+                    isHw -> PlaybackSession.COLOR_DIRECT_STREAM
+                    else -> chipPb.overallMode.colorHex
+                }
+                val chip = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = "Select client $chipLabel"
+                    tag = "np_client_chip_$chipKey"
+                    setPadding(UiStyle.dp(activity, 10), UiStyle.dp(activity, 5), UiStyle.dp(activity, 10), UiStyle.dp(activity, 5))
+                    background = UiStyle.borderedRoundedDrawable(
+                        if (isSelected) 0xFFF4F4F5.toInt() else 0xFF121215.toInt(),
+                        if (isSelected) 0xFFF4F4F5.toInt() else 0xFF27272A.toInt(),
+                        UiStyle.dp(activity, 1),
+                        UiStyle.dp(activity, 8)
+                    )
+                    addView(View(activity).apply {
+                        background = UiStyle.circleDrawable(dotColor)
+                    }, LinearLayout.LayoutParams(UiStyle.dp(activity, 5), UiStyle.dp(activity, 5)).apply {
+                        rightMargin = UiStyle.dp(activity, 6)
+                    })
+                    addView(TextView(activity).apply {
+                        text = chipLabel
+                        textSize = 10.5f
+                        typeface = Typeface.create("sans-serif-medium", if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                        setTextColor(if (isSelected) Color.BLACK else UiStyle.COLOR_SECONDARY_TEXT)
+                        isSingleLine = true
+                        maxWidth = UiStyle.dp(activity, 150)
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    setOnClickListener {
+                        if (selectedSessionKey != chipKey) {
+                            selectedSessionKey = chipKey
+                            selectedDeviceId = chipPb.deviceId.takeIf { it.isNotBlank() }
+                            renderNowPlaying(cachedSessions)
+                        }
+                    }
+                }
+                clientStrip.addView(chip, LinearLayout.LayoutParams(-2, -2).apply {
+                    if (idx < parsedSessions.size - 1) rightMargin = UiStyle.dp(activity, 6)
+                })
+            }
+        } else {
+            nowPlayingCountText?.visibility = View.GONE
+            clientScroll?.visibility = View.GONE
+            clientStrip?.removeAllViews()
+        }
+
         var anyUnpaused = false
-        val currentIds = HashSet<String>()
-        playingSessions.forEachIndexed { idx, session ->
-            val np = session.nowPlaying ?: return@forEachIndexed
-            val pb = PlaybackSession.fromSession(session)
+        listOf(Triple(selectedSession, selectedPb, activeSessionKey)).forEach { (session, pb, sessionKey) ->
+            val np = session.nowPlaying ?: return@forEach
             val isPaused = pb.isPaused
             if (!isPaused) anyUnpaused = true
-            val sessionKey = pb.sessionId.ifBlank { pb.deviceId }
-            currentIds.add(sessionKey)
             val modeColor = pb.overallMode.colorHex
 
             val card = LinearLayout(activity).apply {
@@ -473,9 +635,7 @@ class HomeJellyfinSections @JvmOverloads constructor(
                     UiStyle.dp(activity, 12)
                 )
                 setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 12), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
-                layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                    if (idx > 0) topMargin = UiStyle.dp(activity, 10)
-                }
+                layoutParams = LinearLayout.LayoutParams(-1, -2)
             }
 
             // Balanced Now Playing card: crisp poster + title/mode + device + color-coded codecs + progress
@@ -720,34 +880,12 @@ class HomeJellyfinSections @JvmOverloads constructor(
             card.addView(footerBar)
             card.addView(detailsContainer)
 
-            val nowMs = android.os.SystemClock.elapsedRealtime()
-            val itemKey = "${np.itemId}:${np.name}"
-            val prevAnchor = sessionAnchors[sessionKey]
-            val resolvedAnchor = if (
-                prevAnchor != null &&
-                prevAnchor.itemKey == itemKey &&
-                !prevAnchor.isPaused &&
-                !isPaused
-            ) {
-                val prevElapsedMs = (nowMs - prevAnchor.anchorElapsedMs).coerceAtLeast(0L)
-                val predictedTicks = prevAnchor.baseTicks +
-                    (prevElapsedMs * (HomeJellyfinFormatter.TICKS_PER_SECOND / 1000L))
-                val driftTicks = kotlin.math.abs(pb.positionTicks - predictedTicks)
-                // Keep smooth forward clock when Jellyfin Web sends slightly stale ticks (within 3s),
-                // and roll the anchor forward every 15s so the 60s ticker safety cap never snaps back.
-                if (driftTicks <= 3L * HomeJellyfinFormatter.TICKS_PER_SECOND) {
-                    if (prevElapsedMs >= 15_000L) {
-                        PositionAnchor(itemKey, maxOf(pb.positionTicks, predictedTicks), nowMs, isPaused)
-                    } else {
-                        prevAnchor
-                    }
-                } else {
-                    PositionAnchor(itemKey, pb.positionTicks, nowMs, isPaused)
-                }
-            } else {
-                PositionAnchor(itemKey, pb.positionTicks, nowMs, isPaused)
-            }
-            sessionAnchors[sessionKey] = resolvedAnchor
+            val resolvedAnchor = resolvedAnchors[sessionKey] ?: PositionAnchor(
+                "${np.itemId}:${np.name}",
+                pb.positionTicks,
+                nowMs,
+                isPaused
+            )
             val liveInitialTicks = if (isPaused) {
                 resolvedAnchor.baseTicks
             } else {
@@ -782,8 +920,6 @@ class HomeJellyfinSections @JvmOverloads constructor(
             )
             container.addView(card)
         }
-        expandedSessionIds.retainAll(currentIds)
-        sessionAnchors.keys.retainAll(currentIds)
 
         if (anyUnpaused) {
             mainHandler.postDelayed(tickerRunnable, 1000L)
@@ -1094,6 +1230,8 @@ class HomeJellyfinSections @JvmOverloads constructor(
 
         val pb = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = true
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0xFF1C1C20.toInt())
         }
         content.addView(pb, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 4)))
 

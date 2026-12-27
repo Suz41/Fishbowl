@@ -331,6 +331,9 @@ public class JellyfinServerService extends Service implements JellyfinController
                 cachedNotifPosterTag = null;
             }
         }
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            com.fishbowl.app.diagnostics.DiagnosticHistory.trimMemoryCaches();
+        }
         if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) {
             HostMaintenance.memoryPressure();
         }

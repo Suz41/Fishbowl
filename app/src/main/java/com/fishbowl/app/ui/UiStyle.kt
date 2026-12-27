@@ -772,6 +772,9 @@ object UiStyle {
             max = 100
             progress = 0
             isIndeterminate = false
+            progressTintList = ColorStateList.valueOf(Color.WHITE)
+            indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
+            progressBackgroundTintList = ColorStateList.valueOf(0xFF1C1C20.toInt())
         }
         root.addView(pb, LinearLayout.LayoutParams(-1, dp(context, 6)))
 

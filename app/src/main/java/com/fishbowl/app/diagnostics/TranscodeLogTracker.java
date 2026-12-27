@@ -254,7 +254,7 @@ public final class TranscodeLogTracker {
                         if (stop.gracefulQuitRequested && stop.exitCode != null && stop.exitCode == 0) {
                             DiagnosticHistory.put(parsed, "stopCorrelation", "graceful_quit_exit_0");
                             if ("graceful_stop_unconfirmed".equals(parsed.optString("exitStatus"))) {
-                                DiagnosticHistory.put(parsed, "exitStatus", "completed_unconfirmed");
+                                DiagnosticHistory.put(parsed, "exitStatus", "completed_exit_0");
                             }
                         } else if (stop.exitCode != null && stop.exitCode != 0) {
                             DiagnosticHistory.put(parsed, "stopCorrelation", "exit_nonzero");

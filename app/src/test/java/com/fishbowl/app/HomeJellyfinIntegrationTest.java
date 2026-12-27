@@ -892,6 +892,97 @@ public class HomeJellyfinIntegrationTest {
         assertTrue(legacy.getSeriesEpisodes().isEmpty());
     }
 
+    @Test
+    public void testNowPlayingMultiClientShowsSingleSelectedCard() {
+        Activity activity = Robolectric.buildActivity(Activity.class).create().get();
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        try {
+            HomeJellyfinSections sections = new HomeJellyfinSections(activity, exec, () -> Unit.INSTANCE, () -> Unit.INSTANCE);
+            android.widget.LinearLayout parent = new android.widget.LinearLayout(activity);
+            sections.attachSections(parent);
+            android.widget.LinearLayout nowPlayingSection = (android.widget.LinearLayout) parent.getChildAt(3);
+            android.view.View clientScroll = nowPlayingSection.getChildAt(1);
+            android.widget.LinearLayout cardsContainer = (android.widget.LinearLayout) nowPlayingSection.getChildAt(2);
+
+            JellyfinApiClient.SessionInfo s1 = new JellyfinApiClient.SessionInfo(
+                    "s1", "d1", "Living Room TV", "Litefin", "2.12", "u1", "suz", "192.168.1.10",
+                    true, null, System.currentTimeMillis(), true,
+                    new JellyfinApiClient.NowPlayingInfo(
+                            "m1", "Dune", "Movie", 2021, null, null, null, null, null, null,
+                            Collections.emptyList(), null, 9_000_000_000L, "t1", null, null
+                    ),
+                    new JellyfinApiClient.PlayStateInfo(false, 1_000_000_000L, "DirectPlay", false),
+                    null, null
+            );
+            JellyfinApiClient.SessionInfo s2 = new JellyfinApiClient.SessionInfo(
+                    "s2", "d2", "Pixel 9", "Jellyfin Android", "2.6", "u1", "suz", "192.168.1.11",
+                    true, null, System.currentTimeMillis(), true,
+                    new JellyfinApiClient.NowPlayingInfo(
+                            "m2", "Interstellar", "Movie", 2014, null, null, null, null, null, null,
+                            Collections.emptyList(), null, 10_000_000_000L, "t2", null, null
+                    ),
+                    new JellyfinApiClient.PlayStateInfo(false, 2_000_000_000L, "DirectPlay", false),
+                    null, null
+            );
+            JellyfinApiClient.SessionInfo s3 = new JellyfinApiClient.SessionInfo(
+                    "s3", "d3", "MacBook", "Jellyfin Web", "12.4", "u1", "suz", "192.168.1.12",
+                    true, null, System.currentTimeMillis(), true,
+                    new JellyfinApiClient.NowPlayingInfo(
+                            "m3", "Arrival", "Movie", 2016, null, null, null, null, null, null,
+                            Collections.emptyList(), null, 7_000_000_000L, "t3", null, null
+                    ),
+                    new JellyfinApiClient.PlayStateInfo(false, 500_000_000L, "DirectPlay", false),
+                    null, null
+            );
+
+            // 3 playing clients -> selector visible, only 1 card rendered (Dune).
+            sections.updateSessions(Arrays.asList(s1, s2, s3));
+            assertEquals(View.VISIBLE, nowPlayingSection.getVisibility());
+            assertEquals(View.VISIBLE, clientScroll.getVisibility());
+            assertEquals("Only one play card may be visible at a time", 1, cardsContainer.getChildCount());
+            String cardText1 = collectTextJoined(cardsContainer);
+            assertTrue(cardText1.contains("Dune"));
+            assertFalse(cardText1.contains("Interstellar"));
+            assertFalse(cardText1.contains("Arrival"));
+
+            // Tap chip for Pixel 9 -> switches strictly to Interstellar.
+            View chip2 = clientScroll.findViewWithTag("np_client_chip_s2");
+            assertNotNull("Client selector chip s2 must exist", chip2);
+            chip2.performClick();
+            assertEquals(1, cardsContainer.getChildCount());
+            String cardText2 = collectTextJoined(cardsContainer);
+            assertTrue(cardText2.contains("Interstellar"));
+            assertFalse(cardText2.contains("Dune"));
+            assertFalse(cardText2.contains("Arrival"));
+
+            // Reordered poll keeps chosen client (Pixel 9 / Interstellar) selected.
+            sections.updateSessions(Arrays.asList(s3, s1, s2));
+            assertEquals(1, cardsContainer.getChildCount());
+            assertTrue(collectTextJoined(cardsContainer).contains("Interstellar"));
+
+            // When chosen client stops, falls back to first remaining active session (Arrival).
+            sections.updateSessions(Arrays.asList(s3, s1));
+            assertEquals(1, cardsContainer.getChildCount());
+            assertTrue(collectTextJoined(cardsContainer).contains("Arrival"));
+
+            // Single playing session hides client selector strip.
+            sections.updateSessions(Collections.singletonList(s1));
+            assertEquals(View.GONE, clientScroll.getVisibility());
+            assertEquals(1, cardsContainer.getChildCount());
+            assertTrue(collectTextJoined(cardsContainer).contains("Dune"));
+        } finally {
+            exec.shutdownNow();
+        }
+    }
+
+    private static String collectTextJoined(View root) {
+        StringBuilder sb = new StringBuilder();
+        for (TextView tv : collectViews(root, TextView.class)) {
+            if (tv.getText() != null) sb.append(tv.getText()).append('\n');
+        }
+        return sb.toString();
+    }
+
     private static <T extends View> List<T> collectViews(View root, Class<T> clazz) {
         List<T> result = new ArrayList<>();
         if (clazz.isInstance(root)) {

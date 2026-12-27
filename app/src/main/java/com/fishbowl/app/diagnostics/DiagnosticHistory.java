@@ -55,6 +55,14 @@ public final class DiagnosticHistory {
         }
     }
 
+    /** Releases cached parsed diagnostic JSON trees when the UI is hidden or under RAM pressure. */
+    public static void trimMemoryCaches() {
+        synchronized (LOCK) {
+            RING_CACHE.clear();
+            OBJ_CACHE.clear();
+        }
+    }
+
     private DiagnosticHistory() {}
 
     public static JSONObject entry(String type) {
@@ -1112,10 +1120,18 @@ public final class DiagnosticHistory {
             String stabilityVal = crashes == 0 && anrs == 0 && restarts == 0
                     ? (lmk == 0 ? "Stable (0 server LMK)" : lmk + " server LMK" + (lmk == 1 ? "" : "s"))
                     : crashes + " crash · " + anrs + " freeze · " + lmk + " server LMK";
+            long lifeLmk = Math.max(lmk, getLifetimeCounter(context, "serverLmk"));
+            long lifeCached = Math.max(cachedEvictions, getLifetimeCounter(context, "cachedEvictions"));
+            long lifeRestarts = Math.max(restarts, getLifetimeCounter(context, "restarts"));
+            long lifeStarts = Math.max(startEvents.size(), getLifetimeCounter(context, "starts"));
             String stabilityNote = "Unexpected restarts: " + restarts
                     + " · Cached UI evictions: " + cachedEvictions
                     + (webviewExits > 0 ? " · WebView sandbox: " + webviewExits : "")
                     + " (rolling " + LIMIT_EVENTS + " events)";
+            if (lifeLmk > lmk || lifeCached > cachedEvictions || lifeRestarts > restarts || lifeStarts > startEvents.size()) {
+                stabilityNote += " · Lifetime: " + lifeLmk + " server LMK · " + lifeCached
+                        + " UI evictions · " + lifeStarts + " starts";
+            }
             healthRows.add(new MetricRow("Stability", stabilityVal, stabilityNote,
                     (crashes > 0 || anrs > 0) ? 3 : (lmk > 0 || restarts > 0 ? 2 : 1)));
 
@@ -1160,6 +1176,7 @@ public final class DiagnosticHistory {
             String batVal = formatBatteryDrainValue(bds);
             String batNote = "Unplugged " + chgOffN + " min · Charging " + chgOnN + " min"
                     + (peakTemp > 0 ? String.format(java.util.Locale.US, " · Peak bat %.1f C", peakTemp) : "")
+                    + (bds.counterDrainUahPerHr != null ? " · % uses 1% steps; mAh/hr uses charge counter" : "")
                     + " · Therm uses skin headroom";
             memoryPowerRows.add(new MetricRow("Battery & Temp", batVal, batNote,
                     peakTemp >= 42.0 ? 2 : 0));

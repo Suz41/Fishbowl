@@ -8,6 +8,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
+import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -148,9 +150,9 @@ class SettingsScreen(
     }
 
     fun refreshPermissions(status: AppPermissionManager.PermissionStatus) {
-        updatePermText(permStorageStatus, status.storageGranted, "Granted", UiStyle.COLOR_PRIMARY_TEXT, UiStyle.COLOR_DANGER)
-        updatePermText(permBatteryStatus, status.batteryExempted, "Exempt", UiStyle.COLOR_PRIMARY_TEXT, UiStyle.COLOR_WARNING)
-        updatePermText(permNotifStatus, status.notificationGranted, "Granted", UiStyle.COLOR_PRIMARY_TEXT, UiStyle.COLOR_DANGER)
+        updatePermText(permStorageStatus, status.storageGranted, "Granted", UiStyle.COLOR_SUCCESS, UiStyle.COLOR_DANGER)
+        updatePermText(permBatteryStatus, status.batteryExempted, "Exempt", UiStyle.COLOR_SUCCESS, UiStyle.COLOR_WARNING)
+        updatePermText(permNotifStatus, status.notificationGranted, "Granted", UiStyle.COLOR_SUCCESS, UiStyle.COLOR_DANGER)
 
         val nextMissingLabel = when {
             !status.storageGranted -> "GRANT STORAGE ACCESS"
@@ -505,7 +507,7 @@ class SettingsScreen(
         })
         content.addView(buildSwitchRow(
             "Remote Access (WAN)",
-            "Off by default. LAN stays reachable on Wi-Fi.",
+            "Off by default · local Wi-Fi stays active.",
             JellyfinBootstrapper.isRemoteAccessEnabled()
         ) { checked ->
             val ok = JellyfinBootstrapper.setRemoteAccessEnabled(checked)
@@ -547,49 +549,115 @@ class SettingsScreen(
                     return@runOnUiThread
                 }
                 users.forEachIndexed { idx, u ->
-                    if (idx > 0) target.addView(UiStyle.createHairlineDivider(activity))
-                    val uRow = LinearLayout(activity).apply {
+                    if (idx > 0) target.addView(UiStyle.createSpacer(activity, 8))
+                    val uCard = LinearLayout(activity).apply {
                         orientation = LinearLayout.VERTICAL
-                        setPadding(0, UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10))
+                        background = UiStyle.borderedRoundedDrawable(
+                            UiStyle.COLOR_SURFACE_ELEVATED,
+                            UiStyle.borderColor(),
+                            UiStyle.dp(activity, 1),
+                            UiStyle.dp(activity, 10)
+                        )
+                        setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 12), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
                     }
 
                     val topRow = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        addView(TextView(activity).apply {
-                            text = u.username
-                            textSize = 13f
-                            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-                        }, LinearLayout.LayoutParams(0, -2, 1.0f))
-
-                        val meta = buildString {
-                            if (u.isAdmin) append("Admin · ")
-                            append(if (u.hasPassword) "Password set" else "No password")
-                        }
-                        addView(TextView(activity).apply {
-                            text = meta
-                            textSize = 11f
-                            setTextColor(if (u.hasPassword) UiStyle.COLOR_PRIMARY_TEXT else UiStyle.COLOR_WARNING)
-                        })
                     }
-                    uRow.addView(topRow)
+
+                    val initial = u.username.firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+                    val avatar = TextView(activity).apply {
+                        text = initial
+                        textSize = 13f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER
+                        background = UiStyle.borderedRoundedDrawable(
+                            0xFF18181B.toInt(),
+                            0xFF3F3F46.toInt(),
+                            UiStyle.dp(activity, 1),
+                            UiStyle.dp(activity, 17)
+                        )
+                    }
+                    topRow.addView(avatar, LinearLayout.LayoutParams(UiStyle.dp(activity, 34), UiStyle.dp(activity, 34)).apply {
+                        rightMargin = UiStyle.dp(activity, 10)
+                    })
+
+                    val infoCol = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        val nameRow = LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            addView(TextView(activity).apply {
+                                text = u.username
+                                textSize = 13.5f
+                                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = UiStyle.dp(activity, 6) })
+                            addView(TextView(activity).apply {
+                                text = if (u.isAdmin) "ADMIN" else "USER"
+                                textSize = 8.5f
+                                letterSpacing = 0.08f
+                                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                                setTextColor(if (u.isAdmin) UiStyle.COLOR_SECONDARY_TEXT else UiStyle.COLOR_MUTED_TEXT)
+                                background = UiStyle.roundedDrawable(0xFF18181B.toInt(), UiStyle.dp(activity, 4))
+                                setPadding(UiStyle.dp(activity, 5), UiStyle.dp(activity, 2), UiStyle.dp(activity, 5), UiStyle.dp(activity, 2))
+                            })
+                        }
+                        addView(nameRow)
+
+                        val passRow = LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(0, UiStyle.dp(activity, 3), 0, 0)
+                            addView(View(activity).apply {
+                                background = UiStyle.circleDrawable(if (u.hasPassword) UiStyle.COLOR_SUCCESS else UiStyle.COLOR_WARNING)
+                            }, LinearLayout.LayoutParams(UiStyle.dp(activity, 5), UiStyle.dp(activity, 5)).apply {
+                                rightMargin = UiStyle.dp(activity, 6)
+                            })
+                            addView(TextView(activity).apply {
+                                text = if (u.hasPassword) "Password protected" else "No password set"
+                                textSize = 11f
+                                setTextColor(if (u.hasPassword) UiStyle.COLOR_SUCCESS else UiStyle.COLOR_WARNING)
+                            })
+                        }
+                        addView(passRow)
+                    }
+                    topRow.addView(infoCol, LinearLayout.LayoutParams(0, -2, 1.0f))
+                    uCard.addView(topRow)
 
                     val btnRow = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
-                        layoutParams = LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 34)).apply { topMargin = UiStyle.dp(activity, 8) }
+                        layoutParams = LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 32)).apply { topMargin = UiStyle.dp(activity, 10) }
                         addView(createSecondaryButton("SET PASSWORD", UiStyle.COLOR_PRIMARY_TEXT).apply {
+                            textSize = 9.5f
                             setOnClickListener { showSetPasswordDialog(u.username) }
-                        }, LinearLayout.LayoutParams(0, -1, 1.0f))
+                        }, LinearLayout.LayoutParams(0, -1, 1.3f))
                         addView(View(activity), LinearLayout.LayoutParams(UiStyle.dp(activity, 8), 1))
-                        addView(createSecondaryButton("RESET BLANK", UiStyle.COLOR_DANGER).apply {
-                            UiStyle.styleDestructiveButton(activity, this, "RESET BLANK")
-                            textSize = 10f
+                        addView(Button(activity).apply {
+                            text = "RESET"
+                            isAllCaps = true
+                            textSize = 9.5f
+                            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                            setTextColor(0xFFFCA5A5.toInt())
+                            background = UiStyle.borderedRoundedDrawable(
+                                0xFF1A1012.toInt(),
+                                0xFF3F1D24.toInt(),
+                                UiStyle.dp(activity, 1),
+                                UiStyle.dp(activity, 8)
+                            )
+                            stateListAnimator = null
+                            minHeight = 0
+                            minimumHeight = 0
+                            setPadding(UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 8), 0)
                             setOnClickListener { showResetPasswordConfirmation(u.username) }
-                        }, LinearLayout.LayoutParams(0, -1, 1.0f))
+                        }, LinearLayout.LayoutParams(0, -1, 0.8f))
                     }
-                    uRow.addView(btnRow)
-                    target.addView(uRow)
+                    uCard.addView(btnRow)
+                    target.addView(uCard)
                 }
             }
         }
@@ -598,27 +666,57 @@ class SettingsScreen(
     private fun showSetPasswordDialog(username: String) {
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         content.addView(TextView(activity).apply {
-            text = "Saved directly into jellyfin.db using PBKDF2-SHA512. Stop Jellyfin first."
+            text = "Stored securely in jellyfin.db (PBKDF2-SHA512). Stop the server before saving."
             textSize = 11.5f
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
             setPadding(0, 0, 0, UiStyle.dp(activity, 10))
         })
-        val input = EditText(activity).apply {
-            isSingleLine = true
-            hint = "New password"
-            setHintTextColor(UiStyle.COLOR_MUTED_TEXT)
-            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+        val inputRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             background = UiStyle.borderedRoundedDrawable(
                 UiStyle.COLOR_SURFACE_ELEVATED,
                 UiStyle.borderColor(),
                 UiStyle.dp(activity, 1),
                 UiStyle.dp(activity, 8)
             )
-            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
+            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 4), UiStyle.dp(activity, 8), UiStyle.dp(activity, 4))
+        }
+        val input = EditText(activity).apply {
+            isSingleLine = true
+            hint = "New password"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setHintTextColor(UiStyle.COLOR_MUTED_TEXT)
+            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+            background = null
+            setPadding(0, UiStyle.dp(activity, 8), UiStyle.dp(activity, 8), UiStyle.dp(activity, 8))
             textSize = 13f
             typeface = Typeface.MONOSPACE
         }
-        content.addView(input)
+        inputRow.addView(input, LinearLayout.LayoutParams(0, -2, 1.0f))
+        var showing = false
+        val toggleBtn = TextView(activity).apply {
+            text = "SHOW"
+            textSize = 9.5f
+            letterSpacing = 0.08f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            setPadding(UiStyle.dp(activity, 8), UiStyle.dp(activity, 6), UiStyle.dp(activity, 6), UiStyle.dp(activity, 6))
+            setOnClickListener {
+                showing = !showing
+                val cursor = input.selectionEnd.coerceAtLeast(0)
+                input.inputType = if (showing) {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                } else {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                input.typeface = Typeface.MONOSPACE
+                input.setSelection(minOf(cursor, input.text?.length ?: 0))
+                text = if (showing) "HIDE" else "SHOW"
+            }
+        }
+        inputRow.addView(toggleBtn)
+        content.addView(inputRow)
 
         UiStyle.showOledDialog(activity, "Set Password", "User: $username", content, "SAVE", 0xFF27272A.toInt(), Runnable {
             val newPass = input.text?.toString()?.trim().orEmpty()

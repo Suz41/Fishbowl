@@ -157,13 +157,9 @@ class HomeScreen(
     private var rowAccountView: View? = null
 
     private var startupProgressCard: View? = null
-    private var startupProgressHeader: TextView? = null
+    private var startupStepTitleText: TextView? = null
+    private var startupPercentText: TextView? = null
     private var startupProgressBar: ProgressBar? = null
-    private var txtStage1: TextView? = null
-    private var txtStage2: TextView? = null
-    private var txtStage3: TextView? = null
-    private var txtStage4: TextView? = null
-    private var txtStage5: TextView? = null
 
     private var errorDiagnosticCard: View? = null
     private var errorCardCategoryText: TextView? = null
@@ -823,56 +819,45 @@ class HomeScreen(
         card.visibility = if (showStartupProgress) View.VISIBLE else View.GONE
         if (!showStartupProgress) return
 
-        startupProgressHeader?.text = if (isJustReady) "FishBowl Server Ready" else "Starting FishBowl Server..."
+        val bMsg = ctrl.bootstrapProgressMessage
+        val bPct = ctrl.bootstrapProgressPercent
+        val runtimeDone = initialized || bPct >= 100 || stage.ordinal > JellyfinController.StartupStage.STARTING_RUNTIME.ordinal || state == JellyfinController.State.RUNNING
+        val launchDone = stage.ordinal > JellyfinController.StartupStage.LAUNCHING_SERVER.ordinal || state == JellyfinController.State.RUNNING
+        val portDone = stage.ordinal > JellyfinController.StartupStage.WAITING_FOR_SERVER.ordinal || state == JellyfinController.State.RUNNING
+        val readyDone = stage == JellyfinController.StartupStage.READY || state == JellyfinController.State.RUNNING
+
+        val (stepNum, progressPct, activeHeadline) = when {
+            isJustReady || readyDone -> Triple(4, 100, "Ready")
+            !runtimeDone -> Triple(1, bPct.coerceIn(10, 25), if (!bMsg.isNullOrBlank()) bMsg else "Starting runtime")
+            !launchDone -> Triple(2, 45, "Launching core")
+            !portDone -> Triple(3, 70, "Binding port 8096")
+            else -> Triple(4, 90, "Checking readiness")
+        }
+
+        val isReadyColor = isJustReady || readyDone
+        val accentColor = if (isReadyColor) UiStyle.COLOR_SUCCESS else Color.WHITE
+        startupStepTitleText?.text = activeHeadline
+        startupStepTitleText?.setTextColor(if (isReadyColor) UiStyle.COLOR_SUCCESS else UiStyle.COLOR_SECONDARY_TEXT)
+        startupPercentText?.text = if (isReadyColor) "100%" else "$stepNum/4"
+        startupPercentText?.setTextColor(if (isReadyColor) UiStyle.COLOR_SUCCESS else UiStyle.COLOR_MUTED_TEXT)
+
         startupProgressBar?.let { pb ->
-            if (isJustReady) {
-                pb.isIndeterminate = false
-                pb.progress = 100
+            pb.isIndeterminate = false
+            pb.progressTintList = android.content.res.ColorStateList.valueOf(accentColor)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                pb.setProgress(progressPct, true)
             } else {
-                pb.isIndeterminate = true
+                pb.progress = progressPct
             }
         }
 
-        val bMsg = ctrl.bootstrapProgressMessage
-        val bPct = ctrl.bootstrapProgressPercent
-        val isRuntimeDone = initialized || bPct == 100 || stage.ordinal > JellyfinController.StartupStage.STARTING_RUNTIME.ordinal || state == JellyfinController.State.RUNNING
-        val stage1Label = when {
-            !bMsg.isNullOrEmpty() -> "1. $bMsg ($bPct%)"
-            initialized -> "1. Runtime environment ready"
-            else -> "1. Starting runtime environment"
-        }
-
-        updateStageRow(txtStage1, stage1Label, isRuntimeDone, !isRuntimeDone && (stage == JellyfinController.StartupStage.STARTING_RUNTIME || state == JellyfinController.State.INITIALIZING))
-        updateStageRow(txtStage2, "2. Launching FishBowl core server process", stage.ordinal > JellyfinController.StartupStage.LAUNCHING_SERVER.ordinal || state == JellyfinController.State.RUNNING, stage == JellyfinController.StartupStage.LAUNCHING_SERVER && state != JellyfinController.State.RUNNING)
-        updateStageRow(txtStage3, "3. Waiting for server (binding port 8096)", stage.ordinal > JellyfinController.StartupStage.WAITING_FOR_SERVER.ordinal || state == JellyfinController.State.RUNNING, stage == JellyfinController.StartupStage.WAITING_FOR_SERVER && state != JellyfinController.State.RUNNING)
-        updateStageRow(txtStage4, "4. Checking readiness & migrating database", stage.ordinal > JellyfinController.StartupStage.CHECKING_READINESS.ordinal || state == JellyfinController.State.RUNNING, stage == JellyfinController.StartupStage.CHECKING_READINESS && state != JellyfinController.State.RUNNING)
-        updateStageRow(txtStage5, "5. Ready (Server running)", stage == JellyfinController.StartupStage.READY || state == JellyfinController.State.RUNNING, false)
-
         if (isStarting) {
             startupPollerHandler.removeCallbacks(startupProgressPoller)
-            startupPollerHandler.postDelayed(startupProgressPoller, 500)
+            startupPollerHandler.postDelayed(startupProgressPoller, 400)
         } else if (isJustReady) {
             val remaining = STARTUP_READY_GRACE_MS - (System.currentTimeMillis() - startupCompletedTimeMs)
             startupPollerHandler.removeCallbacks(startupProgressPoller)
             startupPollerHandler.postDelayed(startupProgressPoller, maxOf(100L, remaining + 50L))
-        }
-    }
-
-    private fun updateStageRow(tv: TextView?, label: String, completed: Boolean, active: Boolean) {
-        tv ?: return
-        when {
-            completed -> {
-                tv.text = "[READY]  $label"
-                tv.setTextColor(0xFF81C784.toInt())
-            }
-            active -> {
-                tv.text = "[IN PROGRESS]  $label"
-                tv.setTextColor(UiStyle.COLOR_WARNING)
-            }
-            else -> {
-                tv.text = "[WAITING]  $label"
-                tv.setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-            }
         }
     }
 
@@ -1394,40 +1379,49 @@ class HomeScreen(
     }
 
     private fun buildRealStartupProgressCard(): View {
-        val card = LinearLayout(activity).apply {
+        val strip = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(UiStyle.dp(activity, 16), UiStyle.dp(activity, 14), UiStyle.dp(activity, 16), UiStyle.dp(activity, 14))
-            background = UiStyle.cardDrawable(activity, UiStyle.COLOR_SURFACE_ELEVATED, 14)
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 12) }
+            setPadding(UiStyle.dp(activity, 2), UiStyle.dp(activity, 2), UiStyle.dp(activity, 2), 0)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiStyle.dp(activity, 14) }
+            visibility = View.GONE
         }
 
-        startupProgressHeader = TextView(activity).apply {
-            text = "Starting FishBowl Server"
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+        val labelRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        card.addView(startupProgressHeader)
-
-        startupProgressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
-        card.addView(startupProgressBar, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 4)).apply {
-            topMargin = UiStyle.dp(activity, 8)
-            bottomMargin = UiStyle.dp(activity, 10)
+        startupStepTitleText = TextView(activity).apply {
+            text = "Starting runtime"
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        labelRow.addView(startupStepTitleText, LinearLayout.LayoutParams(0, -2, 1.0f).apply {
+            rightMargin = UiStyle.dp(activity, 8)
         })
 
-        txtStage1 = createStageText("1. Starting runtime environment").also { card.addView(it) }
-        txtStage2 = createStageText("2. Launching FishBowl core server process").also { card.addView(it) }
-        txtStage3 = createStageText("3. Waiting for server (binding port 8096)").also { card.addView(it) }
-        txtStage4 = createStageText("4. Checking readiness & migrating database").also { card.addView(it) }
-        txtStage5 = createStageText("5. Ready").also { card.addView(it) }
-        return card
-    }
+        startupPercentText = TextView(activity).apply {
+            text = "1/4"
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+        }
+        labelRow.addView(startupPercentText)
+        strip.addView(labelRow)
 
-    private fun createStageText(text: String): TextView = TextView(activity).apply {
-        this.text = text
-        textSize = 13f
-        setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-        setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 2))
+        startupProgressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = false
+            progress = 15
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0xFF1C1C20.toInt())
+        }
+        strip.addView(startupProgressBar, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 2)).apply {
+            topMargin = UiStyle.dp(activity, 6)
+        })
+        return strip
     }
 
     private fun buildErrorDiagnosticCard(): View {

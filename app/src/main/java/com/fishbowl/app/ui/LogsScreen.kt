@@ -463,39 +463,30 @@ class LogsScreen(
         val exportBtn = Button(activity).apply {
             UiStyle.styleSecondaryButton(activity, this, "EXPORT")
             textSize = 9.5f
-            setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
+            setPadding(UiStyle.dp(activity, 12), 0, UiStyle.dp(activity, 12), 0)
             setOnClickListener { exportBenchReport() }
         }
-        actionRow.addView(exportBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 30)).apply {
-            rightMargin = UiStyle.dp(activity, 6)
-        })
-
-        val refreshBtn = Button(activity).apply {
-            UiStyle.styleSecondaryButton(activity, this, "REFRESH")
-            textSize = 9.5f
-            setPadding(UiStyle.dp(activity, 8), 0, UiStyle.dp(activity, 8), 0)
-            setOnClickListener { refreshBenchUi() }
-        }
-        actionRow.addView(refreshBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 30)))
+        actionRow.addView(exportBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 30)))
 
         box.addView(actionRow, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = UiStyle.dp(activity, 8)
+            bottomMargin = UiStyle.dp(activity, 10)
         })
 
         benchStatusView = TextView(activity).apply {
-            textSize = 11f
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
             setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
             background = UiStyle.borderedRoundedDrawable(
                 UiStyle.COLOR_SURFACE_ELEVATED,
                 UiStyle.borderColor(),
                 UiStyle.dp(activity, 1),
-                UiStyle.dp(activity, 10)
+                UiStyle.dp(activity, 8)
             )
-            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 8), UiStyle.dp(activity, 12), UiStyle.dp(activity, 8))
-            text = "Loading automatic summary…"
+            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 7), UiStyle.dp(activity, 12), UiStyle.dp(activity, 7))
+            visibility = View.GONE
         }
         box.addView(benchStatusView, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = UiStyle.dp(activity, 8)
+            bottomMargin = UiStyle.dp(activity, 10)
         })
 
         benchReportScroll = ScrollView(activity).apply {
@@ -510,7 +501,7 @@ class LogsScreen(
         benchReportScroll?.addView(benchContentLayout)
         box.addView(benchReportScroll, LinearLayout.LayoutParams(-1, 0, 1.0f))
 
-        // Bottom SUMMARY | RESULTS switch inside BENCH only (minimal OLED monochrome)
+        // Bottom SUMMARY | DETAILS switch inside BENCH only (minimal OLED monochrome)
         val bottomSeg = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -527,7 +518,7 @@ class LogsScreen(
             setOnClickListener { switchBenchSubTab(BenchSubTab.SUMMARY) }
         }
         benchSubTabResultsBtn = Button(activity).apply {
-            text = "RESULTS"
+            text = "DETAILS"
             setOnClickListener { switchBenchSubTab(BenchSubTab.RESULTS) }
         }
         bottomSeg.addView(benchSubTabSummaryBtn, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 30), 1.0f))
@@ -545,7 +536,14 @@ class LogsScreen(
         if (benchSubTab == next) return
         benchSubTab = next
         updateBenchSubTabUi()
-        lastBenchData?.let { renderBenchCards(it) } ?: refreshBenchUi()
+        lastBenchData?.let {
+            renderBenchCards(it)
+            logsStatusSubtitle?.text = if (benchSubTab == BenchSubTab.SUMMARY) {
+                "${it.totalMovies} plays · ${it.totalStarts} starts"
+            } else {
+                it.countsLine
+            }
+        } ?: refreshBenchUi()
         benchReportScroll?.post { benchReportScroll?.scrollTo(0, 0) }
     }
 
@@ -758,12 +756,14 @@ class LogsScreen(
         val activeLines = PlaybackReportTracker.getActiveLiveLines()
         val statusText = when {
             running && liveProgress.isNotEmpty() -> liveProgress
-            running -> "Running codec speed tests…"
-            activeLines.isNotEmpty() -> "Tracking ${activeLines.size} active playback session(s)"
-            controller?.isRunning == true -> "Recording automatically while server runs"
-            else -> "Server stopped · history and baselines are saved"
+            running -> "Running speed tests..."
+            activeLines.isNotEmpty() -> "Tracking ${activeLines.size} active stream(s)"
+            else -> ""
         }
-        benchStatusView?.text = statusText
+        benchStatusView?.apply {
+            text = statusText
+            visibility = if (statusText.isNotEmpty()) View.VISIBLE else View.GONE
+        }
         termExecutor.execute {
             val data = runCatching {
                 DiagnosticHistory.buildBenchViewData(appCtx, activeLines)
@@ -777,7 +777,11 @@ class LogsScreen(
                     if (data != null) {
                         lastBenchData = data
                         renderBenchCards(data)
-                        logsStatusSubtitle?.text = data.countsLine
+                        logsStatusSubtitle?.text = if (benchSubTab == BenchSubTab.SUMMARY) {
+                            "${data.totalMovies} plays · ${data.totalStarts} starts"
+                        } else {
+                            data.countsLine
+                        }
                     } else {
                         benchContentLayout?.removeAllViews()
                         benchContentLayout?.addView(TextView(activity).apply {
@@ -936,13 +940,68 @@ class LogsScreen(
         })
     }
 
+    private fun createStatTile(label: String, value: String, hint: String, tone: Int): LinearLayout {
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.COLOR_CARD,
+                UiStyle.borderColor(),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 12)
+            )
+            setPadding(UiStyle.dp(activity, 14), UiStyle.dp(activity, 12), UiStyle.dp(activity, 14), UiStyle.dp(activity, 12))
+            addView(TextView(activity).apply {
+                text = label
+                textSize = 9.5f
+                letterSpacing = 0.08f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            })
+            addView(TextView(activity).apply {
+                text = value
+                textSize = 20f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(toneColor(tone))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, UiStyle.dp(activity, 4), 0, 0)
+            })
+            addView(TextView(activity).apply {
+                text = hint
+                textSize = 10.5f
+                setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+            })
+        }
+    }
+
+    private fun extractMatch(input: String?, regex: Regex): String? {
+        if (input.isNullOrBlank()) return null
+        return regex.find(input)?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    private fun simpleModeLabel(rawBadge: String): String {
+        val clean = rawBadge.substringBefore("·").trim()
+        return when {
+            clean.equals("Direct Play", true) -> "Direct Play"
+            clean.equals("Direct Stream", true) -> "Direct Stream"
+            clean.contains("HW", true) || clean.contains("Hardware", true) -> "HW Transcode"
+            clean.contains("SW", true) || clean.contains("Software", true) -> "SW Transcode"
+            clean.contains("Audio", true) -> "Audio Only"
+            clean.isNotEmpty() -> clean
+            else -> "Played"
+        }
+    }
+
     private fun renderBenchCards(data: DiagnosticHistory.BenchViewData) {
         val root = benchContentLayout ?: return
         root.removeAllViews()
 
         if (benchSubTab == BenchSubTab.SUMMARY) {
             if (data.activeNow.isNotEmpty()) {
-                val nowCard = createBenchCard("Playing Now", "Live tracking active")
+                val nowCard = createBenchCard("Playing Now")
                 data.activeNow.forEachIndexed { idx, line ->
                     if (idx > 0) nowCard.addView(UiStyle.createDivider(activity, 4))
                     nowCard.addView(TextView(activity).apply {
@@ -954,6 +1013,193 @@ class LogsScreen(
                 root.addView(nowCard)
             }
 
+            val startRow = data.healthRows.firstOrNull { it.label.startsWith("Server Start", true) }
+            val healthRow = data.healthRows.firstOrNull { it.label.startsWith("Health", true) }
+            val stabilityRow = data.healthRows.firstOrNull { it.label.startsWith("Stability", true) }
+            val memRow = data.memoryPowerRows.firstOrNull { it.label.startsWith("Memory", true) }
+            val cpuRow = data.memoryPowerRows.firstOrNull { it.label.startsWith("CPU", true) }
+            val batRow = data.memoryPowerRows.firstOrNull { it.label.startsWith("Battery", true) }
+            val tcRow = data.libraryTranscodeRows.firstOrNull { it.label.startsWith("Video Transcoding", true) }
+
+            val startVal = extractMatch(startRow?.value, Regex("""([0-9.]+s)""")) ?: "--"
+            val startMed = extractMatch(startRow?.note, Regex("""Med\s+([0-9.]+s)"""))
+            val startHint = if (startMed != null) "typical $startMed" else "${data.totalStarts} starts"
+
+            val uptimeVal = extractMatch(healthRow?.value, Regex("""\(([0-9.]+%)\)""")) ?: "--"
+            val respMs = extractMatch(healthRow?.note, Regex("""([0-9]+\s*ms)"""))
+            val uptimeHint = if (respMs != null) "$respMs reply" else "waiting"
+
+            val ramOnlyMb = extractMatch(memRow?.value, Regex("""([0-9]+)\s*MB\s*RAM"""))?.toIntOrNull()
+            val swapMb = extractMatch(memRow?.value, Regex("""([0-9]+)\s*MB\s*swap"""))?.toIntOrNull() ?: 0
+            val ramVal = when {
+                ramOnlyMb != null && swapMb > 0 -> "${ramOnlyMb + swapMb} MB"
+                ramOnlyMb != null -> "$ramOnlyMb MB"
+                else -> extractMatch(memRow?.value, Regex("""([0-9]+\s*MB)""")) ?: "--"
+            }
+            val ramAvg = extractMatch(memRow?.note, Regex("""Average\s+([0-9]+\s*MB)"""))
+            val ramHint = when {
+                ramOnlyMb != null && swapMb > 0 -> "$ramOnlyMb RAM · $swapMb swap"
+                ramAvg != null -> "avg $ramAvg"
+                else -> "app + server"
+            }
+
+            val cpuIdle = extractMatch(cpuRow?.value, Regex("""Idle\s+([0-9.]+%)"""))
+            val cpuPlay = extractMatch(cpuRow?.value, Regex("""Playing\s+([0-9.]+%)"""))
+            val cpuVal = cpuIdle ?: cpuPlay ?: "--"
+            val cpuHint = when {
+                cpuIdle != null && cpuPlay != null -> "play $cpuPlay"
+                cpuIdle != null -> "while idle"
+                cpuPlay != null -> "while playing"
+                else -> "no data yet"
+            }
+
+            val batVal = extractMatch(batRow?.value, Regex("""([0-9.]+%/hr)""")) ?: "--"
+            val peakTemp = extractMatch(batRow?.note, Regex("""Peak bat\s+([0-9.]+)\s*C"""))
+            val batHint = if (peakTemp != null) "peak ${peakTemp.substringBefore(".")}°C" else "unplugged drain"
+
+            val isHw = tcRow?.value?.contains("Hardware", true) == true
+            val tcVal = when {
+                tcRow == null -> "--"
+                isHw -> "HW"
+                else -> "SW"
+            }
+            val tcHint = when {
+                tcRow == null -> "not checked"
+                isHw -> "MediaCodec"
+                else -> "Software"
+            }
+
+            val gridPairs = listOf(
+                Triple(Triple("START TIME", startVal, startHint), startRow?.tone ?: 0,
+                    Triple("UPTIME", uptimeVal, uptimeHint) to (healthRow?.tone ?: 0)),
+                Triple(Triple("RAM USED", ramVal, ramHint), 0,
+                    Triple("CPU IDLE", cpuVal, cpuHint) to 0),
+                Triple(Triple("BATTERY", batVal, batHint), batRow?.tone ?: 0,
+                    Triple("TRANSCODE", tcVal, tcHint) to (tcRow?.tone ?: 0))
+            )
+            gridPairs.forEach { (leftInfo, leftTone, rightPair) ->
+                val (rightInfo, rightTone) = rightPair
+                val pairRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                        bottomMargin = UiStyle.dp(activity, 8)
+                    }
+                }
+                pairRow.addView(
+                    createStatTile(leftInfo.first, leftInfo.second, leftInfo.third, leftTone),
+                    LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 4) }
+                )
+                pairRow.addView(
+                    createStatTile(rightInfo.first, rightInfo.second, rightInfo.third, rightTone),
+                    LinearLayout.LayoutParams(0, -2, 1.0f).apply { leftMargin = UiStyle.dp(activity, 4) }
+                )
+                root.addView(pairRow)
+            }
+
+            if (stabilityRow != null) {
+                val crashes = extractMatch(stabilityRow.value, Regex("""([0-9]+)\s+crash"""))?.toIntOrNull() ?: 0
+                val lmkCount = extractMatch(stabilityRow.value, Regex("""([0-9]+)\s+server LMK"""))?.toIntOrNull() ?: 0
+                val summaryLine = when {
+                    stabilityRow.tone == 1 -> "All good · 0 crashes"
+                    crashes > 0 -> "$crashes crash(es) · tap for details"
+                    lmkCount > 0 -> "0 crashes · $lmkCount memory restart(s)"
+                    else -> stabilityRow.value
+                }
+                val statusDotColor = toneColor(stabilityRow.tone)
+                val healthLine = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = UiStyle.borderedRoundedDrawable(
+                        UiStyle.COLOR_CARD,
+                        UiStyle.borderColor(),
+                        UiStyle.dp(activity, 1),
+                        UiStyle.dp(activity, 10)
+                    )
+                    setPadding(UiStyle.dp(activity, 14), UiStyle.dp(activity, 10), UiStyle.dp(activity, 14), UiStyle.dp(activity, 10))
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                        bottomMargin = UiStyle.dp(activity, 10)
+                    }
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { switchBenchSubTab(BenchSubTab.RESULTS) }
+                    addView(View(activity).apply {
+                        background = UiStyle.circleDrawable(statusDotColor)
+                    }, LinearLayout.LayoutParams(UiStyle.dp(activity, 6), UiStyle.dp(activity, 6)).apply {
+                        rightMargin = UiStyle.dp(activity, 8)
+                    })
+                    addView(TextView(activity).apply {
+                        text = summaryLine
+                        textSize = 11.5f
+                        setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
+                    }, LinearLayout.LayoutParams(0, -2, 1.0f))
+                    addView(TextView(activity).apply {
+                        text = "DETAILS ›"
+                        textSize = 9.5f
+                        letterSpacing = 0.06f
+                        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                        setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                    })
+                }
+                root.addView(healthLine)
+            }
+
+            val movieCard = createBenchCard("Recent Plays")
+            if (data.movies.isEmpty()) {
+                movieCard.addView(TextView(activity).apply {
+                    text = "Play any movie or show to see it here."
+                    textSize = 11.5f
+                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                })
+            } else {
+                data.movies
+                    .distinctBy { it.title.trim().lowercase(java.util.Locale.ROOT) }
+                    .take(3)
+                    .forEachIndexed { idx, m ->
+                    if (idx > 0) movieCard.addView(UiStyle.createDivider(activity, 7))
+                    val dur = m.statsLine.substringBefore("·").trim()
+                    val devParts = m.deviceLine.split("·").map { it.trim() }
+                    val client = devParts.getOrNull(1)?.takeIf {
+                        it.isNotBlank() && !it.startsWith("Battery ", true) && !it.startsWith("Peak ", true)
+                    }
+                    val meta = listOfNotNull(dur.takeIf { it.isNotBlank() }, client).joinToString(" · ")
+                    val row = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val left = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        addView(TextView(activity).apply {
+                            text = m.title
+                            textSize = 12f
+                            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                            setTextColor(Color.WHITE)
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                        })
+                        if (meta.isNotEmpty()) {
+                            addView(TextView(activity).apply {
+                                text = meta
+                                textSize = 10.5f
+                                setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                                maxLines = 1
+                                ellipsize = android.text.TextUtils.TruncateAt.END
+                                setPadding(0, UiStyle.dp(activity, 1), 0, 0)
+                            })
+                        }
+                    }
+                    row.addView(left, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
+                    row.addView(TextView(activity).apply {
+                        text = simpleModeLabel(m.modeBadge)
+                        textSize = 10.5f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(toneColor(m.tone))
+                    })
+                    movieCard.addView(row)
+                }
+            }
+            root.addView(movieCard)
+        } else {
+            // DETAILS sub-tab: full technical health, memory, library, comparisons, starts, movies & tests
             val healthCard = createBenchCard("Server Health & Speed", data.deviceLabel)
             data.healthRows.forEachIndexed { idx, row -> addMetricRow(healthCard, row, idx > 0) }
             root.addView(healthCard)
@@ -966,30 +1212,6 @@ class LogsScreen(
             data.libraryTranscodeRows.forEachIndexed { idx, row -> addMetricRow(libCard, row, idx > 0) }
             root.addView(libCard)
 
-            val movieCard = createBenchCard(
-                "Recent Movies",
-                if (data.movies.isEmpty()) "Plays are recorded automatically." else "Showing latest ${minOf(3, data.movies.size)} of ${data.totalMovies} saved"
-            )
-            if (data.movies.isEmpty()) {
-                movieCard.addView(TextView(activity).apply {
-                    text = "Play any movie or episode and its summary will appear here."
-                    textSize = 11f
-                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
-                })
-            } else {
-                data.movies.take(3).forEachIndexed { idx, m -> addMovieRow(movieCard, m, idx > 0) }
-                val openResultsBtn = Button(activity).apply {
-                    UiStyle.styleSecondaryButton(activity, this, "OPEN RESULTS & COMPARISONS")
-                    textSize = 9.5f
-                    setOnClickListener { switchBenchSubTab(BenchSubTab.RESULTS) }
-                }
-                movieCard.addView(openResultsBtn, LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 32)).apply {
-                    topMargin = UiStyle.dp(activity, 10)
-                })
-            }
-            root.addView(movieCard)
-        } else {
-            // RESULTS sub-tab: permanent First vs Latest + Previous vs Latest + ALL starts/movies/tests
             val baseCard = createBenchCard(
                 "First vs Latest Comparison",
                 "Your very first recorded values stay locked so you can always compare progress."
