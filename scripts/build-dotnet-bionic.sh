@@ -138,10 +138,47 @@ cd "$WORK/runtime"
   /p:TargetRid=linux-bionic-arm64 \
   /p:OfficialBuildId="$(date -u +%Y%m%d).1"
 
-mkdir -p "$ART/usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.16" "$ART/usr/lib/dotnet/host/fxr/10.0.16"
-cp -a "$WORK/runtime/artifacts/bin/testhost/net10.0-linux-bionic-Release-arm64/shared/Microsoft.NETCore.App/"*"/." "$ART/usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.16/" 2>/dev/null || \
-  cp -a "$WORK/runtime/artifacts/bin/runtime/net10.0-linux-bionic-Release-arm64/." "$ART/usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.16/"
-cp -a "$WORK/runtime/artifacts/bin/linux-bionic-arm64.Release/corehost/libhostfxr.so" "$ART/usr/lib/dotnet/host/fxr/10.0.16/" 2>/dev/null || true
+echo "=== Discovering built .NET 10.0.16 output directories ==="
+ls -la "$WORK/runtime/artifacts/bin" || true
+find "$WORK/runtime/artifacts/bin" -maxdepth 4 \( -name 'libcoreclr.so' -o -name 'libhostfxr.so' -o -name 'libhostpolicy.so' -o -name 'System.Net.NetworkInformation.dll' \) -print | tee "$ART/evidence/dotnet-output-locations.txt"
+
+SHARED_DST="$ART/usr/lib/dotnet/shared/Microsoft.NETCore.App/10.0.16"
+FXR_DST="$ART/usr/lib/dotnet/host/fxr/10.0.16"
+mkdir -p "$SHARED_DST" "$FXR_DST"
+
+TH_SHARED=$(find "$WORK/runtime/artifacts/bin/testhost" -type d -path '*/shared/Microsoft.NETCore.App/*' 2>/dev/null | head -n 1 || true)
+RT_DIR=$(find "$WORK/runtime/artifacts/bin/runtime" -maxdepth 1 -type d -name 'net10.0-*Release-arm64' 2>/dev/null | head -n 1 || true)
+if [[ -n "$TH_SHARED" && -d "$TH_SHARED" ]]; then
+  echo "Staging shared runtime from testhost: $TH_SHARED"
+  cp -a "$TH_SHARED/." "$SHARED_DST/"
+elif [[ -n "$RT_DIR" && -d "$RT_DIR" ]]; then
+  echo "Staging shared runtime from runtime dir: $RT_DIR"
+  cp -a "$RT_DIR/." "$SHARED_DST/"
+else
+  echo "ERROR: Could not locate built Microsoft.NETCore.App directory" >&2
+  exit 1
+fi
+
+CORECLR_SO=$(find "$WORK/runtime/artifacts/bin/coreclr" -maxdepth 3 -name 'libcoreclr.so' 2>/dev/null | head -n 1 || true)
+if [[ -n "$CORECLR_SO" && ! -f "$SHARED_DST/libcoreclr.so" ]]; then
+  cp -a "$(dirname "$CORECLR_SO")/." "$SHARED_DST/"
+fi
+FXR_SO=$(find "$WORK/runtime/artifacts/bin" -maxdepth 4 -name 'libhostfxr.so' 2>/dev/null | head -n 1 || true)
+if [[ -n "$FXR_SO" ]]; then
+  cp -av "$FXR_SO" "$FXR_DST/libhostfxr.so"
+fi
+POLICY_SO=$(find "$WORK/runtime/artifacts/bin" -maxdepth 4 -name 'libhostpolicy.so' 2>/dev/null | head -n 1 || true)
+if [[ -n "$POLICY_SO" && ! -f "$SHARED_DST/libhostpolicy.so" ]]; then
+  cp -av "$POLICY_SO" "$SHARED_DST/libhostpolicy.so"
+fi
+NETINFO_DLL=$(find "$WORK/runtime/artifacts/bin/System.Net.NetworkInformation" -name 'System.Net.NetworkInformation.dll' -path '*/Release/*' ! -path '*/ref/*' 2>/dev/null | head -n 1 || true)
+if [[ -n "$NETINFO_DLL" && ! -f "$SHARED_DST/System.Net.NetworkInformation.dll" ]]; then
+  cp -av "$NETINFO_DLL" "$SHARED_DST/System.Net.NetworkInformation.dll"
+fi
+test -s "$SHARED_DST/System.Net.NetworkInformation.dll"
+test -s "$SHARED_DST/libcoreclr.so"
+test -s "$FXR_DST/libhostfxr.so"
+find "$SHARED_DST" -maxdepth 1 -type f -name '*.so' -o -name '*.dll' | wc -l | tee "$ART/evidence/dotnet-staged-count.txt"
 
 # Verify ZERO Termux strings in the rebuilt System.Net.NetworkInformation.dll and CoreCLR libs.
 python3 - "$ART/usr/lib/dotnet" <<'PY'

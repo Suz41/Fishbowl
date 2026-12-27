@@ -1041,42 +1041,53 @@ class HomeScreen(
         val container = clientEndpointsContainer ?: return
         container.removeAllViews()
 
-        val activeLan = NetworkUtils.getActiveLanEndpoint()
-        val autoLanIp = activeLan?.ip ?: rawLan
-        val autoLanLabel = activeLan?.label ?: "LAN"
-        val config = com.fishbowl.app.core.ConnectionAddressManager.load(activity)
-        val entries = com.fishbowl.app.core.ConnectionAddressManager.resolveEndpoints(
-            config = config,
-            autoDefaultIp = NetworkUtils.getDefaultIp(),
-            autoLanIp = autoLanIp,
-            autoLanLabel = autoLanLabel,
-            autoTailscaleIp = rawTailscale
-        )
+        val defaultIp = NetworkUtils.getDefaultIp()
+        val defaultIpTv = TextView(activity).apply { text = "$defaultIp:8096" }
+        val rowDefault = buildEndpointRow("DEFAULT", defaultIpTv) {
+            UiStyle.copyToClipboard(activity, "Default Endpoint", "http://$defaultIp:8096", "Copied Default Endpoint to clipboard")
+        }
+        setEndpointCopyState(rowDefault, defaultIpTv, true)
+        container.addView(rowDefault)
+        container.addView(UiStyle.createHairlineDivider(activity))
 
-        lanIpValueText = null
-        entries.forEachIndexed { idx, entry ->
-            if (idx > 0) container.addView(UiStyle.createHairlineDivider(activity))
-            val tv = TextView(activity).apply { text = entry.displayValue }
-            if (!entry.isCustom && (entry.label == autoLanLabel.uppercase(Locale.ROOT) || entry.label == "LAN")) {
-                lanIpValueText = tv
+        val activeLan = NetworkUtils.getActiveLanEndpoint()
+        val lanTv = TextView(activity)
+        lanIpValueText = lanTv
+        val lanLabel: String
+        val lanVal: String
+        val lanOperable: Boolean
+        if (activeLan != null) {
+            lanLabel = activeLan.label.uppercase(Locale.ROOT)
+            lanVal = "${activeLan.ip}:8096"
+            lanOperable = true
+        } else if (!rawLan.isNullOrEmpty()) {
+            lanLabel = "LAN"
+            lanVal = "$rawLan:8096"
+            lanOperable = true
+        } else {
+            lanLabel = "LAN"
+            lanVal = "Wi-Fi not connected"
+            lanOperable = false
+        }
+        lanTv.text = lanVal
+        val rowLan = buildEndpointRow(lanLabel, lanTv) {
+            val value = lanTv.text.toString()
+            if (!value.contains("not connected")) {
+                val url = if (value.startsWith("http")) value else "http://$value"
+                UiStyle.copyToClipboard(activity, "$lanLabel Endpoint", url, "Copied $lanLabel Endpoint to clipboard")
             }
-            val qrAction: (() -> Unit)? = if (entry.operable && entry.fullUrl.isNotEmpty()) {
-                { showEndpointQrDialog(entry.label, entry.fullUrl) }
-            } else {
-                null
+        }
+        setEndpointCopyState(rowLan, lanTv, lanOperable)
+        container.addView(rowLan)
+
+        if (!rawTailscale.isNullOrEmpty()) {
+            container.addView(UiStyle.createHairlineDivider(activity))
+            val tsTv = TextView(activity).apply { text = "$rawTailscale:8096" }
+            val rowTs = buildEndpointRow("TAILSCALE", tsTv) {
+                UiStyle.copyToClipboard(activity, "Tailscale Endpoint", "http://$rawTailscale:8096", "Copied Tailscale Endpoint to clipboard")
             }
-            val row = buildEndpointRow(entry.label, tv, qrAction) {
-                if (entry.operable && entry.fullUrl.isNotEmpty()) {
-                    UiStyle.copyToClipboard(
-                        activity,
-                        "${entry.label} Endpoint",
-                        entry.fullUrl,
-                        "Copied ${entry.label} Endpoint to clipboard"
-                    )
-                }
-            }
-            setEndpointCopyState(row, tv, entry.operable)
-            container.addView(row)
+            setEndpointCopyState(rowTs, tsTv, true)
+            container.addView(rowTs)
         }
 
         container.addView(UiStyle.createHairlineDivider(activity))
@@ -1100,73 +1111,9 @@ class HomeScreen(
         refreshAccountsAsync()
     }
 
-    private fun showEndpointQrDialog(label: String, url: String) {
-        val box = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(UiStyle.COLOR_CARD)
-            setPadding(UiStyle.dp(activity, 20), UiStyle.dp(activity, 18), UiStyle.dp(activity, 20), UiStyle.dp(activity, 14))
-        }
-        val bmp = com.fishbowl.app.core.QrCodeEncoder.toBitmap(url, UiStyle.dp(activity, 220))
-        if (bmp != null) {
-            box.addView(ImageView(activity).apply {
-                setImageBitmap(bmp)
-                adjustViewBounds = true
-                setBackgroundColor(Color.WHITE)
-                setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 6), UiStyle.dp(activity, 6), UiStyle.dp(activity, 6))
-            }, LinearLayout.LayoutParams(UiStyle.dp(activity, 220), UiStyle.dp(activity, 220)))
-        }
-        box.addView(TextView(activity).apply {
-            text = url
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(0, UiStyle.dp(activity, 12), 0, UiStyle.dp(activity, 4))
-        })
-        val statusTv = TextView(activity).apply {
-            text = "Tap VERIFY to check reachability and server ID."
-            textSize = 11f
-            setTextColor(UiStyle.COLOR_MUTED_TEXT)
-            gravity = Gravity.CENTER
-            setPadding(0, UiStyle.dp(activity, 4), 0, UiStyle.dp(activity, 10))
-        }
-        box.addView(statusTv)
-        val btnRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnVerify = UiStyle.createActionButton(activity, "VERIFY", UiStyle.COLOR_SURFACE_ELEVATED, Color.WHITE).apply {
-            setOnClickListener {
-                statusTv.text = "Checking..."
-                bgExecutor.execute {
-                    val expectedId = com.fishbowl.app.core.ServerReachabilityVerifier.fetchLocalServerId()
-                    val res = com.fishbowl.app.core.ServerReachabilityVerifier.verify(url, expectedId)
-                    activity.runOnUiThread {
-                        val ms = if (res.latencyMs >= 0) " (${res.latencyMs}ms)" else ""
-                        statusTv.text = "${res.status.label}$ms" +
-                            if (res.detail.isNotEmpty()) "\n${res.detail}" else ""
-                    }
-                }
-            }
-        }
-        val btnCopy = UiStyle.createActionButton(activity, "COPY", Color.WHITE, Color.BLACK).apply {
-            setOnClickListener {
-                UiStyle.copyToClipboard(activity, "$label Endpoint", url, "Copied $label Endpoint to clipboard")
-            }
-        }
-        btnRow.addView(btnVerify, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 36), 1.0f).apply { rightMargin = UiStyle.dp(activity, 6) })
-        btnRow.addView(btnCopy, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 36), 1.0f))
-        box.addView(btnRow, LinearLayout.LayoutParams(-1, -2))
-
-        android.app.AlertDialog.Builder(activity)
-            .setTitle("$label QR")
-            .setView(box)
-            .setPositiveButton("CLOSE", null)
-            .show()
-    }
-
     private fun buildEndpointRow(
         typeLabel: String,
         valueView: TextView,
-        onQr: (() -> Unit)? = null,
         onCopy: () -> Unit
     ): View {
         val row = LinearLayout(activity).apply {
@@ -1199,23 +1146,6 @@ class HomeScreen(
             ellipsize = TextUtils.TruncateAt.END
         }
         row.addView(valueView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f))
-
-        if (onQr != null) {
-            row.addView(TextView(activity).apply {
-                text = "QR"
-                textSize = 10f
-                typeface = Typeface.MONOSPACE
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(UiStyle.COLOR_PRIMARY_TEXT)
-                setPadding(UiStyle.dp(activity, 8), UiStyle.dp(activity, 3), UiStyle.dp(activity, 8), UiStyle.dp(activity, 3))
-                background = UiStyle.borderedRoundedDrawable(UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.borderColor(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 6))
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { onQr() }
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = UiStyle.dp(activity, 8)
-            })
-        }
 
         row.setOnClickListener { if (row.isEnabled) onCopy() }
         return row
