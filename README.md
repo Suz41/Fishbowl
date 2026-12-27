@@ -51,7 +51,9 @@ See [docs/runtime-compatibility-manifest.json](docs/runtime-compatibility-manife
 
 ## What's Updated
 
-Full history is maintained in [CHANGELOG.md](CHANGELOG.md), Phase 8 details in [docs/adaptive-reliability.md](docs/adaptive-reliability.md), and the Phase 7 RC report in [docs/production-readiness.md](docs/production-readiness.md).
+Full history is maintained in [CHANGELOG.md](CHANGELOG.md), Phase 8 details in [docs/adaptive-reliability.md](docs/adaptive-reliability.md), Phase 8.1-8.3 stabilization details in [docs/stabilization-report.md](docs/stabilization-report.md), and the Phase 7 RC report in [docs/production-readiness.md](docs/production-readiness.md).
+
+- **Phase 8.1-8.3 (`a5f122b9`, `1735a305`):** Integrated live `TranscodeAdmissionController`, cached PSI probing, and adaptive live throttling in `JellyfinServerService`; added `FILTER_INIT_FAILURE`/`TONEMAP_FAILURE`/`CORRUPT_MEDIA` taxonomy and codec-list restoration; replaced hardcoded public DNS in `resolv.conf` with atomic `LinkProperties` DNS and exported `FISHBOWL_LOCAL_ADDRESSES`/`FISHBOWL_DNS_SERVERS`; excluded extraction time from replacement startup metrics; added disk-aware `pruneSegmentsForStorage()`; split `serverLmk` vs `cachedEvictions` with `ApplicationExitInfo.REASON_*` constants and synchronized monotonic lifetime counters; updated `THIRD_PARTY_LICENSES.md` and added `scripts/audit-termux-paths.py` (`51` suites / `400` tests, R8 Release APK `122,429,408` B).
 
 - **Phase 8 (`feature/adaptive-reliability-phase8`):** Fixed P0 `.NET` smoke-check exit-1 banner (`Jellyfin.Server 12.4.0.0`) with full env parity, rollback safety, and live reinstall proof (`3,087` entries); canonical manifest-aware `RuntimeUpdater` identity checks; app-private `auto_backups/`, Keystore AES-256-GCM `api_token` encryption, HTTPS-only domain configs, atomic `network.xml`, and unlocked `monitorExit` I/O; optional PSI pressure parsing, `TranscodeAdmissionController`, wired `SW_DECODE_HW_ENCODE` live fallback path, and redacted diagnostics truncation.
 
@@ -68,8 +70,8 @@ Measured on **iQOO Z9x (`I2219`, Snapdragon 6 Gen 1 / `SM6450`, 3.39 GiB usable 
 
 | Metric | Result | Notes |
 | --- | ---: | --- |
-| Clean R8 Release APK (`arm64-v8a`) | **122,420,383 B** | `7/7` native `.so` libraries `16 KiB` aligned (`933a203f`) |
-| Unit tests / CI | **50 suites / 395 tests** | `0` failures; `lintDebug`, Debug, and R8 Release green |
+| Clean R8 Release APK (`arm64-v8a`) | **122,429,408 B** | `7/7` native `.so` libraries `16 KiB` aligned (`1735a305`, `F862C520...`) |
+| Unit tests / CI | **51 suites / 400 tests** | `0` failures; `lintDebug`, Debug, and R8 Release green (`a5f122b9` CI green) |
 | Warm startup / Clean stop | **7.41 s / 1.59 s** | R8 Release APK wall time (`6.97s` warm med in P6.6) |
 | Cold startup (`fastPath=false`) | **8.51–10.90 s** | `19.28 s` under `836 KiB` swap / thermal status 4 |
 | `/health` latency (5x avg) | **16.9 ms** | `13.0–19.5 ms` on R8 Release APK |
