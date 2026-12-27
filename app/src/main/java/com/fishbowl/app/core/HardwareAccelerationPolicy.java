@@ -526,7 +526,7 @@ public final class HardwareAccelerationPolicy {
                 }
             }
             if (!finished) {
-                p.destroyForcibly();
+                AndroidCompat.destroyForcibly(p);
                 return sb.append("\ntimeout").toString();
             }
             int code = p.exitValue();

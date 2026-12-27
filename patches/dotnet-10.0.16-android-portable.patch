@@ -1,0 +1,115 @@
+diff --git a/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/NetworkFiles.cs b/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/NetworkFiles.cs
+--- a/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/NetworkFiles.cs
++++ b/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/NetworkFiles.cs
+@@ -17,14 +17,35 @@ namespace System.Net.NetworkInformation
+         public const string SockstatFile = "/proc/net/sockstat";
+         public const string Sockstat6File = "/proc/net/sockstat6";
+         public const string SysClassNetFolder = "/sys/class/net";
+-        public const string EtcResolvConfFile = "/etc/resolv.conf";
++        public static string EtcResolvConfFile => ResolveResolvConfPath();
+         public const string Tcp4ConnectionsFile = "/proc/net/tcp";
+         public const string Tcp6ConnectionsFile = "/proc/net/tcp6";
+         public const string Udp4ConnectionsFile = "/proc/net/udp";
+         public const string Udp6ConnectionsFile = "/proc/net/udp6";
+         public const string DHClientLeasesFile = "/var/lib/dhcp/dhclient.leases";
+         public const string DHClientInterfaceLeasesFile = "/var/lib/dhcp/dhclient.{0}.leases";
+         public const string DHClientSecondaryInterfaceLeasesFile = "/var/lib/dhcp/dhclient6.{0}.leases";
+         public const string SmbConfFile = "/etc/samba/smb.conf";
+ 
++        private static string ResolveResolvConfPath()
++        {
++            string? overridePath = Environment.GetEnvironmentVariable("FISHBOWL_RESOLV_CONF");
++            if (!string.IsNullOrWhiteSpace(overridePath))
++            {
++                return overridePath;
++            }
++
++            string? home = Environment.GetEnvironmentVariable("HOME");
++            if (!string.IsNullOrWhiteSpace(home))
++            {
++                string candidate = System.IO.Path.GetFullPath(System.IO.Path.Combine(home, "..", "usr", "etc", "resolv.conf"));
++                if (System.IO.File.Exists(candidate))
++                {
++                    return candidate;
++                }
++            }
++
++            return "/etc/resolv.conf";
++        }
++
+         // Individual file names
+diff --git a/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/LinuxNetworkInterface.cs b/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/LinuxNetworkInterface.cs
+--- a/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/LinuxNetworkInterface.cs
++++ b/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/LinuxNetworkInterface.cs
+@@ -57,8 +57,28 @@ namespace System.Net.NetworkInformation
+                     DnsSuffix = StringParsingHelpers.ParseDnsSuffixFromResolvConfFile(resolverConfig);
+                     DnsAddresses = new InternalIPAddressCollection(StringParsingHelpers.ParseDnsAddressesFromResolvConfFile(resolverConfig));
+                 }
+-                catch (Exception e) when (e is FileNotFoundException || e is UnauthorizedAccessException)
++                catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException || e is UnauthorizedAccessException || e is IOException)
+                 {
+                     DnsAddresses = new InternalIPAddressCollection();
+                 }
++
++                if (DnsAddresses.Count == 0)
++                {
++                    string? androidDns = Environment.GetEnvironmentVariable("FISHBOWL_DNS_SERVERS");
++                    if (!string.IsNullOrWhiteSpace(androidDns))
++                    {
++                        var fallback = new List<IPAddress>();
++                        foreach (string entry in androidDns.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
++                        {
++                            if (IPAddress.TryParse(entry, out IPAddress? parsed))
++                            {
++                                fallback.Add(parsed);
++                            }
++                        }
++                        if (fallback.Count > 0)
++                        {
++                            DnsAddresses = new InternalIPAddressCollection(fallback);
++                        }
++                    }
++                }
+             }
+         }
+diff --git a/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/UnixIPInterfaceProperties.cs b/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/UnixIPInterfaceProperties.cs
+--- a/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/UnixIPInterfaceProperties.cs
++++ b/src/libraries/System.Net.NetworkInformation/src/System/Net/NetworkInformation/UnixIPInterfaceProperties.cs
+@@ -90,22 +90,35 @@ namespace System.Net.NetworkInformation
+             {
+                 return StringParsingHelpers.ParseDnsSuffixFromResolvConfFile(File.ReadAllText(NetworkFiles.EtcResolvConfFile));
+             }
+-            catch (FileNotFoundException)
++            catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException || e is UnauthorizedAccessException || e is IOException)
+             {
+                 return null;
+             }
+         }
+ 
+         private static InternalIPAddressCollection GetDnsAddresses()
+         {
+             try
+             {
+                 List<IPAddress> internalAddresses = StringParsingHelpers.ParseDnsAddressesFromResolvConfFile(File.ReadAllText(NetworkFiles.EtcResolvConfFile));
+                 return new InternalIPAddressCollection(internalAddresses);
+             }
+-            catch (FileNotFoundException)
++            catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException || e is UnauthorizedAccessException || e is IOException)
+             {
++                string? androidDns = Environment.GetEnvironmentVariable("FISHBOWL_DNS_SERVERS");
++                if (!string.IsNullOrWhiteSpace(androidDns))
++                {
++                    var fallback = new List<IPAddress>();
++                    foreach (string entry in androidDns.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
++                    {
++                        if (IPAddress.TryParse(entry, out IPAddress? parsed))
++                        {
++                            fallback.Add(parsed);
++                        }
++                    }
++                    return new InternalIPAddressCollection(fallback);
++                }
+                 return new InternalIPAddressCollection();
+             }
+         }
+     }

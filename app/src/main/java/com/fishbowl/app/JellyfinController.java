@@ -146,7 +146,7 @@ public class JellyfinController {
         if (jellyfinProcess == null) return -1;
         boolean alive;
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            alive = jellyfinProcess.isAlive();
+            alive = com.fishbowl.app.core.AndroidCompat.isAlive(jellyfinProcess);
         } else {
             try {
                 jellyfinProcess.exitValue();
@@ -278,7 +278,7 @@ public class JellyfinController {
     }
 
     public synchronized boolean hasLiveProcess() {
-        return jellyfinProcess != null && jellyfinProcess.isAlive();
+        return jellyfinProcess != null && com.fishbowl.app.core.AndroidCompat.isAlive(jellyfinProcess);
     }
 
     public void recordDeferredBatchTiming(int generation, boolean completed, long nowNano) {
@@ -577,7 +577,7 @@ public class JellyfinController {
     public synchronized boolean isRunning()        { return currentState == State.RUNNING; }
     public synchronized boolean isProcessActive() {
         return currentState == State.STARTING || currentState == State.RUNNING || currentState == State.STOPPING
-                || (jellyfinProcess != null && jellyfinProcess.isAlive());
+                || (jellyfinProcess != null && com.fishbowl.app.core.AndroidCompat.isAlive(jellyfinProcess));
     }
     public synchronized Integer getLastExitCode()  { return lastExitCode; }
     public synchronized String  getLastError()     { return lastError; }
@@ -740,7 +740,7 @@ public class JellyfinController {
                 if (currentState == State.STARTING || currentState == State.INITIALIZING) {
                     long elapsed = (startupStartTimeMs > 0) ? (System.currentTimeMillis() - startupStartTimeMs) : 0;
                     boolean logActive = isDiskLogActivelyProgressing();
-                    boolean processAlive = (jellyfinProcess != null && jellyfinProcess.isAlive());
+                    boolean processAlive = (jellyfinProcess != null && com.fishbowl.app.core.AndroidCompat.isAlive(jellyfinProcess));
 
                     if (currentState == State.INITIALIZING) {
                         // Bootstrap extraction in progress: legitimate startup transition while within deadline
@@ -775,7 +775,7 @@ public class JellyfinController {
                             return;
                         }
                         // Hung process beyond deadline
-                        jellyfinProcess.destroyForcibly();
+                        com.fishbowl.app.core.AndroidCompat.destroyForcibly(jellyfinProcess);
                         jellyfinProcess = null;
                         cancelHealthCheckLocked();
                         lastError = "STARTUP TIMEOUT (Process hung in " + currentState + " for " + (elapsed / 1000) + "s)";
@@ -784,12 +784,12 @@ public class JellyfinController {
                     }
                 } else if (currentState == State.STOPPING) {
                     long elapsed = (stopStartTimeMs > 0) ? (System.currentTimeMillis() - stopStartTimeMs) : 0;
-                    if (elapsed < 15_000L && jellyfinProcess != null && jellyfinProcess.isAlive()) {
+                    if (elapsed < 15_000L && jellyfinProcess != null && com.fishbowl.app.core.AndroidCompat.isAlive(jellyfinProcess)) {
                         return;
                     }
                     appendLogLocked("reconcileStateAsync: STOPPING stuck beyond deadline. Forcing STOPPED.");
                     if (jellyfinProcess != null) {
-                        jellyfinProcess.destroyForcibly();
+                        com.fishbowl.app.core.AndroidCompat.destroyForcibly(jellyfinProcess);
                         jellyfinProcess = null;
                     }
                     setStateLocked(State.STOPPED);
@@ -813,7 +813,7 @@ public class JellyfinController {
                     }
                 } else {
                     // Do not mark STOPPED if the process is actually running or starting
-                    if (jellyfinProcess != null && jellyfinProcess.isAlive()) {
+                    if (jellyfinProcess != null && com.fishbowl.app.core.AndroidCompat.isAlive(jellyfinProcess)) {
                         Log.d(TAG, "reconcileStateAsync: process is alive, waiting for HTTP readiness without marking STOPPED");
                         return;
                     }
@@ -1195,14 +1195,14 @@ public class JellyfinController {
         final int generation;
         synchronized (this) {
             if (stopRequested) { setStateLocked(State.STOPPED); return; }
-            if (jellyfinProcess != null && jellyfinProcess.isAlive()) {
+            if (jellyfinProcess != null && com.fishbowl.app.core.AndroidCompat.isAlive(jellyfinProcess)) {
                 if (isReady()) {
                     appendLogLocked("launchServer: Process is already alive and HTTP ready — marking RUNNING");
                     setStateLocked(State.RUNNING);
                     return;
                 }
                 appendLogLocked("launchServer: Terminating previous deadlocked/stale Jellyfin process before launching new instance");
-                jellyfinProcess.destroyForcibly();
+                com.fishbowl.app.core.AndroidCompat.destroyForcibly(jellyfinProcess);
                 jellyfinProcess = null;
             }
             generation = launchGeneration.incrementAndGet();
@@ -1527,7 +1527,7 @@ public class JellyfinController {
 
             synchronized (this) {
                 if (generation != launchGeneration.get() || stopRequested) {
-                    process.destroyForcibly();
+                    com.fishbowl.app.core.AndroidCompat.destroyForcibly(process);
                     return;
                 }
                 jellyfinProcess = process;
@@ -1765,7 +1765,7 @@ public class JellyfinController {
                 }
 
                 // 1. Process termination detection during startup sequence
-                if (!process.isAlive()) {
+                if (!com.fishbowl.app.core.AndroidCompat.isAlive(process)) {
                     int exitCode = -1;
                     try { exitCode = process.exitValue(); } catch (Throwable ignored) {}
                     lastExitCode = exitCode;
@@ -1829,7 +1829,7 @@ public class JellyfinController {
                             appendLogLocked("HEALTH TIMEOUT: Port 8096 listening but /health, /System/Info/Public, /Users/Public, and /web/index.html not ready for "
                                     + (sincePort / 1000) + "s. No active log writes. Server hung.");
                             cancelHealthCheckLocked();
-                            process.destroyForcibly();
+                            com.fishbowl.app.core.AndroidCompat.destroyForcibly(process);
                             jellyfinProcess = null;
                             lastError = "SERVER UNRESPONSIVE (Health check timed out after " + (sincePort / 1000) + "s)";
                             if (JellyfinBootstrapper.rollbackPendingRuntimeIfAvailable(ctx)) {
@@ -1854,7 +1854,7 @@ public class JellyfinController {
                             appendLogLocked("STARTUP TIMEOUT: Jellyfin process did not open port 8096 within "
                                     + (sinceLaunch / 1000) + "s. No active log writes.");
                             cancelHealthCheckLocked();
-                            process.destroyForcibly();
+                            com.fishbowl.app.core.AndroidCompat.destroyForcibly(process);
                             jellyfinProcess = null;
                             lastError = "STARTUP TIMEOUT (Process did not open port within 90s)";
                             if (JellyfinBootstrapper.rollbackPendingRuntimeIfAvailable(ctx)) {
@@ -1907,7 +1907,7 @@ public class JellyfinController {
             stopStartTimeMs = System.currentTimeMillis();
             cancelHealthCheckLocked();
             process = jellyfinProcess;
-            if (process == null || !process.isAlive()) {
+            if (process == null || !com.fishbowl.app.core.AndroidCompat.isAlive(process)) {
                 jellyfinProcess = null;
                 shutdownProcessWorkers();
                 boolean portOpen = isPortListening(8096, 150);
@@ -1931,11 +1931,11 @@ public class JellyfinController {
 
         boolean exited = false;
         try {
-            exited = process.waitFor(STOP_TIMEOUT_S, TimeUnit.SECONDS);
+            exited = com.fishbowl.app.core.AndroidCompat.waitFor(process, STOP_TIMEOUT_S, TimeUnit.SECONDS);
             if (!exited) {
                 synchronized (this) { appendLogLocked("Process did not exit in time — force killing"); }
-                process.destroyForcibly();
-                process.waitFor(3, TimeUnit.SECONDS);
+                com.fishbowl.app.core.AndroidCompat.destroyForcibly(process);
+                com.fishbowl.app.core.AndroidCompat.waitFor(process, 3, TimeUnit.SECONDS);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -2191,7 +2191,7 @@ public class JellyfinController {
     // ── Port conflict detection ────────────────────────────────────────────────
 
     private boolean isPortOccupied() {
-        if (jellyfinProcess != null && jellyfinProcess.isAlive()) {
+        if (jellyfinProcess != null && com.fishbowl.app.core.AndroidCompat.isAlive(jellyfinProcess)) {
             return false;
         }
         if (isReady()) {

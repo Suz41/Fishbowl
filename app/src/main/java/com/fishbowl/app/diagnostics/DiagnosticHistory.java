@@ -1097,8 +1097,10 @@ public final class DiagnosticHistory {
             if (hTot > 0) {
                 double pct = hOk * 100.0 / hTot;
                 double avgMs = hSum / hTot;
+                String pctStr = (hOk == hTot) ? "100%"
+                        : String.format(java.util.Locale.US, "%.1f%%", Math.floor(pct * 10.0) / 10.0);
                 healthRows.add(new MetricRow("Health Checks",
-                        String.format(java.util.Locale.US, "%d / %d OK (%.0f%%)", hOk, hTot, pct),
+                        String.format(java.util.Locale.US, "%d / %d OK (%s)", hOk, hTot, pctStr),
                         String.format(java.util.Locale.US, "Average response %.0f ms · Max uptime %s",
                                 avgMs, formatDurationShort(maxUptime * 1000L)),
                         pct >= 99.0 ? 1 : 2));

@@ -139,7 +139,7 @@ public final class StorageDriveHelper {
         if (context == null) return drives;
 
         StorageManager sm = (StorageManager) context.getSystemService(Context.STORAGE_SERVICE);
-        if (sm != null) {
+        if (sm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             List<StorageVolume> volumes = sm.getStorageVolumes();
             for (StorageVolume vol : volumes) {
                 String state = vol.getState();

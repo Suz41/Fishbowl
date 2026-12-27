@@ -1,0 +1,81 @@
+name: Reproducible Android-portable .NET 10.0.16 runtime
+on:
+  push:
+    branches: [feature/adaptive-reliability-phase8]
+    paths:
+      - '.github/workflows/dotnet-bionic-runtime.yml'
+      - 'patches/dotnet-10.0.16-android-portable.patch'
+      - 'scripts/build-dotnet-bionic.sh'
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'full (clr+libs+host linux-bionic-arm64) or netinfo-only (System.Net.NetworkInformation.dll)'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - full
+          - netinfo-only
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dotnet-bionic-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-dotnet-bionic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install build dependencies and pinned NDK r29
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build clang lld llvm pkg-config perl curl git unzip python3 xz-utils
+          archive="$RUNNER_TEMP/android-ndk-r29-linux.zip"
+          curl -fsSL --proto '=https' --retry 3 -o "$archive" https://dl.google.com/android/repository/android-ndk-r29-linux.zip
+          echo "87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b  $archive" | sha1sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          rm -f "$archive"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r29" >> "$GITHUB_ENV"
+
+      - name: Validate script syntax
+        run: bash -n scripts/build-dotnet-bionic.sh
+
+      - name: Build Android-portable .NET 10.0.16
+        env:
+          OUT_DIR: ${{ runner.temp }}/dotnet-bionic-out
+          BUILD_MODE: ${{ inputs.build_mode || 'full' }}
+        run: bash scripts/build-dotnet-bionic.sh
+
+      - name: Package artifact
+        run: |
+          cd "$RUNNER_TEMP/dotnet-bionic-out"
+          tar -cJf dotnet-bionic-10.0.16-portable.tar.xz -C artifact .
+          sha256sum dotnet-bionic-10.0.16-portable.tar.xz > dotnet-bionic-10.0.16-portable.tar.xz.sha256
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dotnet-bionic-10.0.16-portable
+          path: |
+            ${{ runner.temp }}/dotnet-bionic-out/dotnet-bionic-10.0.16-portable.tar.xz
+            ${{ runner.temp }}/dotnet-bionic-out/dotnet-bionic-10.0.16-portable.tar.xz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: dotnet-bionic-failure-evidence
+          path: ${{ runner.temp }}/dotnet-bionic-out/artifact/evidence/
+          if-no-files-found: ignore

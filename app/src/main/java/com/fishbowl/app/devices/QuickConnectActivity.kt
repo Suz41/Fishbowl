@@ -831,7 +831,7 @@ class QuickConnectActivity : AppCompatActivity() {
             startCameraIfReady()
             return
         }
-        val shouldExplain = shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+        val shouldExplain = androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.CAMERA)
         val askedBefore = getPreferences(MODE_PRIVATE).getBoolean("qc_cam_asked", false)
         if (askedBefore && !shouldExplain) {
             runCatching {
@@ -848,7 +848,7 @@ class QuickConnectActivity : AppCompatActivity() {
     }
 
     private fun showCameraPermissionDenied() {
-        val permanentlyDenied = !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+        val permanentlyDenied = !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.CAMERA)
         scannerPlaceholder?.visibility = View.VISIBLE
         zoomControlsRow?.visibility = View.GONE
         scannerPlaceholderTitle?.text = "CAMERA PERMISSION NEEDED"

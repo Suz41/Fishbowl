@@ -470,9 +470,9 @@ object FishbowlTerminalEngine {
                 start()
             }
 
-            val finished = proc.waitFor(SHELL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            val finished = com.fishbowl.app.core.AndroidCompat.waitFor(proc, SHELL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             if (!finished) {
-                proc.destroyForcibly()
+                com.fishbowl.app.core.AndroidCompat.destroyForcibly(proc)
                 readerThread.join(500L)
                 val partial = redactSecrets(outputStream.toString("UTF-8").trimEnd())
                 val prefix = if (partial.isNotEmpty()) "$partial\n" else ""

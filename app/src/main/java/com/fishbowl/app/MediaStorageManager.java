@@ -635,7 +635,7 @@ public final class MediaStorageManager {
         boolean moved = orphanDir.renameTo(targetQuarantine);
         if (!moved) {
             try {
-                java.nio.file.Files.move(orphanDir.toPath(), targetQuarantine.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                com.fishbowl.app.core.AndroidCompat.moveReplace(orphanDir, targetQuarantine);
                 moved = true;
             } catch (Throwable t) {
                 Log.w(TAG, "Failed to move orphan to quarantine: " + t.getMessage());
@@ -676,7 +676,7 @@ public final class MediaStorageManager {
             JSONArray array = new JSONArray();
             if (manifestFile.exists()) {
                 try {
-                    String existing = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
+                    String existing = new String(com.fishbowl.app.core.AndroidCompat.readAllBytes(manifestFile), StandardCharsets.UTF_8);
                     array = new JSONArray(existing);
                 } catch (Throwable ignored) {}
             }
@@ -706,7 +706,7 @@ public final class MediaStorageManager {
             File manifestFile = new File(qDir, "quarantine_manifest.json");
             if (!manifestFile.exists()) return false;
 
-            String content = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
+            String content = new String(com.fishbowl.app.core.AndroidCompat.readAllBytes(manifestFile), StandardCharsets.UTF_8);
             JSONArray array = new JSONArray(content);
             JSONArray updated = new JSONArray();
             boolean restored = false;
@@ -724,7 +724,7 @@ public final class MediaStorageManager {
                         boolean ok = qPath.renameTo(origPath);
                         if (!ok) {
                             try {
-                                Files.move(qPath.toPath(), origPath.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                                com.fishbowl.app.core.AndroidCompat.moveReplace(qPath, origPath);
                                 ok = true;
                             } catch (Throwable ignored) {}
                         }
@@ -765,7 +765,7 @@ public final class MediaStorageManager {
             File manifestFile = new File(qDir, "quarantine_manifest.json");
             if (!manifestFile.exists()) return 0;
 
-            String content = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
+            String content = new String(com.fishbowl.app.core.AndroidCompat.readAllBytes(manifestFile), StandardCharsets.UTF_8);
             JSONArray array = new JSONArray(content);
             JSONArray active = new JSONArray();
             long now = System.currentTimeMillis();

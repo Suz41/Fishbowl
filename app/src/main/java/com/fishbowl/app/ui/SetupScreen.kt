@@ -889,7 +889,7 @@ class SetupScreen(
         private fun startSheen() {
             if (visibility != VISIBLE || !isAttachedToWindow) return
             if (sheenAnimator == null) {
-                val interpolator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                val interpolator: android.animation.TimeInterpolator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
                     PathInterpolator(0.4f, 0f, 0.2f, 1f)
                 } else {
                     AccelerateDecelerateInterpolator()

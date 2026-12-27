@@ -99,6 +99,12 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
         customUrl = getIntent() != null ? getIntent().getStringExtra(EXTRA_URL) : null;
         customTitle = getIntent() != null ? getIntent().getStringExtra(EXTRA_TITLE) : null;
 
+        getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                handleBackNavigation();
+            }
+        });
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(COLOR_BG);
 
@@ -345,7 +351,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
                 super.onReceivedError(view, request, error);
                 if (request != null && request.isForMainFrame() && connectionRetryCount < 4) {
                     connectionRetryCount++;
-                    Log.w(TAG, "WebView main frame error (attempt " + connectionRetryCount + "): " + (error != null ? error.getDescription() : "unknown") + ", retrying...");
+                    Log.w(TAG, "WebView main frame error (attempt " + connectionRetryCount + "): " + (error != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? error.getDescription() : "unknown") + ", retrying...");
                     handler.postDelayed(() -> {
                         if (!isDestroyed && view != null) {
                             view.loadUrl(customUrl != null ? customUrl : "http://127.0.0.1:8096");
@@ -356,7 +362,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                Log.w(TAG, "WebView render process killed (crashed=" + (detail != null && detail.didCrash()) + ")");
+                Log.w(TAG, "WebView render process killed (crashed=" + (detail != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail.didCrash()) + ")");
                 if (view != null) {
                     if (view.getParent() instanceof ViewGroup) {
                         ((ViewGroup) view.getParent()).removeView(view);
@@ -579,8 +585,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
         return wrapper;
     }
 
-    @Override
-    public void onBackPressed() {
+    private void handleBackNavigation() {
         if (customView != null) {
             if (customViewCallback != null) {
                 customViewCallback.onCustomViewHidden();

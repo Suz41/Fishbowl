@@ -313,7 +313,7 @@ public final class TranscodingDiagnostics {
                 pbGen.redirectErrorStream(true);
                 Process pGen = pbGen.start();
                 drain(pGen);
-                pGen.waitFor(15, TimeUnit.SECONDS);
+                com.fishbowl.app.core.AndroidCompat.waitFor(pGen, 15, TimeUnit.SECONDS);
             }
 
             if (!inputFile.exists() || inputFile.length() == 0) {
@@ -374,7 +374,7 @@ public final class TranscodingDiagnostics {
             pb.redirectErrorStream(true);
             Process p = pb.start();
             String outputLog = drain(p);
-            boolean finished = p.waitFor(20, TimeUnit.SECONDS);
+            boolean finished = com.fishbowl.app.core.AndroidCompat.waitFor(p, 20, TimeUnit.SECONDS);
             long durationMs = System.currentTimeMillis() - startMs;
             result.durationMs = durationMs;
 
@@ -449,7 +449,7 @@ public final class TranscodingDiagnostics {
                 pbGen.redirectErrorStream(true);
                 Process pGen = pbGen.start();
                 drain(pGen);
-                pGen.waitFor(10, TimeUnit.SECONDS);
+                com.fishbowl.app.core.AndroidCompat.waitFor(pGen, 10, TimeUnit.SECONDS);
             }
 
             long startMs = System.currentTimeMillis();
@@ -463,7 +463,7 @@ public final class TranscodingDiagnostics {
             pb.redirectErrorStream(true);
             Process p = pb.start();
             String outputLog = drain(p);
-            boolean finished = p.waitFor(15, TimeUnit.SECONDS);
+            boolean finished = com.fishbowl.app.core.AndroidCompat.waitFor(p, 15, TimeUnit.SECONDS);
             long durationMs = System.currentTimeMillis() - startMs;
             result.durationMs = durationMs;
 
@@ -537,7 +537,7 @@ public final class TranscodingDiagnostics {
                     sb.append(line).append("\n");
                 }
             }
-            p.waitFor(5, TimeUnit.SECONDS);
+            com.fishbowl.app.core.AndroidCompat.waitFor(p, 5, TimeUnit.SECONDS);
             return sb.toString().trim();
         } catch (Throwable t) {
             return null;

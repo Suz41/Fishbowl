@@ -1279,7 +1279,7 @@ class LogsScreen(
     }
 
     private fun cancelRunningCommand() {
-        runCatching { activeShellProcess.get()?.destroyForcibly() }
+        runCatching { com.fishbowl.app.core.AndroidCompat.destroyForcibly(activeShellProcess.get()) }
         logsStatusSubtitle?.text = "Stopping command..."
     }
 
@@ -1419,7 +1419,7 @@ class LogsScreen(
 
     fun destroy() {
         benchHandler.removeCallbacks(benchRefreshRunnable)
-        runCatching { activeShellProcess.get()?.destroyForcibly() }
+        runCatching { com.fishbowl.app.core.AndroidCompat.destroyForcibly(activeShellProcess.get()) }
         termExecutor.shutdownNow()
     }
 

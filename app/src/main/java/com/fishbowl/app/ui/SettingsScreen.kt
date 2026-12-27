@@ -93,6 +93,7 @@ class SettingsScreen(
         layout.addView(buildGroupLabel("SYSTEM", topMarginDp = 12))
         layout.addView(storageScreen.buildSection())
         layout.addView(styleCard(buildPermissionsSection(), bottomMarginDp = 10))
+        layout.addView(styleCard(buildConnectionAddressesSection(), bottomMarginDp = 10))
         layout.addView(styleCard(buildSecuritySection(), bottomMarginDp = 10))
         layout.addView(styleCard(backupScreen.buildSection(), bottomMarginDp = 0))
 
@@ -422,6 +423,135 @@ class SettingsScreen(
             content,
             false,
             Runnable { refreshPermissions(AppPermissionManager.getStatus(activity)) }
+        )
+    }
+
+    private fun buildConnectionAddressesSection(): View {
+        val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        var currentCfg = com.fishbowl.app.core.ConnectionAddressManager.load(activity)
+        var selectedMode = currentCfg.mode
+
+        val statusTv = TextView(activity).apply {
+            text = "Mode: ${selectedMode.label}" +
+                if (currentCfg.customUrl.isNotEmpty()) "\nCustom: ${currentCfg.customUrl}" else ""
+            textSize = 11f
+            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            setPadding(0, 0, 0, UiStyle.dp(activity, 8))
+        }
+        content.addView(statusTv)
+
+        val modeRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnAuto = createSecondaryButton("AUTO", UiStyle.COLOR_PRIMARY_TEXT)
+        val btnCustom = createSecondaryButton("CUSTOM", UiStyle.COLOR_PRIMARY_TEXT)
+        val btnBoth = createSecondaryButton("BOTH", UiStyle.COLOR_PRIMARY_TEXT)
+
+        val urlInput = EditText(activity).apply {
+            hint = "https://jellyfin.example.com or http://192.168.1.10:8096"
+            setText(currentCfg.customUrl)
+            textSize = 12f
+            setSingleLine(true)
+            setTextColor(Color.WHITE)
+            setHintTextColor(UiStyle.COLOR_MUTED_TEXT)
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.borderColor(), UiStyle.dp(activity, 1), UiStyle.dp(activity, 8)
+            )
+            setPadding(UiStyle.dp(activity, 10), UiStyle.dp(activity, 8), UiStyle.dp(activity, 10), UiStyle.dp(activity, 8))
+        }
+
+        fun paintModes() {
+            UiStyle.styleToggleButton(activity, btnAuto, selectedMode == com.fishbowl.app.core.ConnectionAddressManager.Mode.AUTOMATIC)
+            UiStyle.styleToggleButton(activity, btnCustom, selectedMode == com.fishbowl.app.core.ConnectionAddressManager.Mode.CUSTOM)
+            UiStyle.styleToggleButton(activity, btnBoth, selectedMode == com.fishbowl.app.core.ConnectionAddressManager.Mode.AUTO_AND_CUSTOM)
+            urlInput.visibility = if (selectedMode == com.fishbowl.app.core.ConnectionAddressManager.Mode.AUTOMATIC) View.GONE else View.VISIBLE
+        }
+
+        btnAuto.setOnClickListener { selectedMode = com.fishbowl.app.core.ConnectionAddressManager.Mode.AUTOMATIC; paintModes() }
+        btnCustom.setOnClickListener { selectedMode = com.fishbowl.app.core.ConnectionAddressManager.Mode.CUSTOM; paintModes() }
+        btnBoth.setOnClickListener { selectedMode = com.fishbowl.app.core.ConnectionAddressManager.Mode.AUTO_AND_CUSTOM; paintModes() }
+        modeRow.addView(btnAuto, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 34), 1.0f).apply { rightMargin = UiStyle.dp(activity, 6) })
+        modeRow.addView(btnCustom, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 34), 1.0f).apply { rightMargin = UiStyle.dp(activity, 6) })
+        modeRow.addView(btnBoth, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 34), 1.0f))
+        content.addView(modeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiStyle.dp(activity, 8) })
+        content.addView(urlInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiStyle.dp(activity, 8) })
+        paintModes()
+
+        val actRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnSave = UiStyle.createActionButton(activity, "SAVE & VERIFY", Color.WHITE, Color.BLACK).apply {
+            setOnClickListener {
+                val res = com.fishbowl.app.core.ConnectionAddressManager.save(activity, selectedMode, urlInput.text?.toString().orEmpty())
+                if (!res.valid) {
+                    statusTv.text = "Invalid: ${res.error}"
+                    return@setOnClickListener
+                }
+                currentCfg = com.fishbowl.app.core.ConnectionAddressManager.load(activity)
+                onAccountsUpdated.run()
+                if (selectedMode == com.fishbowl.app.core.ConnectionAddressManager.Mode.AUTOMATIC || res.normalizedUrl.isEmpty()) {
+                    statusTv.text = "Saved mode: ${selectedMode.label}"
+                } else {
+                    statusTv.text = "Saved ${res.normalizedUrl}. Checking reachability..."
+                    bgExecutor.execute {
+                        val expectedId = com.fishbowl.app.core.ServerReachabilityVerifier.fetchLocalServerId()
+                        val probe = com.fishbowl.app.core.ServerReachabilityVerifier.verify(res.normalizedUrl, expectedId)
+                        activity.runOnUiThread {
+                            val ms = if (probe.latencyMs >= 0) " (${probe.latencyMs}ms)" else ""
+                            statusTv.text = "${selectedMode.label}: ${probe.status.label}$ms" +
+                                if (probe.detail.isNotEmpty()) "\n${probe.detail}" else ""
+                        }
+                    }
+                }
+            }
+        }
+        val btnQr = createSecondaryButton("SHOW QR", UiStyle.COLOR_PRIMARY_TEXT).apply {
+            setOnClickListener {
+                val raw = urlInput.text?.toString().orEmpty().trim()
+                val target = if (raw.isNotEmpty() && selectedMode != com.fishbowl.app.core.ConnectionAddressManager.Mode.AUTOMATIC) {
+                    val check = com.fishbowl.app.core.ConnectionAddressManager.validateAndNormalizeCustomUrl(raw)
+                    if (!check.valid) {
+                        Toast.makeText(activity, check.error, Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    check.normalizedUrl
+                } else {
+                    val lan = com.fishbowl.app.NetworkUtils.getActiveLanEndpoint()
+                    if (lan != null) "http://${lan.ip}:8096" else "http://${com.fishbowl.app.NetworkUtils.getDefaultIp()}:8096"
+                }
+                val bmp = com.fishbowl.app.core.QrCodeEncoder.toBitmap(target, UiStyle.dp(activity, 220)) ?: return@setOnClickListener
+                val box = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setBackgroundColor(UiStyle.COLOR_CARD)
+                    setPadding(UiStyle.dp(activity, 20), UiStyle.dp(activity, 18), UiStyle.dp(activity, 20), UiStyle.dp(activity, 14))
+                    addView(android.widget.ImageView(activity).apply {
+                        setImageBitmap(bmp)
+                        setBackgroundColor(Color.WHITE)
+                        setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 6), UiStyle.dp(activity, 6), UiStyle.dp(activity, 6))
+                    }, LinearLayout.LayoutParams(UiStyle.dp(activity, 220), UiStyle.dp(activity, 220)))
+                    addView(TextView(activity).apply {
+                        text = target
+                        textSize = 12f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER
+                        setPadding(0, UiStyle.dp(activity, 10), 0, 0)
+                    })
+                }
+                android.app.AlertDialog.Builder(activity)
+                    .setTitle("Server QR")
+                    .setView(box)
+                    .setPositiveButton("CLOSE", null)
+                    .show()
+            }
+        }
+        actRow.addView(btnSave, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 36), 1.3f).apply { rightMargin = UiStyle.dp(activity, 6) })
+        actRow.addView(btnQr, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 36), 0.7f))
+        content.addView(actRow, LinearLayout.LayoutParams(-1, -2))
+
+        return UiStyle.buildCollapsibleCard(
+            activity,
+            "Connection Addresses",
+            selectedMode.label,
+            content,
+            false
         )
     }
 

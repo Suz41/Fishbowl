@@ -169,7 +169,7 @@ public final class MovieImportManager {
                 return new CommitTransaction(null, destFile, stagingFile, false);
             }
             try {
-                java.nio.file.Files.move(stagingFile.toPath(), destFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                com.fishbowl.app.core.AndroidCompat.moveReplace(stagingFile, destFile);
                 return new CommitTransaction(null, destFile, stagingFile, false);
             } catch (Throwable t) {
                 throw new IOException("Failed to commit staging file to destination: " + t.getMessage(), t);
@@ -180,7 +180,7 @@ public final class MovieImportManager {
         File backupFile = new File(destFolder, destFile.getName() + ".replace_backup_" + System.currentTimeMillis());
         if (!destFile.renameTo(backupFile)) {
             try {
-                java.nio.file.Files.move(destFile.toPath(), backupFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                com.fishbowl.app.core.AndroidCompat.moveReplace(destFile, backupFile);
             } catch (Throwable t) {
                 throw new IOException("Cannot backup existing destination file before replace: " + destFile.getAbsolutePath(), t);
             }
@@ -191,7 +191,7 @@ public final class MovieImportManager {
             if (stagingFile.renameTo(destFile)) {
                 committed = true;
             } else {
-                java.nio.file.Files.move(stagingFile.toPath(), destFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                com.fishbowl.app.core.AndroidCompat.moveReplace(stagingFile, destFile);
                 committed = true;
             }
         } catch (Throwable t) {

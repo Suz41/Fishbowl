@@ -133,6 +133,9 @@ public final class FishbowlKeystoreCrypto {
         }
 
         if (sUseKeystore) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                throw new IllegalStateException("AndroidKeyStore AES-GCM requires Android 6.0 (API 23)+");
+            }
             KeyStore keyStore = KeyStore.getInstance(ANDROID_KEYSTORE);
             keyStore.load(null);
             if (!keyStore.containsAlias(KEY_ALIAS)) {
@@ -198,30 +201,28 @@ public final class FishbowlKeystoreCrypto {
     private static String encodeBase64(byte[] data) {
         if (data == null) return null;
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                return java.util.Base64.getEncoder().encodeToString(data);
-            }
-        } catch (Throwable ignored) {}
-        try {
             String res = android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP);
             if (res != null) return res;
         } catch (Throwable ignored) {}
-        return java.util.Base64.getEncoder().encodeToString(data);
+        try {
+            Class<?> cls = Class.forName("java.util.Base64");
+            Object encoder = cls.getMethod("getEncoder").invoke(null);
+            return (String) encoder.getClass().getMethod("encodeToString", byte[].class).invoke(encoder, (Object) data);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static byte[] decodeBase64(String base64Str) {
         if (base64Str == null) return null;
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                return java.util.Base64.getDecoder().decode(base64Str);
-            }
-        } catch (Throwable ignored) {}
-        try {
             byte[] res = android.util.Base64.decode(base64Str, android.util.Base64.NO_WRAP);
             if (res != null) return res;
         } catch (Throwable ignored) {}
         try {
-            return java.util.Base64.getDecoder().decode(base64Str);
+            Class<?> cls = Class.forName("java.util.Base64");
+            Object decoder = cls.getMethod("getDecoder").invoke(null);
+            return (byte[]) decoder.getClass().getMethod("decode", String.class).invoke(decoder, base64Str);
         } catch (Throwable t) {
             return null;
         }
