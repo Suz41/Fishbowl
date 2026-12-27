@@ -41,7 +41,7 @@ jobs:
       - name: Install build dependencies and pinned NDK r29
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build clang lld llvm pkg-config perl curl git unzip python3 xz-utils
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build clang lld llvm pkg-config perl curl git unzip python3 xz-utils liblttng-ust-dev libicu-dev libkrb5-dev zlib1g-dev libssl-dev libnuma-dev libunwind-dev
           archive="$RUNNER_TEMP/android-ndk-r29-linux.zip"
           curl -fsSL --proto '=https' --retry 3 -o "$archive" https://dl.google.com/android/repository/android-ndk-r29-linux.zip
           echo "87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b  $archive" | sha1sum -c -

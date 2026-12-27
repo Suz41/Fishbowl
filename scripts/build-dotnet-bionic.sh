@@ -88,7 +88,7 @@ SSL="$WORK/ssl"
 # or 0012-runtime-fix-runpath-issues.patch, which inject /data/data/com.termux paths!).
 PATCH_DIR="$WORK/bionic-patches"
 mkdir -p "$PATCH_DIR"
-for pf in 0007-set-TargetsLinuxBionic-from-TargetRid.patch 0014-enable-coreclr-for-linux-bionic.patch 0017-hostpolicy-runtime-contract-buffer-terminator.patch 0018-no-xplat-eventsource-on-linux-bionic.patch 0019-system-native-ioctl-check-on-bionic.patch 0020-single-file-native-libs-on-linux-bionic.patch 0021-runtime-native-libs-System.Security.Cryptography.Native-ocsp-bio.patch; do
+for pf in 0004-disable-lttng-fatal-error.patch 0007-set-TargetsLinuxBionic-from-TargetRid.patch 0014-enable-coreclr-for-linux-bionic.patch 0017-hostpolicy-runtime-contract-buffer-terminator.patch 0018-no-xplat-eventsource-on-linux-bionic.patch 0019-system-native-ioctl-check-on-bionic.patch 0020-single-file-native-libs-on-linux-bionic.patch 0021-runtime-native-libs-System.Security.Cryptography.Native-ocsp-bio.patch; do
   curl -fsSL --proto '=https' --retry 6 --retry-delay 3 --retry-all-errors "https://raw.githubusercontent.com/termux/termux-packages/$TERMUX_REF/packages/dotnet10.0/$pf" -o "$PATCH_DIR/$pf"
   sleep 1
   sed 's|^--- a/src/runtime/|--- a/|; s|^+++ b/src/runtime/|+++ b/|; s|^diff --git a/src/runtime/|diff --git a/|' "$PATCH_DIR/$pf" > "$PATCH_DIR/$pf.norm"
