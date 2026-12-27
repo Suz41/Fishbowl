@@ -1038,6 +1038,10 @@ public class JellyfinController {
                         JellyfinBootstrapper.ensureNativeLibrarySymlinks();
                         synchronized (JellyfinController.this) {
                             appendLogLocked("Restarting previous verified runtime after failed " + logPrefix + "...");
+                            startupStartTimeMs = System.currentTimeMillis();
+                            startupRequestNano = System.nanoTime();
+                            benchQueueWaitMs = 0L;
+                            benchRuntimeValidateMs = 0L;
                         }
                         launchServer(appContext);
                         return;
@@ -1046,6 +1050,14 @@ public class JellyfinController {
                         setStateLocked(State.FAILED);
                     }
                     return;
+                }
+                synchronized (JellyfinController.this) {
+                    // Exclude multi-second archive extraction from Jellyfin startup timing metrics.
+                    appendLogLocked(logPrefix + " completed in " + benchRuntimeValidateMs + "ms; starting server...");
+                    startupStartTimeMs = System.currentTimeMillis();
+                    startupRequestNano = System.nanoTime();
+                    benchQueueWaitMs = 0L;
+                    benchRuntimeValidateMs = 0L;
                 }
                 launchServer(appContext);
             } finally {
@@ -1460,6 +1472,16 @@ public class JellyfinController {
             // for ffmpeg shared libraries (libavdevice, libavcodec, etc.)
             NativeRuntimeEnvironment.apply(env, prefixDir, false);
             JellyfinEncodingConfig.applyOptInEnv(effectiveCtx, env, prefixDir);
+
+            // Export real Android interface addresses and LinkProperties DNS servers (no Termux paths).
+            java.util.List<String> lanAddrs = NetworkUtils.getActiveInterfaceAddresses();
+            if (!lanAddrs.isEmpty()) {
+                env.put("FISHBOWL_LOCAL_ADDRESSES", String.join(",", lanAddrs));
+            }
+            java.util.List<String> dnsAddrs = NetworkUtils.getAndroidDnsServers(effectiveCtx);
+            if (!dnsAddrs.isEmpty()) {
+                env.put("FISHBOWL_DNS_SERVERS", String.join(",", dnsAddrs));
+            }
 
             // SSL CA Certificate bundle for .NET SslStream outbound HTTPS connections (TMDb, OMDb, etc.)
             File certFile = new File(prefixDir, "etc/tls/cert.pem");
@@ -1945,8 +1967,9 @@ public class JellyfinController {
         } catch (Throwable ignored) {}
         if (!portStillBound) {
             try {
-                int removed = com.fishbowl.app.core.HostMaintenance.pruneSegments(
-                        AppPaths.getHomeDir(), System.currentTimeMillis());
+                long freeBytes = getAvailableInternalStorageMb() * 1024L * 1024L;
+                int removed = com.fishbowl.app.core.HostMaintenance.pruneSegmentsForStorage(
+                        AppPaths.getHomeDir(), System.currentTimeMillis(), freeBytes);
                 if (removed > 0) Log.i(TAG, "Pruned " + removed + " expired/excess transcode segment(s) after stop");
             } catch (Exception ex) {
                 Log.w(TAG, "Post-stop transcode cleanup skipped", ex);

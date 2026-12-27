@@ -12,6 +12,7 @@ object HostMaintenance {
     @Volatile private var lastHigherPressureAt = 0L
     @Volatile private var currentPressure = HostResourcePolicy.PressureLevel.NORMAL
     @Volatile private var lastPlayback: Long? = null
+    @Volatile private var psiUnsupported = false
 
     @JvmStatic fun underPressure(): Boolean = SystemClock.elapsedRealtime() < pressureUntil
 
@@ -21,6 +22,32 @@ object HostMaintenance {
         pressureUntil = 0L
         lastHigherPressureAt = 0L
         currentPressure = HostResourcePolicy.PressureLevel.NORMAL
+        psiUnsupported = false
+    }
+
+    /**
+     * Reads optional Linux memory PSI (`some avg10`) from `/proc/pressure/memory`.
+     * Immediately caches `psiUnsupported = true` when denied (e.g., SELinux on Android 16)
+     * so polling never wastes syscalls.
+     */
+    @JvmStatic fun readMemoryPsiSomeAvg10(): Double {
+        if (psiUnsupported) return -1.0
+        return try {
+            val raw = File("/proc/pressure/memory").bufferedReader().use { r ->
+                val sb = StringBuilder()
+                repeat(4) {
+                    val line = r.readLine() ?: return@repeat
+                    sb.append(line).append('\n')
+                }
+                sb.toString()
+            }
+            val parsed = HostResourcePolicy.parseMemoryPsiSomeAvg10(raw)
+            if (parsed < 0.0) psiUnsupported = true
+            parsed
+        } catch (_: Throwable) {
+            psiUnsupported = true
+            -1.0
+        }
     }
 
     @JvmStatic @Synchronized fun memoryPressure() {
@@ -40,9 +67,16 @@ object HostMaintenance {
     /** Multi-signal pressure observation with swap+RAM correlation and hysteresis. */
     @JvmStatic @Synchronized fun observeResources(thermalStatus: Int, totalRam: Long, availableRam: Long,
                                                   lowMemory: Boolean, swapTotalKiB: Long, swapFreeKiB: Long,
-                                                  lowRamDevice: Boolean, now: Long): String? {
+                                                  lowRamDevice: Boolean, now: Long): String? =
+        observeResources(thermalStatus, totalRam, availableRam, lowMemory, swapTotalKiB, swapFreeKiB,
+            lowRamDevice, -1.0, now)
+
+    /** Multi-signal pressure observation adding optional Linux PSI (`some avg10`). */
+    @JvmStatic @Synchronized fun observeResources(thermalStatus: Int, totalRam: Long, availableRam: Long,
+                                                  lowMemory: Boolean, swapTotalKiB: Long, swapFreeKiB: Long,
+                                                  lowRamDevice: Boolean, psiSomeAvg10: Double, now: Long): String? {
         val raw = HostResourcePolicy.classifyPressure(
-            thermalStatus, totalRam, availableRam, lowMemory, swapTotalKiB, swapFreeKiB, lowRamDevice
+            thermalStatus, totalRam, availableRam, lowMemory, swapTotalKiB, swapFreeKiB, lowRamDevice, psiSomeAvg10
         )
         if (raw.ordinal >= currentPressure.ordinal && raw != HostResourcePolicy.PressureLevel.NORMAL) {
             lastHigherPressureAt = now
@@ -52,7 +86,7 @@ object HostMaintenance {
         )
         val reason = HostResourcePolicy.pressureReason(
             thermalStatus, totalRam, availableRam, lowMemory, swapTotalKiB, swapFreeKiB, lowRamDevice
-        )
+        ) ?: if (psiSomeAvg10 >= 25.0) "memory_psi_elevated" else null
         if (reason != null) pressureUntil = maxOf(pressureUntil, now + IDLE_GRACE_MS)
         return reason
     }
@@ -102,10 +136,22 @@ object HostMaintenance {
 
     private const val MAX_TRANSCODE_CACHE_BYTES = 512L * 1024L * 1024L
     private const val TARGET_TRANSCODE_CACHE_BYTES = 256L * 1024L * 1024L
+    private const val LOW_DISK_TRANSCODE_CACHE_BYTES = 256L * 1024L * 1024L
+    private const val LOW_DISK_TARGET_BYTES = 128L * 1024L * 1024L
+    private const val LOW_DISK_THRESHOLD_BYTES = 1024L * 1024L * 1024L
+    private const val STALE_SEGMENT_AGE_MS = 12L * 60L * 60L * 1000L
 
     // Only run before launching or after a verified clean stop — never while FFmpeg may be writing.
     @JvmStatic fun pruneSegments(home: File, now: Long): Int =
         pruneSegments(home, now, MAX_TRANSCODE_CACHE_BYTES, TARGET_TRANSCODE_CACHE_BYTES)
+
+    /** Disk-space-aware segment pruning (safe only when Jellyfin/FFmpeg are stopped). */
+    @JvmStatic fun pruneSegmentsForStorage(home: File, now: Long, freeStorageBytes: Long): Int =
+        if (freeStorageBytes in 0L until LOW_DISK_THRESHOLD_BYTES) {
+            pruneSegments(home, now, LOW_DISK_TRANSCODE_CACHE_BYTES, LOW_DISK_TARGET_BYTES)
+        } else {
+            pruneSegments(home, now, MAX_TRANSCODE_CACHE_BYTES, TARGET_TRANSCODE_CACHE_BYTES)
+        }
 
     @JvmStatic fun pruneSegments(home: File, now: Long, maxBytes: Long, targetBytes: Long): Int {
         val dir = File(home, ".cache/jellyfin/transcodes")
@@ -115,7 +161,7 @@ object HostMaintenance {
         val remaining = mutableListOf<File>()
         for (file in dir.listFiles().orEmpty()) {
             if (!segment.matches(file.name) || !file.isFile || file.canonicalFile != file.absoluteFile) continue
-            if (file.lastModified() in 1L..(now - 86_400_000L)) {
+            if (file.lastModified() in 1L..(now - STALE_SEGMENT_AGE_MS)) {
                 if (file.delete()) removed++
             } else {
                 remaining.add(file)

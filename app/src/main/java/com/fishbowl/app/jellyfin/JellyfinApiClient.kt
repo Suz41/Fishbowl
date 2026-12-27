@@ -2130,7 +2130,8 @@ object JellyfinApiClient {
         enableHardwareEncoding: Boolean,
         allowHevcEncoding: Boolean,
         allowAv1Encoding: Boolean,
-        disableHwDecodingOnly: Boolean = false
+        disableHwDecodingOnly: Boolean = false,
+        restoreDecodingCodecs: List<String>? = null
     ): JSONObject {
         val patched = JSONObject(currentJson.toString())
         patched.put("HardwareAccelerationType", hwAccelType)
@@ -2139,6 +2140,10 @@ object JellyfinApiClient {
         patched.put("AllowAv1Encoding", allowAv1Encoding)
         if (disableHwDecodingOnly) {
             patched.put("HardwareDecodingCodecs", JSONArray())
+        } else if (!restoreDecodingCodecs.isNullOrEmpty()) {
+            val arr = JSONArray()
+            for (c in restoreDecodingCodecs) arr.put(c)
+            patched.put("HardwareDecodingCodecs", arr)
         }
         return patched
     }
@@ -2167,7 +2172,8 @@ object JellyfinApiClient {
         enableHardwareEncoding: Boolean,
         allowHevcEncoding: Boolean,
         allowAv1Encoding: Boolean,
-        disableHwDecodingOnly: Boolean = false
+        disableHwDecodingOnly: Boolean = false,
+        restoreDecodingCodecs: List<String>? = null
     ): ApiResult<Boolean> {
         val current = getEncodingConfiguration(context)
         if (!current.success || current.data == null) {
@@ -2186,18 +2192,22 @@ object JellyfinApiClient {
         val curAv1 = current.data.optBoolean("AllowAv1Encoding", false)
         val curDecCodecs = current.data.optJSONArray("HardwareDecodingCodecs")
         val decAlreadyEmpty = curDecCodecs == null || curDecCodecs.length() == 0
+        val decAlreadyRestored = restoreDecodingCodecs.isNullOrEmpty() || (
+            curDecCodecs != null && curDecCodecs.length() >= restoreDecodingCodecs.size
+        )
         if (curType.equals(hwAccelType, ignoreCase = true)
             && curHwEnc == enableHardwareEncoding
             && curHevc == allowHevcEncoding
             && curAv1 == allowAv1Encoding
             && (!disableHwDecodingOnly || decAlreadyEmpty)
+            && decAlreadyRestored
         ) {
             return ApiResult(true, current.statusCode, AuthStatus.READY, true)
         }
 
         val patched = patchEncodingJsonForMode(
             current.data, hwAccelType, enableHardwareEncoding, allowHevcEncoding, allowAv1Encoding,
-            disableHwDecodingOnly
+            disableHwDecodingOnly, restoreDecodingCodecs
         )
         val post = executeAuthenticated(
             context, "POST", "/System/Configuration/encoding", patched.toString()

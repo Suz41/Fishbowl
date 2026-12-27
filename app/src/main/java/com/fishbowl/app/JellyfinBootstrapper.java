@@ -173,15 +173,19 @@ public class JellyfinBootstrapper {
 
             File hostsFile = new File(etcDir, "hosts");
             String hostsContent = "127.0.0.1 localhost\n::1 ip6-localhost\n";
-            try (FileOutputStream out = new FileOutputStream(hostsFile)) {
-                out.write(hostsContent.getBytes());
-            }
+            InstallJournal.writeAtomically(hostsFile, hostsContent);
 
+            // Populate resolv.conf strictly from Android ConnectivityManager LinkProperties DNS servers
+            // (never hardcoded public DNS). Empty comment-only file when offline.
             File resolvFile = new File(etcDir, "resolv.conf");
-            String resolvContent = "nameserver 8.8.8.8\nnameserver 1.1.1.1\n";
-            try (FileOutputStream out = new FileOutputStream(resolvFile)) {
-                out.write(resolvContent.getBytes());
+            List<String> dnsServers = NetworkUtils.getAndroidDnsServers(context);
+            StringBuilder resolvSb = new StringBuilder("# Generated from Android LinkProperties\n");
+            for (String dns : dnsServers) {
+                if (dns != null && dns.matches("[0-9a-fA-F.:]+")) {
+                    resolvSb.append("nameserver ").append(dns).append('\n');
+                }
             }
+            InstallJournal.writeAtomically(resolvFile, resolvSb.toString());
 
             // Ensure CA Root certificate symlinks for OpenSSL and .NET SslStream
             File certPem = new File(AppPaths.getPrefixDir(), "etc/tls/cert.pem");

@@ -24,6 +24,9 @@ public final class HybridTranscodePolicy {
         HLS_NO_SEGMENTS_STALL("hls_no_segments_stall"),
         RESOURCE_EXHAUSTION("resource_exhaustion"),
         UNSUPPORTED_FORMAT("unsupported_format"),
+        FILTER_INIT_FAILURE("filter_init_failure"),
+        TONEMAP_FAILURE("tonemap_failure"),
+        CORRUPT_MEDIA("corrupt_media"),
         UNKNOWN("unknown");
 
         public final String id;
@@ -35,7 +38,8 @@ public final class HybridTranscodePolicy {
         HW_DECODE_SW_ENCODE("hw_decode_sw_encode"),
         SW_DECODE_HW_ENCODE("sw_decode_hw_encode"),
         FULL_SW_FALLBACK("full_sw_fallback"),
-        COOLDOWN_TEMP_SW("cooldown_temp_sw");
+        COOLDOWN_TEMP_SW("cooldown_temp_sw"),
+        NO_FALLBACK_CORRUPT_MEDIA("no_fallback_corrupt_media");
 
         public final String id;
         FallbackStageAction(String id) { this.id = id; }
@@ -84,6 +88,22 @@ public final class HybridTranscodePolicy {
 
         if ("mediacodec_hls_no_segments".equals(cat)) {
             return FailurePhase.HLS_NO_SEGMENTS_STALL;
+        }
+        if (tail.contains("moov atom not found")
+                || tail.contains("invalid data found when processing input")
+                || tail.contains("header missing")
+                || tail.contains("corrupt")) {
+            return FailurePhase.CORRUPT_MEDIA;
+        }
+        if ((tail.contains("tonemapx") || tail.contains("tonemap_opencl") || tail.contains("tonemap"))
+                && (tail.contains("error") || tail.contains("failed") || tail.contains("invalid"))) {
+            return FailurePhase.TONEMAP_FAILURE;
+        }
+        if (tail.contains("error reinitializing filters")
+                || tail.contains("failed to inject frame into filter network")
+                || tail.contains("no such filter")
+                || tail.contains("impossible to convert between the formats")) {
+            return FailurePhase.FILTER_INIT_FAILURE;
         }
         if (tail.contains("insufficient resources")
                 || tail.contains("omx_errorinsufficientresources")
@@ -156,6 +176,32 @@ public final class HybridTranscodePolicy {
         String codec = safeLower(failingCodec);
         String stage = safeLower(failedStage);
         FailurePhase safePhase = phase == null ? FailurePhase.UNKNOWN : phase;
+
+        // Corrupt or unreadable source media must never disable working hardware acceleration.
+        if (safePhase == FailurePhase.CORRUPT_MEDIA) {
+            return new FallbackPlan(
+                    FallbackStageAction.NO_FALLBACK_CORRUPT_MEDIA,
+                    "mediacodec", hwEncodeEnabled, hevcHwEncoderEnabled, false, false, false, safePhase,
+                    "corrupt_media_preserve_hw");
+        }
+
+        // Tone-mapping filter failures fall back temporarily without erasing verified H.264/HEVC allowlists.
+        if (safePhase == FailurePhase.TONEMAP_FAILURE) {
+            return new FallbackPlan(
+                    FallbackStageAction.COOLDOWN_TEMP_SW,
+                    "none", false, false, false, false, false, safePhase,
+                    "tonemap_failure_preserve_allowlist");
+        }
+
+        // Filter-graph init errors often stem from HW frame format mismatches: try SW decode + HW encode first.
+        if (safePhase == FailurePhase.FILTER_INIT_FAILURE
+                && hwEncodeEnabled
+                && (h264HwEncoderVerified || hevcHwEncoderEnabled)) {
+            return new FallbackPlan(
+                    FallbackStageAction.SW_DECODE_HW_ENCODE,
+                    "mediacodec", true, hevcHwEncoderEnabled, false, false, true, safePhase,
+                    "filter_init_sw_decode_keep_hw_encode");
+        }
 
         // Bound retries: repeated failures on the same server go cleanly to full SW.
         if (failuresInCooldown >= MAX_RETRIES_PER_SESSION) {

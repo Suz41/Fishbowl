@@ -307,6 +307,75 @@ public class NetworkUtils {
     }
 
     /**
+     * Resolves active system DNS servers from Android ConnectivityManager LinkProperties
+     * (IPv4 and IPv6, no root, no hardcoded public DNS). Returns empty list when offline
+     * or unavailable on unit-test JVM runners.
+     */
+    public static List<String> getAndroidDnsServers(android.content.Context context) {
+        List<String> out = new ArrayList<>();
+        if (context == null) return out;
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return out;
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                android.net.Network active = cm.getActiveNetwork();
+                if (active != null) {
+                    android.net.LinkProperties lp = cm.getLinkProperties(active);
+                    if (lp != null && lp.getDnsServers() != null) {
+                        for (InetAddress dns : lp.getDnsServers()) {
+                            String host = dns != null ? dns.getHostAddress() : null;
+                            if (host != null && !host.trim().isEmpty()) {
+                                int pct = host.indexOf('%');
+                                String clean = pct >= 0 ? host.substring(0, pct) : host;
+                                if (!out.contains(clean)) out.add(clean);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /**
+     * Enumerates active non-loopback IPv4 and global IPv6 interface addresses (Wi-Fi, hotspot,
+     * USB tether, Ethernet, VPN/Tailscale; excludes cellular rmnet/CLAT dummy links) as a
+     * comma-separated list for managed-runtime diagnostics and interface awareness.
+     */
+    public static List<String> getActiveInterfaceAddresses() {
+        List<String> out = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            if (ifaces == null) return out;
+            while (ifaces.hasMoreElements()) {
+                NetworkInterface intf = ifaces.nextElement();
+                if (!intf.isUp() || intf.isLoopback()) continue;
+                String name = intf.getName() != null ? intf.getName().toLowerCase(Locale.ROOT) : "";
+                if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp")
+                        || name.startsWith("radio") || name.startsWith("dummy") || name.startsWith("sit")
+                        || name.startsWith("gre") || name.startsWith("ifb") || name.startsWith("ip_vti")) {
+                    continue;
+                }
+                Enumeration<InetAddress> addrs = intf.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr.isLoopbackAddress() || addr.isLinkLocalAddress() || addr.isMulticastAddress()) {
+                        continue;
+                    }
+                    String host = addr.getHostAddress();
+                    if (host == null || host.isEmpty()) continue;
+                    if (addr instanceof Inet4Address && host.startsWith("192.0.0.")) continue;
+                    int pct = host.indexOf('%');
+                    String clean = pct >= 0 ? host.substring(0, pct) : host;
+                    if (!out.contains(clean)) out.add(clean);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /**
      * Resolves the Tailscale HTTP URL for Jellyfin (port 8096).
      */
     public static String getTailscaleAddress() {

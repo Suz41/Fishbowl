@@ -56,6 +56,17 @@ public class JellyfinServerService extends Service implements JellyfinController
     private static final int    LEGACY_PLAYBACK_NOTIF_ID = 1002;
     private final com.fishbowl.app.core.DeferredStartupScheduler deferredScheduler =
             new com.fishbowl.app.core.DeferredStartupScheduler();
+    private final com.fishbowl.app.core.TranscodeAdmissionController admissionController =
+            new com.fishbowl.app.core.TranscodeAdmissionController();
+    private final java.util.Set<String> admittedTranscodeSessions = new java.util.HashSet<>();
+    private volatile boolean adaptiveThrottleApplied = false;
+    private volatile long adaptiveThrottleSinceElapsedMs = 0L;
+    private volatile String lastAdmissionSummary = "idle";
+    private static volatile String globalAdmissionSummary = "idle";
+
+    public static String getGlobalAdmissionSummary() {
+        return globalAdmissionSummary;
+    }
     private volatile boolean playbackMonitorActive = false;
     private volatile boolean lastWasRunning = false;
     private volatile long lastScanNotifUpdateMs = 0L;
@@ -528,6 +539,9 @@ public class JellyfinServerService extends Service implements JellyfinController
         catch (RuntimeException ignored) {}
         HostMaintenance.resetVolumeEvents();
         stopPlaybackMonitoring();
+        admissionController.clear();
+        admittedTranscodeSessions.clear();
+        globalAdmissionSummary = "stopped";
         com.fishbowl.app.jellyfin.PendingLibraryStore.removeLiveStatusListener(scanNotifListener);
         unregisterNetworkMonitor();
         networkExecutor.shutdownNow();
@@ -1295,9 +1309,10 @@ public class JellyfinServerService extends Service implements JellyfinController
                 } catch (RuntimeException ignored) {}
                 lowMemory = ram.isLowMemory();
                 hot = thermal >= 2;
+                double psiSomeAvg10 = HostMaintenance.readMemoryPsiSomeAvg10();
                 String reason = HostMaintenance.observeResources(thermal, ram.getTotalBytes(),
                         ram.getAvailBytes(), lowMemory, swap[0], swap[1], isLowRamDev,
-                        android.os.SystemClock.elapsedRealtime());
+                        psiSomeAvg10, android.os.SystemClock.elapsedRealtime());
                 int activeTranscodes = (controller != null && controller.getTranscodeStatus() != null)
                         ? controller.getTranscodeStatus().activeSessionCount : 0;
                 if (activeTranscodes > 0 && JellyfinEncodingConfig.isActiveEngineHw(getApplicationContext())) {
@@ -1389,11 +1404,18 @@ public class JellyfinServerService extends Service implements JellyfinController
                 }
             }
             int transcodes = 0, directPlay = 0, directStream = 0;
+            java.util.Set<String> liveTranscodeIds = new java.util.HashSet<>();
             for (PlaybackSession session : active) {
-                if (session.getOverallMode() == PlaybackSession.PlaybackMode.TRANSCODING) transcodes++;
-                else if (session.getOverallMode() == PlaybackSession.PlaybackMode.DIRECT_PLAY) directPlay++;
-                else if (session.getOverallMode() == PlaybackSession.PlaybackMode.DIRECT_STREAM) directStream++;
+                if (session.getOverallMode() == PlaybackSession.PlaybackMode.TRANSCODING) {
+                    transcodes++;
+                    liveTranscodeIds.add(session.getSessionId());
+                } else if (session.getOverallMode() == PlaybackSession.PlaybackMode.DIRECT_PLAY) {
+                    directPlay++;
+                } else if (session.getOverallMode() == PlaybackSession.PlaybackMode.DIRECT_STREAM) {
+                    directStream++;
+                }
             }
+            reconcileAdmissionAndAdaptiveThrottling(active, liveTranscodeIds, transcodes, hot, lowMemory);
             lastSessionMetrics = new SessionMetrics(active.size(), transcodes, directPlay, directStream);
             controller.recordTranscodes(transcodes);
             // Only runs after HTTP 200 /Sessions succeeded; on kill/network error the saved snapshot survives.
@@ -1477,6 +1499,140 @@ public class JellyfinServerService extends Service implements JellyfinController
                 lockHandler.postDelayed(playbackPollRunnable, delay);
             }
         }
+    }
+
+    private void reconcileAdmissionAndAdaptiveThrottling(
+            java.util.List<PlaybackSession> active,
+            java.util.Set<String> liveTranscodeIds,
+            int activeTranscodes,
+            boolean hot,
+            boolean lowMemory
+    ) {
+        try {
+            long nowMs = System.currentTimeMillis();
+            long nowElapsed = android.os.SystemClock.elapsedRealtime();
+            java.util.Iterator<String> it = admittedTranscodeSessions.iterator();
+            while (it.hasNext()) {
+                String oldId = it.next();
+                if (!liveTranscodeIds.contains(oldId)) {
+                    admissionController.release(oldId);
+                    it.remove();
+                }
+            }
+            com.fishbowl.app.diagnostics.DiagnosticsOptimizer.RamHealthInfo ram =
+                    com.fishbowl.app.diagnostics.DiagnosticsOptimizer.getRamHealth(this);
+            long[] swap = HostMaintenance.readSwapInfoKiB();
+            double psi = HostMaintenance.readMemoryPsiSomeAvg10();
+            int thermal = resourceMonitor != null ? resourceMonitor.getThermalStatus() : -1;
+            boolean isLowRamDev = false;
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+                if (am != null) isLowRamDev = am.isLowRamDevice();
+            } catch (RuntimeException ignored) {}
+
+            com.fishbowl.app.core.DeviceCapabilityModel.MemoryTier memTier =
+                    com.fishbowl.app.core.DeviceCapabilityModel.classifyMemoryTier(ram.getTotalBytes());
+            int maxHwInstances = (memTier == com.fishbowl.app.core.DeviceCapabilityModel.MemoryTier.TIER_2GB) ? 1
+                    : (memTier == com.fishbowl.app.core.DeviceCapabilityModel.MemoryTier.TIER_8GB_PLUS ? 3 : 2);
+            com.fishbowl.app.core.TranscodeAdmissionController.HostState hostState =
+                    new com.fishbowl.app.core.TranscodeAdmissionController.HostState(
+                            ram.getTotalBytes(), ram.getAvailBytes(), swap[0], swap[1],
+                            lowMemory, isLowRamDev, thermal, psi, maxHwInstances);
+
+            for (PlaybackSession pb : active) {
+                if (pb.getOverallMode() != PlaybackSession.PlaybackMode.TRANSCODING) continue;
+                String sid = pb.getSessionId();
+                if (admittedTranscodeSessions.contains(sid)) continue;
+                admittedTranscodeSessions.add(sid);
+                int w = parseFirstDimension(pb.getSourceVideo().getResolution(), true);
+                int h = parseFirstDimension(pb.getSourceVideo().getResolution(), false);
+                double fps = parseLeadingDouble(pb.getSourceVideo().getFrameRate(), 24.0);
+                int bitDepth = parseLeadingInt(pb.getSourceVideo().getBitDepth(), 8);
+                String hdr = pb.getSourceVideo().getHdrFormat();
+                boolean hdrTonemap = hdr != null && !hdr.isEmpty()
+                        && !"SDR".equalsIgnoreCase(hdr)
+                        && !"Unknown".equalsIgnoreCase(hdr)
+                        && pb.getVideoMode() == PlaybackSession.StreamMode.TRANSCODING;
+                boolean burnIn = pb.getSubtitle().getMode() == PlaybackSession.SubtitleMode.BURNED_IN;
+                boolean hw = Boolean.TRUE.equals(pb.getHardwareAccel().getEnabled());
+                com.fishbowl.app.core.TranscodeAdmissionController.StreamRequest req =
+                        new com.fishbowl.app.core.TranscodeAdmissionController.StreamRequest(
+                                sid, w, h, fps, bitDepth, hdrTonemap, burnIn, hw);
+                com.fishbowl.app.core.TranscodeAdmissionController.AdmissionDecision dec =
+                        admissionController.requestAdmission(req, hostState, nowMs);
+                lastAdmissionSummary = dec.action.id + " (" + dec.pressure.id + ", cost=" + dec.estimatedCostScore
+                        + ", active=" + dec.activeReservations + ")";
+                globalAdmissionSummary = lastAdmissionSummary;
+                org.json.JSONObject evt = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("transcode_admission");
+                com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "action", dec.action.id);
+                com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "pressure", dec.pressure.id);
+                com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "costScore", dec.estimatedCostScore);
+                com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "activeCount", dec.activeReservations);
+                com.fishbowl.app.diagnostics.DiagnosticHistory.put(evt, "reason", dec.reason);
+                com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), evt);
+            }
+            if (activeTranscodes == 0) {
+                lastAdmissionSummary = "idle (" + HostMaintenance.currentPressureLevel().id + ")";
+                globalAdmissionSummary = lastAdmissionSummary;
+            }
+
+            // Adaptive live throttling: enable under CONSTRAINED/CRITICAL pressure or >=2 concurrent
+            // transcodes on <=4 GiB devices when the user left throttling OFF; restore cleanly afterward.
+            com.fishbowl.app.core.HostResourcePolicy.PressureLevel pLevel = HostMaintenance.currentPressureLevel();
+            boolean constrainedHost = ram.getTotalBytes() > 0L && ram.getTotalBytes() <= 4L * 1024L * 1024L * 1024L;
+            boolean wantThrottle = (pLevel.ordinal() >= com.fishbowl.app.core.HostResourcePolicy.PressureLevel.CONSTRAINED.ordinal()
+                    && activeTranscodes > 0)
+                    || (constrainedHost && activeTranscodes >= 2)
+                    || (hot && lowMemory && activeTranscodes > 0);
+            if (wantThrottle && !adaptiveThrottleApplied) {
+                JellyfinEncodingConfig.EncodingOptions enc = JellyfinEncodingConfig.loadEncodingConfig(getApplicationContext());
+                if (!enc.enableThrottling) {
+                    com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<Boolean> r =
+                            com.fishbowl.app.jellyfin.JellyfinApiClient.applyLiveThrottlingMode(
+                                    getApplicationContext(), true, 60);
+                    if (r.getSuccess() && Boolean.TRUE.equals(r.getData())) {
+                        adaptiveThrottleApplied = true;
+                        adaptiveThrottleSinceElapsedMs = nowElapsed;
+                        Log.i(TAG, "Enabled adaptive live transcode throttling (pressure=" + pLevel.id
+                                + ", activeTranscodes=" + activeTranscodes + ")");
+                    }
+                }
+            } else if (!wantThrottle && adaptiveThrottleApplied
+                    && (nowElapsed - adaptiveThrottleSinceElapsedMs) >= com.fishbowl.app.core.HostResourcePolicy.PRESSURE_RECOVERY_HOLD_MS
+                    && activeTranscodes <= 1) {
+                com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<Boolean> r =
+                        com.fishbowl.app.jellyfin.JellyfinApiClient.applyLiveThrottlingMode(
+                                getApplicationContext(), false, 180);
+                if (r.getSuccess() && Boolean.TRUE.equals(r.getData())) {
+                    adaptiveThrottleApplied = false;
+                    adaptiveThrottleSinceElapsedMs = 0L;
+                    Log.i(TAG, "Restored transcode throttling OFF after pressure recovery.");
+                }
+            }
+        } catch (Throwable t) {
+            Log.d(TAG, "Admission reconciliation skipped: " + t.getMessage());
+        }
+    }
+
+    private static int parseFirstDimension(String res, boolean width) {
+        if (res == null || res.isEmpty()) return 0;
+        String[] parts = res.toLowerCase(java.util.Locale.US).split("x");
+        if (parts.length < 2) return 0;
+        return parseLeadingInt(width ? parts[0] : parts[1], 0);
+    }
+
+    private static int parseLeadingInt(String raw, int fallback) {
+        if (raw == null || raw.isEmpty()) return fallback;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+)").matcher(raw);
+        if (!m.find()) return fallback;
+        try { return Integer.parseInt(m.group(1)); } catch (NumberFormatException ignored) { return fallback; }
+    }
+
+    private static double parseLeadingDouble(String raw, double fallback) {
+        if (raw == null || raw.isEmpty()) return fallback;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+(?:\\.\\d+)?)").matcher(raw);
+        if (!m.find()) return fallback;
+        try { return Double.parseDouble(m.group(1)); } catch (NumberFormatException ignored) { return fallback; }
     }
 
     private Notification buildUnifiedPlaybackNotification(

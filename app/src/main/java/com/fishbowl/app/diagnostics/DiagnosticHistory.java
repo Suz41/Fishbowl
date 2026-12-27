@@ -286,8 +286,59 @@ public final class DiagnosticHistory {
         if (changed) writeObjectLocked(target, base);
     }
 
+    private static final String PREF_LIFETIME_COUNTERS = "diagnostic_lifetime_counters";
+
+    /**
+     * Classifies an Android ApplicationExitInfo importance value so harmless cached UI evictions
+     * (`importance >= 300`, server stopped) are never conflated with genuine server LMK kills
+     * (`importance <= 230`, foreground service / visible host).
+     */
+    public static boolean isServerForegroundImportance(int importance) {
+        return importance > 0 && importance <= 230;
+    }
+
+    private static void bumpLifetimeCounter(Context context, String key) {
+        if (context == null || key == null || key.isEmpty()) return;
+        try {
+            android.content.SharedPreferences p =
+                    context.getSharedPreferences(PREF_LIFETIME_COUNTERS, Context.MODE_PRIVATE);
+            p.edit().putLong(key, p.getLong(key, 0L) + 1L).apply();
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static long getLifetimeCounter(Context context, String key) {
+        if (context == null || key == null || key.isEmpty()) return 0L;
+        try {
+            return context.getSharedPreferences(PREF_LIFETIME_COUNTERS, Context.MODE_PRIVATE)
+                    .getLong(key, 0L);
+        } catch (RuntimeException ignored) {
+            return 0L;
+        }
+    }
+
+    private static int countUniqueMediaTitles(JSONArray reports) {
+        if (reports == null || reports.length() == 0) return 0;
+        java.util.Set<String> titles = new java.util.HashSet<>();
+        for (int i = 0; i < reports.length(); i++) {
+            JSONObject r = reports.optJSONObject(i);
+            if (r == null) continue;
+            String t = nonEmpty(r, "mediaTitle", "mediaType").trim().toLowerCase(java.util.Locale.US);
+            if (!t.isEmpty()) titles.add(t);
+        }
+        return titles.size();
+    }
+
     public static void event(Context context, JSONObject item) {
         if (append(context, "events", LIMIT_EVENTS, item)) {
+            String type = item != null ? item.optString("type", "") : "";
+            if ("startup_http_ready".equals(type)) bumpLifetimeCounter(context, "starts");
+            else if ("jellyfin_auto_restart_scheduled".equals(type)
+                    || "sticky_service_recreated".equals(type)
+                    || "jellyfin_internal_restart".equals(type)
+                    || "restart_scheduled".equals(type)
+                    || "native_exit_unexpected".equals(type)) {
+                bumpLifetimeCounter(context, "restarts");
+            }
             synchronized (LOCK) { maybeCaptureBaselineLocked(context, "events", item); }
         }
     }
@@ -421,6 +472,8 @@ public final class DiagnosticHistory {
         }
         context.getSharedPreferences(PREF_DIAG_CONFIG, Context.MODE_PRIVATE)
                 .edit().remove(KEY_AUTO_SUITE_BUILD).apply();
+        context.getSharedPreferences(PREF_LIFETIME_COUNTERS, Context.MODE_PRIVATE)
+                .edit().clear().apply();
         if (saved != null) {
             JSONObject marker = entry("bench_reset_saved");
             put(marker, "archiveName", saved.getName());
@@ -485,6 +538,20 @@ public final class DiagnosticHistory {
                 // Version/PID in entry describe the importer, not necessarily the old process.
                 put(item, "historicalRecord", true);
                 if (!append(app, "events", LIMIT_EVENTS, item)) return;
+                String procName = exit.getProcessName() != null ? exit.getProcessName() : "";
+                if (procName.contains(":sandboxed_process")) {
+                    bumpLifetimeCounter(app, "webviewSandboxedExits");
+                } else if (exit.getReason() == 3) {
+                    if (isServerForegroundImportance(exit.getImportance())) {
+                        bumpLifetimeCounter(app, "serverLmk");
+                    } else {
+                        bumpLifetimeCounter(app, "cachedEvictions");
+                    }
+                } else if (exit.getReason() == 4 || exit.getReason() == 5) {
+                    bumpLifetimeCounter(app, "crashes");
+                } else if (exit.getReason() == 6) {
+                    bumpLifetimeCounter(app, "anrs");
+                }
                 seenKeys.add(dedupKey);
                 while (seenKeys.size() > 64) {
                     java.util.Iterator<String> it = seenKeys.iterator();
@@ -866,7 +933,7 @@ public final class DiagnosticHistory {
             // Starts + crashes + scans
             java.util.List<JSONObject> startEvents = new java.util.ArrayList<>();
             java.util.List<Double> startSecs = new java.util.ArrayList<>();
-            int lmk = 0, crashes = 0, anrs = 0, restarts = 0, ffmpegJobCount = 0;
+            int lmk = 0, cachedEvictions = 0, webviewExits = 0, crashes = 0, anrs = 0, restarts = 0, ffmpegJobCount = 0;
             java.util.Set<String> seenFfmpegJobs = new java.util.HashSet<>();
             java.util.Set<String> seenExitKeys = new java.util.HashSet<>();
             java.util.Set<String> seenHttpKeys = new java.util.HashSet<>();
@@ -892,9 +959,16 @@ public final class DiagnosticHistory {
                     String dk = e.optString("dedupKey", "");
                     if (!dk.isEmpty() && !seenExitKeys.add(dk)) continue;
                     String procName = e.optString("processName", "");
-                    if (procName.contains(":sandboxed_process")) continue;
+                    if (procName.contains(":sandboxed_process")) {
+                        webviewExits++;
+                        continue;
+                    }
                     String r = e.optString("reason", "");
-                    if ("low_memory".equals(r)) lmk++;
+                    int imp = e.optInt("importance", -1);
+                    if ("low_memory".equals(r)) {
+                        if (imp <= 0 || isServerForegroundImportance(imp)) lmk++;
+                        else cachedEvictions++;
+                    }
                     else if ("crash".equals(r) || "native_crash".equals(r)) crashes++;
                     else if ("anr".equals(r)) anrs++;
                 } else if ("jellyfin_auto_restart_scheduled".equals(t)
@@ -1030,10 +1104,13 @@ public final class DiagnosticHistory {
             }
 
             String stabilityVal = crashes == 0 && anrs == 0 && restarts == 0
-                    ? (lmk == 0 ? "Stable (0 issues)" : lmk + " low-RAM kill" + (lmk == 1 ? "" : "s"))
-                    : crashes + " crash · " + anrs + " freeze · " + lmk + " low-RAM";
-            healthRows.add(new MetricRow("Stability", stabilityVal,
-                    "Unexpected restarts: " + restarts,
+                    ? (lmk == 0 ? "Stable (0 server LMK)" : lmk + " server LMK" + (lmk == 1 ? "" : "s"))
+                    : crashes + " crash · " + anrs + " freeze · " + lmk + " server LMK";
+            String stabilityNote = "Unexpected restarts: " + restarts
+                    + " · Cached UI evictions: " + cachedEvictions
+                    + (webviewExits > 0 ? " · WebView sandbox: " + webviewExits : "")
+                    + " (rolling " + LIMIT_EVENTS + " events)";
+            healthRows.add(new MetricRow("Stability", stabilityVal, stabilityNote,
                     (crashes > 0 || anrs > 0) ? 3 : (lmk > 0 || restarts > 0 ? 2 : 1)));
 
             // Memory & power
@@ -1248,7 +1325,9 @@ public final class DiagnosticHistory {
 
             java.util.List<ComparisonRow> firstVsLatest = buildFirstVsLatestRows(baselines, events, samples, benchmarks, reports);
             String deviceLabel = Build.MODEL + " · " + chipsetLabel() + " · Android " + Build.VERSION.RELEASE;
-            String countsLine = reports.length() + " movies · " + startEvents.size() + " starts · "
+            int uniqueTitles = countUniqueMediaTitles(reports);
+            String countsLine = reports.length() + " sessions (" + uniqueTitles + " unique) · "
+                    + startEvents.size() + " starts · "
                     + samples.length() + " min data · " + speedRows.size() + " speed tests";
             java.util.List<String> safeActive = activeLines != null
                     ? new java.util.ArrayList<>(activeLines) : java.util.Collections.emptyList();
@@ -2221,12 +2300,25 @@ public final class DiagnosticHistory {
             JSONObject baselines = syncBaselinesLocked(context, events, samples, reports, benchmarks);
             java.text.SimpleDateFormat tf = new java.text.SimpleDateFormat("MMM d HH:mm", java.util.Locale.US);
             StringBuilder out = new StringBuilder();
+            int uniqueTitlesExport = countUniqueMediaTitles(reports);
+            out.append("BUILD: ").append(BuildConfig.VERSION_NAME)
+                    .append(" (code ").append(BuildConfig.VERSION_CODE).append(", ").append(BuildConfig.BUILD_TYPE).append(")")
+                    .append(" · Runtime: Jellyfin ").append(com.fishbowl.app.install.RuntimeManifest.CURRENT_RUNTIME_VERSION)
+                    .append(" / .NET ").append(com.fishbowl.app.install.RuntimeManifest.CURRENT_DOTNET_VERSION)
+                    .append(" / FFmpeg ").append(com.fishbowl.app.install.RuntimeManifest.CURRENT_FFMPEG_VERSION)
+                    .append(" / SQLite ").append(com.fishbowl.app.install.RuntimeManifest.CURRENT_SQLITE_VERSION)
+                    .append(" / OpenSSL ").append(com.fishbowl.app.install.RuntimeManifest.CURRENT_OPENSSL_VERSION)
+                    .append('\n');
             out.append("CHIPSET: ").append(Build.MODEL).append(" · ").append(chipsetLabel())
                     .append(" · API ").append(Build.VERSION.SDK_INT).append('\n');
-            out.append("SAVED: ").append(reports.length()).append(" movies · ")
+            out.append("ADMISSION: ").append(com.fishbowl.app.JellyfinServerService.getGlobalAdmissionSummary()).append('\n');
+            out.append("SAVED (rolling ring caps: ").append(LIMIT_REPORTS).append(" sessions / ")
+                    .append(LIMIT_SAMPLES).append(" samples / ").append(LIMIT_EVENTS).append(" events): ")
+                    .append(reports.length()).append(" sessions (").append(uniqueTitlesExport).append(" unique) · ")
                     .append(samples.length()).append(" min samples · ")
                     .append(benchmarks.length()).append(" tests · ")
                     .append(events.length()).append(" events\n");
+            out.append("NOTE: 5-second session polling cannot establish exact seek latency or guarantee zero sub-5s buffering.\n");
 
             if (sel.contains(SEC_MOVIES)) {
                 if (activeLines != null && !activeLines.isEmpty()) {
@@ -2356,6 +2448,8 @@ public final class DiagnosticHistory {
             }
 
             int lmkCount = 0;
+            int cachedEvictCount = 0;
+            int webviewExitCount = 0;
             int crashCount = 0;
             int anrCount = 0;
             int restartCount = 0;
@@ -2372,9 +2466,16 @@ public final class DiagnosticHistory {
                     String dk = e.optString("dedupKey", "");
                     if (!dk.isEmpty() && !seenExitKeysExport.add(dk)) continue;
                     String procName = e.optString("processName", "");
-                    if (procName.contains(":sandboxed_process")) continue;
+                    if (procName.contains(":sandboxed_process")) {
+                        webviewExitCount++;
+                        continue;
+                    }
                     String r = e.optString("reason", "");
-                    if ("low_memory".equals(r)) lmkCount++;
+                    int imp = e.optInt("importance", -1);
+                    if ("low_memory".equals(r)) {
+                        if (imp <= 0 || isServerForegroundImportance(imp)) lmkCount++;
+                        else cachedEvictCount++;
+                    }
                     else if ("crash".equals(r) || "native_crash".equals(r)) crashCount++;
                     else if ("anr".equals(r)) anrCount++;
                 } else if ("jellyfin_auto_restart_scheduled".equals(t)
@@ -2395,8 +2496,20 @@ public final class DiagnosticHistory {
             }
             if (sel.contains(SEC_STARTUP_CRASH)) {
                 out.append("\nAUTO CRASH & STARTUP SUMMARY\n");
-                out.append("Exits: LMK ").append(lmkCount).append(" · Crash ").append(crashCount)
-                        .append(" · ANR ").append(anrCount).append(" · Unexpected restarts ").append(restartCount).append('\n');
+                out.append("Rolling window (last ").append(LIMIT_EVENTS).append(" events): ")
+                        .append("Server LMK (imp<=230) ").append(lmkCount)
+                        .append(" · Cached UI evictions (imp>=300) ").append(cachedEvictCount)
+                        .append(" · WebView sandbox ").append(webviewExitCount)
+                        .append(" · Crash ").append(crashCount)
+                        .append(" · ANR ").append(anrCount)
+                        .append(" · Unexpected restarts ").append(restartCount).append('\n');
+                out.append("Lifetime counters (monotonic since last reset): ")
+                        .append("Server LMK ").append(Math.max(lmkCount, getLifetimeCounter(context, "serverLmk")))
+                        .append(" · Cached evictions ").append(Math.max(cachedEvictCount, getLifetimeCounter(context, "cachedEvictions")))
+                        .append(" · Crashes ").append(Math.max(crashCount, getLifetimeCounter(context, "crashes")))
+                        .append(" · ANRs ").append(Math.max(anrCount, getLifetimeCounter(context, "anrs")))
+                        .append(" · Restarts ").append(Math.max(restartCount, getLifetimeCounter(context, "restarts")))
+                        .append(" · Starts ").append(getLifetimeCounter(context, "starts")).append('\n');
                 String multiStats = buildStartupAndShutdownStats(events);
                 if (!multiStats.isEmpty()) out.append(multiStats);
                 if (lastCore != null) {

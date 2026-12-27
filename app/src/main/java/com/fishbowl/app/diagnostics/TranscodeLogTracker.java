@@ -266,8 +266,11 @@ public final class TranscodeLogTracker {
                 DiagnosticHistory.put(parsed, "jobKey", jobKey);
                 DiagnosticHistory.eventUpsert(context, "jobKey", parsed);
                 String failedHwCodec = detectFailedMediaCodec(parsed);
+                String failedPhase = parsed.optString("failurePhase", "unknown");
                 long verifiedAtMs = com.fishbowl.app.JellyfinEncodingConfig.getVerifiedAtMs(context);
-                if (!failedHwCodec.isEmpty() && shouldTriggerFallbackForLog(f.lastModified(), verifiedAtMs)) {
+                if (!failedHwCodec.isEmpty()
+                        && !"corrupt_media".equals(failedPhase)
+                        && shouldTriggerFallbackForLog(f.lastModified(), verifiedAtMs)) {
                     fallbacks.add(new PendingFallback(
                             failedHwCodec,
                             parsed.optString("failedStage", "unknown"),

@@ -181,13 +181,23 @@ public final class JellyfinEncodingConfig {
                                                 boolean allowHevcEncoding,
                                                 boolean allowAv1Encoding,
                                                 boolean disableHwDecodingOnly) {
+        return syncLiveModeIfRunning(context, hwAccelType, enableHardwareEncoding,
+                allowHevcEncoding, allowAv1Encoding, disableHwDecodingOnly, null);
+    }
+
+    public static boolean syncLiveModeIfRunning(Context context, String hwAccelType,
+                                                boolean enableHardwareEncoding,
+                                                boolean allowHevcEncoding,
+                                                boolean allowAv1Encoding,
+                                                boolean disableHwDecodingOnly,
+                                                List<String> restoreDecodingCodecs) {
         if (context == null) return false;
         JellyfinController jc = JellyfinController.getInstance();
         if (jc == null || !jc.isRunning()) return false;
         com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<Boolean> res =
                 com.fishbowl.app.jellyfin.JellyfinApiClient.applyLiveEncodingMode(
                         context, hwAccelType, enableHardwareEncoding, allowHevcEncoding,
-                        allowAv1Encoding, disableHwDecodingOnly);
+                        allowAv1Encoding, disableHwDecodingOnly, restoreDecodingCodecs);
         boolean ok = res.getSuccess() && Boolean.TRUE.equals(res.getData());
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         if (ok) {
@@ -480,6 +490,11 @@ public final class JellyfinEncodingConfig {
                         !verifiedDec.isEmpty(),
                         opts.enableHardwareEncoding);
 
+        if (plan.action == com.fishbowl.app.core.HybridTranscodePolicy.FallbackStageAction.NO_FALLBACK_CORRUPT_MEDIA) {
+            Log.w(TAG, "Skipping HW fallback for corrupt/unreadable media (" + safeCodec + ", " + phase.id + ")");
+            return;
+        }
+
         if (plan.action == com.fishbowl.app.core.HybridTranscodePolicy.FallbackStageAction.FULL_SW_FALLBACK) {
             fallbackToSoftware(context, safeCodec, safeReason + ":" + phase.id);
             return;
@@ -535,6 +550,18 @@ public final class JellyfinEncodingConfig {
                 && verified;
     }
 
+    /** Maps verified `*_mediacodec` decoder names to Jellyfin `HardwareDecodingCodecs` ids. */
+    public static List<String> decodingCodecListFromVerified(String verifiedDecCsv) {
+        List<String> out = new ArrayList<>();
+        if (verifiedDecCsv == null || verifiedDecCsv.trim().isEmpty()) return out;
+        String lower = verifiedDecCsv.toLowerCase(Locale.US);
+        if (lower.contains("h264")) out.add("h264");
+        if (lower.contains("hevc")) out.add("hevc");
+        if (lower.contains("vp9")) out.add("vp9");
+        if (lower.contains("av1")) out.add("av1");
+        return out;
+    }
+
     /**
      * Restores verified hardware acceleration after a transient resource-exhaustion cooldown expires,
      * in both AUTO and manual HW modes, without interrupting active transcodes.
@@ -553,13 +580,20 @@ public final class JellyfinEncodingConfig {
         }
         String enc = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
                 prefs.getString(KEY_EXP_MC_ENCODERS, ""));
+        String dec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_DECODERS, ""));
+        List<String> restoredDec = decodingCodecListFromVerified(dec);
         EncodingOptions opts = loadEncodingConfig(context);
         opts.hardwareAccelerationType = HW_ACCEL_MEDIACODEC;
         opts.enableHardwareEncoding = !enc.isEmpty();
         opts.allowHevcEncoding = enc.contains("hevc_mediacodec");
+        if (!restoredDec.isEmpty()) {
+            opts.hardwareDecodingCodecs = restoredDec;
+        }
         if (!saveEncodingXml(opts)) return false;
         boolean liveOk = syncLiveModeIfRunning(context, HW_ACCEL_MEDIACODEC,
-                opts.enableHardwareEncoding, opts.allowHevcEncoding, false);
+                opts.enableHardwareEncoding, opts.allowHevcEncoding, false, false,
+                restoredDec.isEmpty() ? null : restoredDec);
         String stamp = new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(nowMs));
         prefs.edit()
                 .remove(KEY_HW_COOLDOWN_UNTIL_MS)
@@ -598,6 +632,10 @@ public final class JellyfinEncodingConfig {
         opts.hardwareAccelerationType = HW_ACCEL_MEDIACODEC;
         opts.enableHardwareEncoding = !enc.isEmpty();
         opts.allowHevcEncoding = enc.contains("hevc_mediacodec");
+        List<String> restoredDec = decodingCodecListFromVerified(dec);
+        if (!restoredDec.isEmpty()) {
+            opts.hardwareDecodingCodecs = restoredDec;
+        }
         saveEncodingXml(opts);
         com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
         Log.i(TAG, "Enabled opt-in MediaCodec (dec=" + dec + ", enc=" + enc + "). Restart server to apply env.");
