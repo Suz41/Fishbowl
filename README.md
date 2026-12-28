@@ -19,6 +19,7 @@
 
 <p align="center">
   <a href="#download">Download</a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#features">Features</a> ·
   <a href="#upgrading-from-older-versions">Upgrade Guide</a> ·
   <a href="#bundled-runtime">Bundled Runtime</a> ·
@@ -78,6 +79,20 @@ sha256sum -c release-checksums.sha256
 4. **Restore and sign in:** Open Fishbowl, let the bundled runtime extract, tap **RESTORE BACKUP** when detected (or select the ZIP from **Settings -> Backup & Restore**), wait for the server to come up, and sign into Jellyfin once if prompted. Your users, hashed passwords, libraries, plugins, settings, and watch history restore intact.
 
 Full signing audit and rotation details: [docs/apk-signing-security-audit.md](docs/apk-signing-security-audit.md).
+
+---
+
+## Screenshots
+
+Captured on **iQOO Z9x (`SM6450`, Android 16)** running **Fishbowl `v1.5.0-beta.1`**:
+
+| Home | Setup & Backup Restore | BENCH Summary | BENCH Details |
+| :---: | :---: | :---: | :---: |
+| <img src="art/screenshots/home-running.png" width="200" alt="Home Running" /> | <img src="art/screenshots/setup-backup-found.png" width="200" alt="Setup Backup Restore" /> | <img src="art/screenshots/bench-summary.png" width="200" alt="BENCH Summary" /> | <img src="art/screenshots/bench-details.png" width="200" alt="BENCH Details" /> |
+
+| Permissions | Accounts & Passwords | About & Runtime Specs |
+| :---: | :---: | :---: |
+| <img src="art/screenshots/settings-permissions.png" width="200" alt="Permissions" /> | <img src="art/screenshots/settings-accounts.png" width="200" alt="Accounts and Passwords" /> | <img src="art/screenshots/settings-about.png" width="200" alt="About and Runtime Specs" /> |
 
 ---
 

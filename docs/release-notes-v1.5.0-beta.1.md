@@ -31,6 +31,18 @@ Full signing audit: [docs/apk-signing-security-audit.md](https://github.com/Suz4
 
 ---
 
+## Screenshots (`v1.5.0-beta.1` on `SM6450`, Android 16)
+
+| Home | Setup & Backup Restore | BENCH Summary | BENCH Details |
+| :---: | :---: | :---: | :---: |
+| <img src="https://raw.githubusercontent.com/Suz41/Fishbowl/main/art/screenshots/home-running.png" width="190" alt="Home Running" /> | <img src="https://raw.githubusercontent.com/Suz41/Fishbowl/main/art/screenshots/setup-backup-found.png" width="190" alt="Setup Backup Restore" /> | <img src="https://raw.githubusercontent.com/Suz41/Fishbowl/main/art/screenshots/bench-summary.png" width="190" alt="BENCH Summary" /> | <img src="https://raw.githubusercontent.com/Suz41/Fishbowl/main/art/screenshots/bench-details.png" width="190" alt="BENCH Details" /> |
+
+| Permissions | Accounts & Passwords | About & Runtime Specs |
+| :---: | :---: | :---: |
+| <img src="https://raw.githubusercontent.com/Suz41/Fishbowl/main/art/screenshots/settings-permissions.png" width="190" alt="Permissions" /> | <img src="https://raw.githubusercontent.com/Suz41/Fishbowl/main/art/screenshots/settings-accounts.png" width="190" alt="Accounts and Passwords" /> | <img src="https://raw.githubusercontent.com/Suz41/Fishbowl/main/art/screenshots/settings-about.png" width="190" alt="About and Runtime Specs" /> |
+
+---
+
 ## What's New & Improved (since `v1.4.10-beta.2`)
 
 ### Security & Signing
