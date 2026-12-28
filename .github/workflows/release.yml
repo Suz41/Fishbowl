@@ -205,9 +205,9 @@ jobs:
           for apk in app/build/outputs/apk/release/*.apk; do
             [ -f "$apk" ] || continue
             COUNT=$((COUNT + 1))
-            VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$apk")
-            echo "$VERIFY_OUT" | grep -E "Verifies|Verified using v[1234]|Signer #1 certificate (DN|SHA-256|SHA-1)|Signer #1 key (algorithm|size)"
-            CERT_SHA256=$(echo "$VERIFY_OUT" | grep -m 1 "Signer #1 certificate SHA-256 digest:" | awk '{print $NF}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$apk" 2>&1)
+            echo "$VERIFY_OUT" | grep -iE "Verifies|Verified using v[1234]|certificate|DN:|SHA-256|SHA-1|algorithm|key size" || echo "$VERIFY_OUT"
+            CERT_SHA256=$(echo "$VERIFY_OUT" | grep -vi "source stamp" | sed -n 's/.*certificate SHA-256 digest:[[:space:]]*//Ip' | head -n 1 | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
             if [ -z "$CERT_SHA256" ]; then
               echo "Error: Could not extract signing certificate SHA-256 for $apk" >&2
               exit 1
@@ -296,6 +296,13 @@ jobs:
             2. Uninstall the old Fishbowl app (media files and external backup ZIPs remain untouched).
             3. Verify the APK SHA-256 and signing certificate fingerprint, then install this release.
             4. Restore your backup ZIP from the recovery dialog or **Settings -> Backup & Restore**, then sign back into the Fishbowl UI once if prompted.
+            
+            #### Known Beta Limitations
+            - Physically verified on `I2219` (Qualcomm `SM6450`, Android 16 / API 36, `3.39 GiB` usable RAM); non-Qualcomm ARM64 SoCs, Android API 24-35 devices, and `16 KiB` kernel hardware are not yet physically verified.
+            - On `3-4 GiB` RAM devices, heavy foreground apps filling zram, dual simultaneous 1080p HW transcodes, or 1080p HDR10/Dolby Vision software tone mapping can still trigger Android `lmkd` kills (`START_STICKY` auto-recovers).
+            - Extended multi-hour endurance soaks, fresh airplane-mode wipe test, live Wi-Fi to cellular switch, and repeating the 3-client concurrent transcode test remain pending.
+            - Third-party `Jellyfin.Plugin.PlaybackReporting` may log `ArgumentOutOfRangeException` on stop when `User` is null (left unmodified).
+            - Custom IP/URL/QR settings were removed and deferred.
             
             #### Checksum Verification
             Verify your downloaded package using standard sha256 tools:
