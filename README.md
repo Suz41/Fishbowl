@@ -10,9 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=feature%2Fadaptive-reliability-phase8&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
-  <a href="https://github.com/Suz41/Fishbowl/tree/feature/adaptive-reliability-phase8"><img src="https://img.shields.io/badge/Branch-feature%2Fadaptive--reliability--phase8-orange?style=flat-square" alt="Branch" /></a>
-  <img src="https://img.shields.io/badge/Version-v1.5.0--beta.1-00A4DC?style=flat-square" alt="Version" />
+  <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.1"><img src="https://img.shields.io/badge/Pre--Release-v1.5.0--beta.1-00A4DC?style=flat-square" alt="v1.5.0-beta.1 Pre-Release" /></a>
   <a href="https://jellyfin.org"><img src="https://img.shields.io/badge/Jellyfin-12.4.0-9B59B6?style=flat-square&logo=jellyfin&logoColor=white" alt="Jellyfin" /></a>
   <img src="https://img.shields.io/badge/Target%20SDK-35%20(Android%2015)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Target SDK 35" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-F1C40F?style=flat-square" alt="License" /></a>
@@ -30,6 +29,26 @@ Fishbowl turns an ARM64 Android phone or tablet into a self-contained local Jell
 - **Library, Playback & Diagnostics:** Multi-path library management, offline Home snapshot with TV seasons/episodes, Quick Connect camera OCR/QR scanner, background MKV stream-copy repair, live `NOW PLAYING` card and unified notification `1001`, redacted Terminal mode, selective backups, and `BENCH` diagnostics.
 
 **Requirements:** 64-bit ARM (`arm64-v8a`), Android 5.0+ declared min SDK (`minAndroidApi 21`; runtime requires Android 7.0+ / API 24+, target API 35, tested on Android 16 / API 36), 3 GB+ RAM (4 GB+ recommended for hosting; 6 GB+ recommended for heavy concurrent transcoding), port `8096`.
+
+---
+
+## Download & Upgrade Notice (`v1.5.0-beta.1`)
+
+- **Latest Pre-Release:** **[Fishbowl v1.5.0-beta.1](https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.1)** (`versionCode 101500`, commit `1e7e0be8`, `Release Bot 52253197889`)
+- **APK Asset:** `Fishbowl-v1.5.0-beta.1-release-arm64-v8a.apk` (`122,233,365` bytes / `116.57 MiB`)
+- **APK SHA-256:** `6861ae06d37bff0c5bbb32a7be01b4cd337f08ac2763ccc6cbddf9952f5c73b6`
+- **Production Signing Certificate:** `CN=Fishbowl, OU=Release, O=Suz41` (`4096`-bit RSA, `SHA256withRSA`, schemes `v1`/`v2`/`v3`)
+  - **SHA-256:** `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b`
+  - **SHA-1:** `5c2e8fc7ef01ed1521c29e7689a55cfaf449bd9b`
+
+> [!IMPORTANT]
+> **One-Time Clean-Break Migration from `<= v1.4.10-beta.2`:** Prior releases were signed with the legacy public Termux `testkey_untrusted.jks` (`targetSdk 28`, universal ABIs). Starting with `v1.5.0-beta.1`, Fishbowl uses a private production signing key (`targetSdk 35`, `arm64-v8a` only) and blocks the legacy testkey in `release.yml` and `app/build.gradle`. In-place upgrades from `<= v1.4.10-beta.2` will fail with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`:
+> 1. In your existing install, open **Settings -> Backup & Restore** and export a manual backup to `/storage/emulated/0/FishbowlMedia/Backups`, `Downloads/FishBowl_Backups`, or a user-chosen SAF folder.
+> 2. Uninstall the old Fishbowl app (external backups and media libraries stay intact).
+> 3. Verify the downloaded APK SHA-256 and signing certificate fingerprint above, then install `v1.5.0-beta.1` (`arm64-v8a`).
+> 4. Open Fishbowl, tap **RESTORE BACKUP** (or choose the ZIP via **Settings -> Backup & Restore -> CHOOSE FROM FILES... (SAF)**), wait for offline extraction and readiness, then sign back into the Jellyfin UI once if prompted (accounts, hashed passwords, libraries, plugins, and watch history restore intact).
+
+See [docs/apk-signing-security-audit.md](docs/apk-signing-security-audit.md) and [docs/release-notes-v1.5.0-beta.1.md](docs/release-notes-v1.5.0-beta.1.md) for full details.
 
 ---
 
@@ -53,7 +72,9 @@ See [docs/runtime-compatibility-manifest.json](docs/runtime-compatibility-manife
 
 Full history is maintained in [CHANGELOG.md](CHANGELOG.md), Phase 8 details in [docs/adaptive-reliability.md](docs/adaptive-reliability.md), Phase 8.1-8.3 stabilization details in [docs/stabilization-report.md](docs/stabilization-report.md), and the Phase 7 RC report in [docs/production-readiness.md](docs/production-readiness.md).
 
-- **Phase 8.5 & v1.5.0-beta.1 Preparation (`feature/adaptive-reliability-phase8`):** Removed global blue header progress bar and replaced boxy startup card with minimal unboxed inline strip (`1/4`–`4/4`, `2dp` white bar); replaced stacked multi-client Now Playing cards with a single card and selector chip strip; simplified `BENCH` Summary (2x3 grid, combined `RAM + swap`, deduplicated `Recent Plays`, `DETAILS` tab preserving lifetime counters and full technical specs); turned granted permissions green; upgraded `Accounts & Passwords` (avatar cards, masked password with `SHOW`/`HIDE`); unified `About Fishbowl` `RUNTIME & SPECS` card; fixed `libx264` HW/SW classification, `completed_exit_0` status, battery counter caveat, and `DiagnosticHistory.trimMemoryCaches()` on `TRIM_MEMORY_UI_HIDDEN`. Prepared version `1.5.0-beta.1` (`101500`); see [docs/release-notes-v1.5.0-beta.1.md](docs/release-notes-v1.5.0-beta.1.md).
+- **v1.5.0-beta.1 Published Pre-Release (`1e7e0be8`):** Shipped Option C private production signing rotation (`PKCS12` RSA-4096, `SHA256withRSA`, `v1`/`v2`/`v3`, `a5fafa82...`), hardened `release.yml` (step-scoped secret env, mandatory `apksigner` cert pinning and `b6da0148...` testkey ban, clean-break migration notice, known beta limitations), fixed `nightly.yml` validation flag, resolved `origin/main` keeping standalone architecture (`MediaServiceManager.java` removed, `setup-java@v5`, `github-script@v9`), and completed live SM6450 clean-break backup/restore and playback verification (`Bang Bang (2014)` resumed at `01:19:10.292`, patched `fMP4 HLS` + AAC audio transcode, clean FFmpeg shutdown, `9.11 s` warm start, `4/4` `HTTP 200`).
+
+- **Phase 8.5 UI, Diagnostics & Reliability (`defc3e55`, `8f18eb04`):** Removed global blue header progress bar and replaced boxy startup card with minimal unboxed inline strip (`1/4`–`4/4`, `2dp` white bar); replaced stacked multi-client Now Playing cards with a single card and selector chip strip; simplified `BENCH` Summary (2x3 grid, combined `RAM + swap`, deduplicated `Recent Plays`, `DETAILS` tab preserving lifetime counters and full technical specs); turned granted permissions green; upgraded `Accounts & Passwords` (avatar cards, masked password with `SHOW`/`HIDE`); unified `About Fishbowl` `RUNTIME & SPECS` card; fixed `libx264` HW/SW classification, `completed_exit_0` status, battery counter caveat, and `DiagnosticHistory.trimMemoryCaches()` on `TRIM_MEMORY_UI_HIDDEN`. See [docs/release-notes-v1.5.0-beta.1.md](docs/release-notes-v1.5.0-beta.1.md).
 
 - **API 21-25 Compat, Portable `.NET 10.0.16` & OpenSSL Audit (`cdd8bd29`..`57864579`):** Eliminated all `84` `NewApi` and `1` `MissingSuperCall` lint findings via `AndroidCompat.java` (`0` app lint errors); fixed `Health Checks` rounding (`99.9%`); reproducibly rebuilt and overlaid portable `System.Net.NetworkInformation.dll` (`83,456` B, `0` Termux `resolv.conf` references, `-213,956` B `runtime-dotnet.tar.xz`); audited and preserved OpenSSL `libssl/libcrypto` `.so.3`/`.so.4`; removed/deferred Custom IP/URL & QR UI (`e18ffe15`). Verified on SM6450 (`REINSTALL RUNTIME` `12,009 ms`, `4/4` `200`, `13.0 ms` `/health`, `52` suites / `401` tests, R8 Release APK `122,216,864` B, CI green).
 
@@ -74,9 +95,9 @@ Measured on **iQOO Z9x (`I2219`, Snapdragon 6 Gen 1 / `SM6450`, 3.39 GiB usable 
 
 | Metric | Result | Notes |
 | --- | ---: | --- |
-| Clean R8 Release APK (`arm64-v8a`) | **122,216,864 B** | `7/7` native `.so` libraries `16 KiB` aligned (`57864579`, `46CBAD9E...`) |
-| Unit tests / CI | **52 suites / 401 tests** | `0` failures, `0` app lint errors (`0` `NewApi`); `57864579` Linter & Build CI green |
-| Warm startup / Clean stop | **7.41 s / 1.59 s** | R8 Release APK wall time (`6.97s` warm med in P6.6; `12.0s` full reinstall+extract on `57864579`) |
+| Published R8 Release APK (`arm64-v8a`) | **122,233,365 B** | `v1.5.0-beta.1` (`6861AE06...`, `v1`/`v2`/`v3`, `RSA 4096`, `16 KiB` aligned) |
+| Unit tests / CI | **52 suites / 402 tests** | `0` failures, `0` app lint errors (`0` `NewApi`); `Release Bot 52253197889` PASS |
+| Warm startup / Clean stop | **9.11 s / 1.59 s** | Published prod-signed `v1.5.0-beta.1` warm restart (`7.41 s` P7; `18 s` clean-break restore + extract + 4/4 readiness) |
 | Cold startup (`fastPath=false`) | **8.51–10.90 s** | `19.28 s` under `836 KiB` swap / thermal status 4 |
 | `/health` latency (5x avg) | **13.0 ms** | `10.2–18.4 ms` post-reinstall on `57864579` R8 Release (`16.9 ms` in P7) |
 | Idle memory (R8 Release app) | **27.7 MiB PSS** | `+20.9 MiB` SwapPss (`e18ffe15` settled idle; `52.4 + 8.3 MiB` in P7) |
@@ -88,7 +109,7 @@ Measured on **iQOO Z9x (`I2219`, Snapdragon 6 Gen 1 / `SM6450`, 3.39 GiB usable 
 | API SW decode + HW encode | **3.77x** | Zero FFmpeg errors, `711 MiB` avail (Phase 8 candidate) |
 | API HW decode + SW encode / Full SW | **2.13x / 2.81x** | `libx264 veryfast` |
 
-**Known Limits (3.4 GiB RAM):** Dual simultaneous 1080p HW transcodes and 1080p `DOVIWithHDR10 -> libx264 + tonemapx` (`0.447x`) triggered Android `lmkd` kills at `oom_score_adj=200` on SM6450 before automatically recovering in `9–11s` via `START_STICKY`. Heavy foreground social apps filling zram (`98–99.9%`) can also cause Android to kill foreground services on 3–4 GiB phones. Multi-hour endurance runs (30–60 min HW, 2h mixed, 8–72h idle) and production keystore release signing remain pending.
+**Known Limits (3.4 GiB RAM):** Dual simultaneous 1080p HW transcodes and 1080p `DOVIWithHDR10 -> libx264 + tonemapx` (`0.447x`) triggered Android `lmkd` kills at `oom_score_adj=200` on SM6450 before automatically recovering in `9–11s` via `START_STICKY`. Heavy foreground social apps filling zram (`98–99.9%`) can also cause Android to kill foreground services on 3–4 GiB phones. Multi-hour endurance runs (30–60 min HW, 2h mixed, 8–72h idle), non-Qualcomm SoCs, Android API 24–35 devices, and repeating the 3-client concurrent transcode test remain pending.
 
 ---
 

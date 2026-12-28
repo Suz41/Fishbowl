@@ -3,7 +3,15 @@
 All notable changes to Fishbowl (standalone Jellyfin Server `12.4.0` for Android ARM64) are documented here.
 Versioning follows `app/build.gradle` (`v1.5.0-beta.1`, `versionCode 101500`). Release tags are gated on maintainer approval and production keystore signing in GitHub Actions.
 
-## Unreleased — v1.5.0-beta.1 Preparation: Phase 8.5 UI, Diagnostics & Reliability (`feature/adaptive-reliability-phase8`)
+## v1.5.0-beta.1 (2026-12-28) — Pre-Release
+
+Published at [Fishbowl v1.5.0-beta.1](https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.1) (`versionCode 101500`, commit `1e7e0be8`, `Release Bot 52253197889`, `Fishbowl-v1.5.0-beta.1-release-arm64-v8a.apk` `122,233,365` B, SHA-256 `6861ae06d37bff0c5bbb32a7be01b4cd337f08ac2763ccc6cbddf9952f5c73b6`).
+
+### Security & Release Signing (Option C Clean Break)
+- Generated private production keystore (`PKCS12`, `4096`-bit RSA, `SHA256withRSA`, `CN=Fishbowl, OU=Release, O=Suz41`, `v1`/`v2`/`v3`, cert SHA-256 `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b`, SHA-1 `5c2e8fc7ef01ed1521c29e7689a55cfaf449bd9b`), rotated GitHub Secrets, and updated offline backups.
+- Hardened `app/build.gradle` (explicit `v1`/`v2`/`v3`, removed `GITHUB_WORKFLOW == "Build Bot"` bypass, banned `testkey_untrusted.jks`, required non-empty alias/passwords), `.github/workflows/release.yml` (step-scoped secret `env:`, `chmod 600` temp `.p12`, mandatory `apksigner` pinning `a5fafa82...` and rejecting `b6da0148...`, clean-break migration notice and known beta limitations in release body), and `.github/workflows/nightly.yml` (`-PvalidateReleaseCompilation=true`).
+- Resolved `origin/main` merge conflicts (`d457cf39`) preserving standalone Fishbowl architecture (`MediaServiceManager.java` removed, ARR/companion stack excluded, `setup-java@v5`, `github-script@v9`).
+- Verified clean-break SM6450 migration (`FishBowl_Backup_20261228_120151.zip` `538/538` SHA-256 `BAD=0`, 1-tap restore + offline extract -> 4/4 `HTTP 200` in `18s`, `Bang Bang (2014)` resumed at `01:19:10.292` and played cleanly via patched `fMP4 HLS` + AAC audio transcode, `9.11s` warm start, clean logcat). See [docs/apk-signing-security-audit.md](docs/apk-signing-security-audit.md).
 
 ### UI & UX
 - **Single selected Now Playing card (`HomeJellyfinSections.kt`):** Replaced stacked multi-client play cards with one active card plus a compact monochrome chip selector and `X / Y CLIENTS` counter (hidden when `<= 1` client is playing). Preserves selection across reordered polls and updates anchors for all active sessions.
