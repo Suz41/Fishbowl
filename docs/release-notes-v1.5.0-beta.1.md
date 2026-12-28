@@ -5,7 +5,16 @@ Previous published pre-release: `v1.4.10-beta.2` (`versionCode 101418`).
 
 ## Important Upgrade & Signing Notice
 
-Official public release artifacts are built and signed exclusively by GitHub Actions `release.yml` using the repository production keystore secrets (`FISHBOWL_RELEASE_KEYSTORE_BASE64`, `FISHBOWL_RELEASE_KEY_ALIAS`, `FISHBOWL_RELEASE_STORE_PASSWORD`, `FISHBOWL_RELEASE_KEY_PASSWORD`). Local validation builds use `testkey_untrusted.jks` and must NOT be published.
+Official public release artifacts are built and signed exclusively by GitHub Actions `release.yml` using the new private production keystore (`CN=Fishbowl, OU=Release, O=Suz41`, `4096`-bit RSA, `SHA256withRSA`).
+
+- **Pinned Production Certificate SHA-256:** `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b`
+- **Certificate SHA-1:** `5c2e8fc7ef01ed1521c29e7689a55cfaf449bd9b`
+- **Rejected Legacy Key:** `release.yml` and `app/build.gradle` explicitly block the public Termux `testkey_untrusted.jks` (`b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1`).
+- **One-Time Clean-Break Migration (`<= v1.4.10-beta.2`):** Prior releases were signed with the legacy public Termux testkey (`targetSdk 28`, universal ABIs). Upgrading to `v1.5.0-beta.1` (`targetSdk 35`, `arm64-v8a` only) cannot install in place:
+  1. Export a manual backup in **Settings -> Backup & Restore** to `/storage/emulated/0/FishbowlMedia/Backups`, `Downloads/FishBowl_Backups`, or a user-chosen SAF folder (do not rely on `files/auto_backups/`).
+  2. Uninstall the old Fishbowl app (external backups and media libraries stay intact).
+  3. Verify the downloaded APK SHA-256 and signing certificate fingerprint above, then install `v1.5.0-beta.1` (`arm64-v8a`).
+  4. Restore your backup ZIP via the recovery dialog or **Settings -> Backup & Restore**, then sign back into the Fishbowl UI once if prompted (Jellyfin accounts, hashed passwords, libraries, history, and plugins restore intact).
 
 ## Highlights
 

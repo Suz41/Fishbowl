@@ -80,18 +80,32 @@ android {
         release {
             // Secure production keystore resolution:
             // Prioritizes environment variables (CI secrets) or project properties.
-            // Refuses silent testkey fallback when running release tasks in CI.
+            // Refuses public testkey fallback for CI release builds and blocks testkey_untrusted.jks
+            // even if explicitly supplied via FISHBOWL_RELEASE_KEYSTORE_PATH.
             def isCi = (System.getenv("CI") == "true" || System.getenv("GITHUB_ACTIONS") == "true" || project.hasProperty("CI") || project.hasProperty("FISHBOWL_CI"))
             def isReleaseTask = gradle.startParameter.taskNames.any { it.contains("Release") }
             def releaseKeyStorePath = System.getenv("FISHBOWL_RELEASE_KEYSTORE_PATH") ?: (project.findProperty("FISHBOWL_RELEASE_KEYSTORE_PATH") ?: null)
             def isReleaseValidation = project.hasProperty("validateReleaseCompilation") ||
-                                      project.hasProperty("FISHBOWL_VALIDATE_RELEASE") ||
-                                      (System.getenv("GITHUB_WORKFLOW") == "Build Bot")
+                                      project.hasProperty("FISHBOWL_VALIDATE_RELEASE")
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
             if (releaseKeyStorePath && file(releaseKeyStorePath).exists()) {
-                storeFile file(releaseKeyStorePath)
-                keyAlias System.getenv("FISHBOWL_RELEASE_KEY_ALIAS") ?: (project.findProperty("FISHBOWL_RELEASE_KEY_ALIAS") ?: 'alias')
-                storePassword System.getenv("FISHBOWL_RELEASE_STORE_PASSWORD") ?: (project.findProperty("FISHBOWL_RELEASE_STORE_PASSWORD") ?: '')
-                keyPassword System.getenv("FISHBOWL_RELEASE_KEY_PASSWORD") ?: (project.findProperty("FISHBOWL_RELEASE_KEY_PASSWORD") ?: '')
+                def resolvedKs = file(releaseKeyStorePath).canonicalFile
+                def bannedTestKey = file('testkey_untrusted.jks').canonicalFile
+                if (resolvedKs == bannedTestKey || resolvedKs.name.equalsIgnoreCase('testkey_untrusted.jks')) {
+                    throw new GradleException("Refusing to sign release build with public testkey_untrusted.jks!")
+                }
+                def relAlias = System.getenv("FISHBOWL_RELEASE_KEY_ALIAS") ?: (project.findProperty("FISHBOWL_RELEASE_KEY_ALIAS") ?: '')
+                def relStorePw = System.getenv("FISHBOWL_RELEASE_STORE_PASSWORD") ?: (project.findProperty("FISHBOWL_RELEASE_STORE_PASSWORD") ?: '')
+                def relKeyPw = System.getenv("FISHBOWL_RELEASE_KEY_PASSWORD") ?: (project.findProperty("FISHBOWL_RELEASE_KEY_PASSWORD") ?: '')
+                if (!relAlias || !relStorePw || !relKeyPw) {
+                    throw new GradleException("FISHBOWL_RELEASE_KEY_ALIAS, FISHBOWL_RELEASE_STORE_PASSWORD, and FISHBOWL_RELEASE_KEY_PASSWORD must all be configured when FISHBOWL_RELEASE_KEYSTORE_PATH is set.")
+                }
+                storeFile resolvedKs
+                keyAlias relAlias
+                storePassword relStorePw
+                keyPassword relKeyPw
             } else if (isCi && isReleaseTask && !isReleaseValidation) {
                 throw new GradleException("FISHBOWL_RELEASE_KEYSTORE_PATH must be configured in CI for release builds! Refusing to sign production release APK with untrusted debug testkey.")
             } else {

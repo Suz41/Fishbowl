@@ -114,7 +114,28 @@ Migration steps (Option C clean break):
 
 ## 7. Release-Readiness & Pending SM6450 Verification
 
-- **Verdict:** Hold merge, tag, and publication of `v1.5.0-beta.1` pending maintainer selection of Option C (recommended) or Option B, workflow hardening in `release.yml`/`nightly.yml`, and unlocking SM6450 for remaining checks.
+- **Verdict:** Option C signing implementation is complete on `feature/v1.5.0-beta.1-signing-audit`. Hold merge, tag, and publication of `v1.5.0-beta.1` pending maintainer approval and live uninstall/reinstall/restore validation.
 - **SM6450 (`v1.5.0-beta.1` R8 Release, installed in place at `2026-12-27 20:52:16`):**
   - **PASS:** Cold server start (`15.701s` wall, `BENCH` `13.49s` ready / `13.08s` core), 4/4 endpoints `HTTP 200` (`/health` x5 `14.96 ms` avg), 20s screen-off hosting (PID `16554` continuous, 4/4 `HTTP 200`), process hygiene (`1` app, `1` `libdotnethost.so`, `0` orphan FFmpeg), `0` crashes/ANRs/Termux hits, settled 5s idle CPU `0` ticks app / `0` ticks Jellyfin, combined `228.7 MiB` total PSS (`~116.6 MiB` RAM + `117.6 MiB` swap), Home/Permissions/Accounts/About/`BENCH DETAILS` screenshots.
-  - **BLOCKED / NOT TESTED (device asleep with keyguard `showing=true`):** Clean `BENCH SUMMARY` screenshot, warm server startup timing, real-client Direct Play, hardware transcoding and seeking (also blocked for automated API probes by `run-as` restriction on Release APK), background playback, and live memory-pressure recovery.
+  - **BLOCKED / NOT TESTED:** Clean `BENCH SUMMARY` screenshot, warm server startup timing, real-client Direct Play, hardware transcoding and seeking (`run-as` restricted on Release APK), background playback, live memory-pressure recovery, and live destructive uninstall/reinstall/restore migration test.
+
+---
+
+## 8. Option C Implementation Record (2026-12-28)
+
+- **New private production keystore:** Generated `PKCS12`, `4096`-bit RSA, `SHA256withRSA`, alias `fishbowl-release`, DN `CN=Fishbowl, OU=Release, O=Suz41`, serial `b65f039ceb667f17`, valid `2026-12-28` to `2054-05-15`. Keystore file (`4,332` B, file SHA-256 `4F2C69EA00B4A2F81A25E766E66660BD0447D7EBDC8DA9EDF6BFE6646A88A094`) and credentials stored exclusively outside Git with owner/SYSTEM-only NTFS ACLs (`%USERPROFILE%\.fishbowl-signing\` and `%USERPROFILE%\Documents\Fishbowl_Signing_Backup\`, verified identical byte-for-byte; copy to offline removable storage/password manager recommended).
+- **Public production certificate fingerprint:**
+  - SHA-256: `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b`
+  - SHA-1: `5c2e8fc7ef01ed1521c29e7689a55cfaf449bd9b`
+- **GitHub Actions secrets updated (`2026-12-28T07:16:25Z–28Z`):** `FISHBOWL_RELEASE_KEYSTORE_BASE64`, `FISHBOWL_RELEASE_KEY_ALIAS`, `FISHBOWL_RELEASE_STORE_PASSWORD`, `FISHBOWL_RELEASE_KEY_PASSWORD` (piped via stdin; zero stdout exposure).
+- **Hardened files:**
+  - `app/build.gradle`: enabled `enableV1Signing`, `enableV2Signing`, `enableV3Signing`; removed `GITHUB_WORKFLOW == "Build Bot"` bypass; blocked `testkey_untrusted.jks` even if supplied explicitly via `FISHBOWL_RELEASE_KEYSTORE_PATH`; required non-empty alias/store/key passwords when a release keystore path is set.
+  - `.github/workflows/release.yml`: stopped exporting passwords to `$GITHUB_ENV` (scoped strictly to Gradle build step `env:`); wrote `$RUNNER_TEMP/fishbowl_release.p12` with `chmod 600`; added mandatory `apksigner` step rejecting `b6da0148...`, pinning `a5fafa82...`, and asserting `v2` + `v3` schemes; included clean-break migration notice and cert SHA-256 in release body.
+  - `.github/workflows/nightly.yml`: added `-PvalidateReleaseCompilation=true` so scheduled compile checks do not fail on missing release secrets.
+  - `docs/release-notes-v1.5.0-beta.1.md`: updated signing section with pinned SHA-256/SHA-1 and one-time migration steps.
+- **Verification:**
+  - Signed Release APK (`Fishbowl-v1.5.0-beta.1-release-arm64-v8a.apk`): `122,233,123` B, SHA-256 `700CF2D94EDA3429F3F188ADCA17E568A5167F835236385FAD4AB166AC557C92`, `apksigner` `Verifies` (`v1=true`, `v2=true`, `v3=true`, `RSA 4096`, `a5fafa82...`), `zipalign -c -P 16 4` exit `0`.
+  - Negative testkey guard: passing `app/testkey_untrusted.jks` in `FISHBOWL_RELEASE_KEYSTORE_PATH` exited `1` with `Refusing to sign release build with public testkey_untrusted.jks!`.
+  - Backup/restore unit tests: `26/26` passed (`BackupRecoveryHardeningTest` `4/4`, `BackupRestoreSecurityTest` `13/13`, `Phase5StorageAndBackupTest` `9/9`).
+  - SM6450 non-destructive clean-break check: `adb install -r` failed with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (exit `1`), leaving installed `v1.5.0-beta.1` (`2026-12-27 20:52:16`) intact. Existing external backup confirmed at `/storage/emulated/0/FishbowlMedia/Backups/FishBowl_Backup_20261228_120151.zip` (`115M`).
+- **Blockers before publish:** Local offline copy of backup folder to external USB/password manager, live uninstall/reinstall/restore test with user confirmation, and remaining unlocked SM6450 UI/playback checks.

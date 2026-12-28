@@ -53,7 +53,7 @@ jobs:
         run: ./gradlew assembleDebug
 
       - name: Validate Release Compilation
-        run: ./gradlew assembleRelease
+        run: ./gradlew assembleRelease -PvalidateReleaseCompilation=true
 
       - name: Verify Build Artifacts & Compute SHA-256
         run: |

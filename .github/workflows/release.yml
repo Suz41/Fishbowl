@@ -168,29 +168,72 @@ jobs:
           STORE_PASS: ${{ secrets.FISHBOWL_RELEASE_STORE_PASSWORD }}
           KEY_PASS: ${{ secrets.FISHBOWL_RELEASE_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Configuring protected production release keystore from GitHub Secrets..."
-            KEYSTORE_FILE="$RUNNER_TEMP/fishbowl_release.keystore"
-            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
-            echo "FISHBOWL_RELEASE_KEYSTORE_PATH=$KEYSTORE_FILE" >> $GITHUB_ENV
-            echo "FISHBOWL_RELEASE_KEY_ALIAS=$KEY_ALIAS" >> $GITHUB_ENV
-            echo "FISHBOWL_RELEASE_STORE_PASSWORD=$STORE_PASS" >> $GITHUB_ENV
-            echo "FISHBOWL_RELEASE_KEY_PASSWORD=$KEY_PASS" >> $GITHUB_ENV
-            echo "configured=true" >> $GITHUB_OUTPUT
-          else
-            echo "Error: FISHBOWL_RELEASE_KEYSTORE_BASE64 secret is not configured in GitHub Secrets." >&2
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEY_ALIAS" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_PASS" ]; then
+            echo "Error: One or more FISHBOWL_RELEASE_* signing secrets are missing." >&2
             echo "Production releases must not be signed or published using public test keys." >&2
             exit 1
           fi
+          echo "Decoding protected production release keystore into runner temp..."
+          KEYSTORE_FILE="$RUNNER_TEMP/fishbowl_release.p12"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
 
       - name: Build Production Release APK
         env:
           APP_VERSION_CODE: ${{ needs.validate.outputs.version_code }}
           APP_VERSION_NAME: ${{ needs.validate.outputs.version_name }}
+          FISHBOWL_RELEASE_KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
+          FISHBOWL_RELEASE_KEY_ALIAS: ${{ secrets.FISHBOWL_RELEASE_KEY_ALIAS }}
+          FISHBOWL_RELEASE_STORE_PASSWORD: ${{ secrets.FISHBOWL_RELEASE_STORE_PASSWORD }}
+          FISHBOWL_RELEASE_KEY_PASSWORD: ${{ secrets.FISHBOWL_RELEASE_KEY_PASSWORD }}
         run: |
           ./gradlew assembleRelease \
             -PappVersionCode="$APP_VERSION_CODE" \
             -PappVersionName="$APP_VERSION_NAME"
+
+      - name: Verify APK Signing Certificate & Block Public Testkey
+        run: |
+          BANNED_TESTKEY_SHA256="b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1"
+          EXPECTED_CERT_SHA256="a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b"
+          APKSIGNER=$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "Error: apksigner not found under Android SDK build-tools." >&2
+            exit 1
+          fi
+          COUNT=0
+          for apk in app/build/outputs/apk/release/*.apk; do
+            [ -f "$apk" ] || continue
+            COUNT=$((COUNT + 1))
+            VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$apk")
+            echo "$VERIFY_OUT" | grep -E "Verifies|Verified using v[1234]|Signer #1 certificate (DN|SHA-256|SHA-1)|Signer #1 key (algorithm|size)"
+            CERT_SHA256=$(echo "$VERIFY_OUT" | grep -m 1 "Signer #1 certificate SHA-256 digest:" | awk '{print $NF}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            if [ -z "$CERT_SHA256" ]; then
+              echo "Error: Could not extract signing certificate SHA-256 for $apk" >&2
+              exit 1
+            fi
+            if [ "$CERT_SHA256" = "$BANNED_TESTKEY_SHA256" ]; then
+              echo "Error: Refusing to publish $apk signed with public Termux testkey ($BANNED_TESTKEY_SHA256)!" >&2
+              exit 1
+            fi
+            if [ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "Error: Signing certificate mismatch for $apk: got $CERT_SHA256, expected $EXPECTED_CERT_SHA256" >&2
+              exit 1
+            fi
+            echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" || {
+              echo "Error: Missing APK Signature Scheme v2 on $apk" >&2
+              exit 1
+            }
+            echo "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" || {
+              echo "Error: Missing APK Signature Scheme v3 on $apk" >&2
+              exit 1
+            }
+            echo "Verified production cert SHA-256 for $apk: $CERT_SHA256"
+          done
+          if [ "$COUNT" -eq 0 ]; then
+            echo "Error: No release APKs found to verify!" >&2
+            exit 1
+          fi
 
       - name: Verify Release Assets & Generate SHA-256 Checksums
         id: checksums
@@ -198,6 +241,8 @@ jobs:
           cd app/build/outputs/apk/release/
           
           echo "### Release Binary Verification" > "$GITHUB_WORKSPACE/release-summary.md"
+          echo "Production signing certificate SHA-256: \`a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b\`" >> "$GITHUB_WORKSPACE/release-summary.md"
+          echo "" >> "$GITHUB_WORKSPACE/release-summary.md"
           echo "| Asset Name | File Size | SHA-256 Checksum |" >> "$GITHUB_WORKSPACE/release-summary.md"
           echo "| :--- | :--- | :--- |" >> "$GITHUB_WORKSPACE/release-summary.md"
           
@@ -222,9 +267,11 @@ jobs:
       - name: Cleanup Temporary Keystore
         if: always()
         run: |
-          if [ -f "$RUNNER_TEMP/fishbowl_release.keystore" ]; then
-            shred -u "$RUNNER_TEMP/fishbowl_release.keystore" 2>/dev/null || rm -f "$RUNNER_TEMP/fishbowl_release.keystore"
-          fi
+          for f in "$RUNNER_TEMP/fishbowl_release.p12" "$RUNNER_TEMP/fishbowl_release.keystore"; do
+            if [ -f "$f" ]; then
+              shred -u "$f" 2>/dev/null || rm -f "$f"
+            fi
+          done
 
       - name: Create GitHub Release & Upload Official Assets
         uses: softprops/action-gh-release@v2
@@ -241,7 +288,14 @@ jobs:
             - **Version Name:** `${{ needs.validate.outputs.version_name }}`
             - **Version Code:** `${{ needs.validate.outputs.version_code }}`
             - **Commit SHA:** `${{ needs.validate.outputs.commit_sha }}`
-            - **Build Date:** $(date -u '+%Y-%m-%d %H:%M UTC')
+            - **Signing Cert SHA-256:** `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b`
+            
+            #### Important Clean-Break Migration Notice (`<= v1.4.10-beta.2`)
+            This release transitions to a private production signing key (`targetSdk 35`, `arm64-v8a` only). Existing installs signed with the legacy public Termux testkey cannot upgrade in place:
+            1. Export a manual backup in **Settings -> Backup & Restore** to `/storage/emulated/0/FishbowlMedia/Backups`, `Downloads/FishBowl_Backups`, or a SAF folder.
+            2. Uninstall the old Fishbowl app (media files and external backup ZIPs remain untouched).
+            3. Verify the APK SHA-256 and signing certificate fingerprint, then install this release.
+            4. Restore your backup ZIP from the recovery dialog or **Settings -> Backup & Restore**, then sign back into the Fishbowl UI once if prompted.
             
             #### Checksum Verification
             Verify your downloaded package using standard sha256 tools:
