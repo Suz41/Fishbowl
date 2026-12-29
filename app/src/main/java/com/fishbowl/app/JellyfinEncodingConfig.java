@@ -14,6 +14,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -22,6 +23,7 @@ public final class JellyfinEncodingConfig {
     private static final String PREF_NAME = "fishbowl_transcoding";
     private static final String KEY_LEGACY_MOBILE_MIGRATED = "mobile_playback_defaults_v1";
     private static final String KEY_EXP_MC_ENABLED = "exp_mc_enabled";
+    private static final String KEY_EXP_HDR_TONEMAP_ENC = "exp_hdr_tonemap_enc_enabled";
     private static final String KEY_EXP_MC_DECODERS = "exp_mc_decoders";
     private static final String KEY_EXP_MC_ENCODERS = "exp_mc_encoders";
     private static final String KEY_EXP_MC_FFMPEG_SIG = "exp_mc_ffmpeg_sig";
@@ -237,9 +239,15 @@ public final class JellyfinEncodingConfig {
         ed.apply();
         EncodingOptions opts = loadEncodingConfig(context);
         String enc = prefs.getString(KEY_EXP_MC_ENCODERS, "");
+        String dec = prefs.getString(KEY_EXP_MC_DECODERS, "");
+        List<String> verifiedDec = decodingCodecListFromVerified(dec);
         opts.hardwareAccelerationType = HW_ACCEL_MEDIACODEC;
         opts.enableHardwareEncoding = !enc.isEmpty();
         opts.allowHevcEncoding = enc.contains("hevc_mediacodec");
+        if (shouldBackfillDecodingCodecs(opts.hardwareDecodingCodecs, 0L, verifiedDec)) {
+            opts.hardwareDecodingCodecs = verifiedDec;
+            opts.hardwareDecodingCodecsExplicit = true;
+        }
         boolean ok = saveEncodingXml(opts);
         com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
         return ok;
@@ -297,9 +305,17 @@ public final class JellyfinEncodingConfig {
                 : "fallback";
         String note = stamp + " · Auto shifted to " + desired.toUpperCase(Locale.US) + " (" + reason + ")";
         String enc = prefs.getString(KEY_EXP_MC_ENCODERS, "");
+        String dec = prefs.getString(KEY_EXP_MC_DECODERS, "");
+        List<String> verifiedDec = decodingCodecListFromVerified(dec);
+        long cooldownUntil = prefs.getLong(KEY_HW_COOLDOWN_UNTIL_MS, 0L);
         opts.hardwareAccelerationType = SHIFT_HW.equals(desired) ? HW_ACCEL_MEDIACODEC : HW_ACCEL_NONE;
         opts.enableHardwareEncoding = SHIFT_HW.equals(desired) && !enc.isEmpty();
         opts.allowHevcEncoding = SHIFT_HW.equals(desired) && enc.contains("hevc_mediacodec");
+        if (SHIFT_HW.equals(desired)
+                && shouldBackfillDecodingCodecs(opts.hardwareDecodingCodecs, cooldownUntil, verifiedDec)) {
+            opts.hardwareDecodingCodecs = verifiedDec;
+            opts.hardwareDecodingCodecsExplicit = true;
+        }
         if (!saveEncodingXml(opts)) return "";
 
         prefs.edit()
@@ -408,14 +424,29 @@ public final class JellyfinEncodingConfig {
         }
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         boolean active = isOptInMediaCodecActive(context);
+        boolean allowHdrTonemapEnc = active
+                && prefs.getBoolean(KEY_EXP_HDR_TONEMAP_ENC, false)
+                && prefs.getLong(KEY_HW_COOLDOWN_UNTIL_MS, 0L) <= 0L;
         String dec = active ? prefs.getString(KEY_EXP_MC_DECODERS, "") : "";
         String enc = active ? prefs.getString(KEY_EXP_MC_ENCODERS, "") : "";
-        boolean enabled = com.fishbowl.app.core.NativeRuntimeCandidate.applyEnvironment(env, prefix, active, dec, enc);
+        boolean enabled = com.fishbowl.app.core.NativeRuntimeCandidate.applyEnvironment(
+                env, prefix, active, dec, enc, allowHdrTonemapEnc);
         if (enabled) {
             SharedPreferences.Editor ed = prefs.edit()
                     .putString(KEY_RUNTIME_APPLY_STATE, APPLY_LIVE);
             clearStaleFallbackStateLocked(ed);
             ed.apply();
+            List<String> verifiedDec = decodingCodecListFromVerified(dec);
+            if (!verifiedDec.isEmpty()) {
+                EncodingOptions opts = loadEncodingConfig(context);
+                if (HW_ACCEL_MEDIACODEC.equalsIgnoreCase(opts.hardwareAccelerationType)
+                        && shouldBackfillDecodingCodecs(opts.hardwareDecodingCodecs, 0L, verifiedDec)) {
+                    opts.hardwareDecodingCodecs = verifiedDec;
+                    opts.hardwareDecodingCodecsExplicit = true;
+                    saveEncodingXml(opts);
+                    Log.i(TAG, "Backfilled empty HardwareDecodingCodecs allowlist: " + verifiedDec);
+                }
+            }
         } else if (prefs.getBoolean(KEY_EXP_MC_ENABLED, false)) {
             Log.w(TAG, "Opt-in MediaCodec invalidated (runtime/ffmpeg changed); falling back to software and scheduling background re-verify.");
             String shift = getShiftMode(context);
@@ -508,24 +539,30 @@ public final class JellyfinEncodingConfig {
         opts.allowAv1Encoding = plan.allowAv1Encoding;
         if (plan.disableHardwareDecodingOnly) {
             opts.hardwareDecodingCodecs = new java.util.ArrayList<>();
+            opts.hardwareDecodingCodecsExplicit = true;
         }
         saveEncodingXml(opts);
         com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
 
-        String applyLabel = "offline";
         JellyfinController jc = JellyfinController.getInstance();
-        if (jc != null && jc.isRunning()) {
+        boolean serverRunning = jc != null && jc.isRunning();
+        String applyState = APPLY_OFFLINE;
+        String applyLabel = "offline";
+        if (serverRunning) {
             boolean ok = syncLiveModeIfRunning(context, plan.targetHwAccelType,
                     plan.enableHardwareEncoding, plan.allowHevcEncoding, plan.allowAv1Encoding,
                     plan.disableHardwareDecodingOnly);
+            applyState = ok ? APPLY_LIVE : APPLY_PENDING_RESTART;
             applyLabel = ok ? "applied live" : "pending restart";
         }
         SharedPreferences.Editor red = prefs.edit()
                 .putString("hw_accel_mode", plan.targetHwAccelType)
+                .putString(KEY_RUNTIME_APPLY_STATE, applyState)
                 .putString(KEY_LAST_HW_FALLBACK, stamp + " · " + safeCodec + " (" + plan.reason + ", " + phase.id + ")")
                 .putString(KEY_LAST_SHIFT_NOTE, noteStamp + " · Hybrid fallback: " + plan.action.id + " (" + applyLabel + ")")
                 .putLong(KEY_LAST_SHIFT_MS, nowMs);
-        if (plan.action == com.fishbowl.app.core.HybridTranscodePolicy.FallbackStageAction.COOLDOWN_TEMP_SW) {
+        if (plan.action == com.fishbowl.app.core.HybridTranscodePolicy.FallbackStageAction.COOLDOWN_TEMP_SW
+                || plan.action == com.fishbowl.app.core.HybridTranscodePolicy.FallbackStageAction.SW_DECODE_HW_ENCODE) {
             red.putLong(KEY_HW_COOLDOWN_UNTIL_MS,
                     nowMs + com.fishbowl.app.core.HybridTranscodePolicy.DEFAULT_FAILURE_COOLDOWN_MS);
         }
@@ -548,6 +585,24 @@ public final class JellyfinEncodingConfig {
                 && nowMs >= cooldownUntilMs
                 && !SHIFT_SW.equals(shiftMode)
                 && verified;
+    }
+
+    static boolean shouldBackfillDecodingCodecs(
+            List<String> currentDec, long cooldownUntilMs, List<String> verifiedDec) {
+        return (currentDec == null || currentDec.isEmpty())
+                && cooldownUntilMs <= 0L
+                && verifiedDec != null && !verifiedDec.isEmpty();
+    }
+
+    public static List<String> getVerifiedDecodingCodecs(Context context) {
+        if (context == null) return Collections.emptyList();
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        if (prefs.getLong(KEY_HW_COOLDOWN_UNTIL_MS, 0L) > 0L) {
+            return Collections.emptyList();
+        }
+        String dec = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(
+                prefs.getString(KEY_EXP_MC_DECODERS, ""));
+        return decodingCodecListFromVerified(dec);
     }
 
     /** Maps verified `*_mediacodec` decoder names to Jellyfin `HardwareDecodingCodecs` ids. */
@@ -589,20 +644,32 @@ public final class JellyfinEncodingConfig {
         opts.allowHevcEncoding = enc.contains("hevc_mediacodec");
         if (!restoredDec.isEmpty()) {
             opts.hardwareDecodingCodecs = restoredDec;
+            opts.hardwareDecodingCodecsExplicit = true;
         }
         if (!saveEncodingXml(opts)) return false;
-        boolean liveOk = syncLiveModeIfRunning(context, HW_ACCEL_MEDIACODEC,
+        JellyfinController jc = JellyfinController.getInstance();
+        boolean serverRunning = jc != null && jc.isRunning();
+        boolean liveOk = !serverRunning || syncLiveModeIfRunning(context, HW_ACCEL_MEDIACODEC,
                 opts.enableHardwareEncoding, opts.allowHevcEncoding, false, false,
                 restoredDec.isEmpty() ? null : restoredDec);
         String stamp = new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(nowMs));
+        if (serverRunning && !liveOk) {
+            prefs.edit()
+                    .putString(KEY_RUNTIME_APPLY_STATE, APPLY_PENDING_RESTART)
+                    .putString(KEY_LAST_SHIFT_NOTE, stamp + " · HW restore retry pending (live API unavailable)")
+                    .apply();
+            Log.w(TAG, "Deferred HW cooldown restore because live API update failed.");
+            return false;
+        }
         prefs.edit()
                 .remove(KEY_HW_COOLDOWN_UNTIL_MS)
                 .putString("hw_accel_mode", HW_ACCEL_MEDIACODEC)
+                .putString(KEY_RUNTIME_APPLY_STATE, serverRunning ? APPLY_LIVE : APPLY_OFFLINE)
                 .putString(KEY_LAST_SHIFT_NOTE, stamp + " · Restored HW after transient cooldown ("
-                        + (liveOk ? "applied live" : "next start HW") + ")")
+                        + (serverRunning ? "applied live" : "next start HW") + ")")
                 .apply();
         com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
-        Log.i(TAG, "Restored HW after transient resource-exhaustion cooldown (live=" + liveOk + ").");
+        Log.i(TAG, "Restored HW after transient resource-exhaustion cooldown (running=" + serverRunning + ", live=" + liveOk + ").");
         return true;
     }
 
@@ -635,6 +702,7 @@ public final class JellyfinEncodingConfig {
         List<String> restoredDec = decodingCodecListFromVerified(dec);
         if (!restoredDec.isEmpty()) {
             opts.hardwareDecodingCodecs = restoredDec;
+            opts.hardwareDecodingCodecsExplicit = true;
         }
         saveEncodingXml(opts);
         com.fishbowl.app.core.HardwareAccelerationPolicy.invalidateCapabilitiesCache();
@@ -642,11 +710,26 @@ public final class JellyfinEncodingConfig {
         return true;
     }
 
+    public static boolean isHdrTonemapEncodeOptIn(Context context) {
+        if (context == null) return false;
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_EXP_HDR_TONEMAP_ENC, false);
+    }
+
+    public static void setHdrTonemapEncodeOptIn(Context context, boolean enabled) {
+        if (context == null) return;
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_EXP_HDR_TONEMAP_ENC, enabled)
+                .apply();
+    }
+
     public static synchronized void disableMediaCodec(Context context) {
         if (context == null) return;
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         prefs.edit()
                 .putBoolean(KEY_EXP_MC_ENABLED, false)
+                .putBoolean(KEY_EXP_HDR_TONEMAP_ENC, false)
                 .putString("hw_accel_mode", HW_ACCEL_NONE)
                 .apply();
         EncodingOptions opts = loadEncodingConfig(context);
@@ -688,6 +771,7 @@ public final class JellyfinEncodingConfig {
 
         SharedPreferences.Editor ed = prefs.edit()
                 .putBoolean(KEY_EXP_MC_ENABLED, false)
+                .putBoolean(KEY_EXP_HDR_TONEMAP_ENC, false)
                 .putString(KEY_EXP_MC_DECODERS, "")
                 .putString(KEY_EXP_MC_ENCODERS, "")
                 .remove(KEY_NEEDS_HW_REVERIFY)
@@ -911,6 +995,7 @@ public final class JellyfinEncodingConfig {
         public boolean enableDecodingColorDepth10Vp9 = true;
         public boolean enableDecodingColorDepth10HevcRemux = true;
         public List<String> hardwareDecodingCodecs = new ArrayList<>(Arrays.asList("h264", "hevc", "vp9", "av1"));
+        public boolean hardwareDecodingCodecsExplicit = false;
         public boolean allowHevcEncoding = false;
         public boolean allowAv1Encoding = false;
         public boolean enableThrottling = false;
@@ -1108,6 +1193,11 @@ public final class JellyfinEncodingConfig {
             opts.fallbackFontPath = extractTagValue(xml, "FallbackFontPath", opts.fallbackFontPath);
             opts.enableFallbackFont = Boolean.parseBoolean(extractTagValue(xml, "EnableFallbackFont", String.valueOf(opts.enableFallbackFont)));
             opts.enableSubtitleExtraction = Boolean.parseBoolean(extractTagValue(xml, "EnableSubtitleExtraction", "true"));
+            List<String> parsedDec = parseStringListTag(xml, "HardwareDecodingCodecs");
+            if (parsedDec != null) {
+                opts.hardwareDecodingCodecs = parsedDec;
+                opts.hardwareDecodingCodecsExplicit = true;
+            }
             try {
                 opts.downMixAudioBoost = Integer.parseInt(extractTagValue(xml, "DownMixAudioBoost", "1"));
             } catch (Throwable ignored) {}
@@ -1218,7 +1308,70 @@ public final class JellyfinEncodingConfig {
         out = upsertTagValue(out, "AllowHevcEncoding", String.valueOf(opts.allowHevcEncoding));
         out = upsertTagValue(out, "AllowAv1Encoding", String.valueOf(opts.allowAv1Encoding));
         out = upsertTagValue(out, "EnableSubtitleExtraction", String.valueOf(opts.enableSubtitleExtraction));
+        if (opts.hardwareDecodingCodecsExplicit) {
+            out = upsertStringListTag(out, "HardwareDecodingCodecs", opts.hardwareDecodingCodecs);
+        }
         return out;
+    }
+
+    static List<String> parseStringListTag(String xml, String tag) {
+        if (xml == null || xml.isEmpty() || tag == null || tag.isEmpty()) return null;
+        if (xml.contains("<" + tag + " />") || xml.contains("<" + tag + "/>")) {
+            return new ArrayList<>();
+        }
+        String open = "<" + tag + ">";
+        String close = "</" + tag + ">";
+        int start = xml.indexOf(open);
+        if (start == -1) return null;
+        int end = xml.indexOf(close, start + open.length());
+        if (end == -1) return null;
+        String inner = xml.substring(start + open.length(), end);
+        List<String> out = new ArrayList<>();
+        int pos = 0;
+        while (true) {
+            int s = inner.indexOf("<string>", pos);
+            if (s == -1) break;
+            int e = inner.indexOf("</string>", s + 8);
+            if (e == -1) break;
+            String val = inner.substring(s + 8, e).trim();
+            if (!val.isEmpty()) out.add(val);
+            pos = e + 9;
+        }
+        return out;
+    }
+
+    private static String upsertStringListTag(String xml, String tag, List<String> values) {
+        String block;
+        if (values == null || values.isEmpty()) {
+            block = "<" + tag + " />";
+        } else {
+            StringBuilder sb = new StringBuilder();
+            sb.append("<").append(tag).append(">\n");
+            for (String v : values) {
+                if (v == null || v.trim().isEmpty()) continue;
+                sb.append("    <string>").append(escapeXml(v.trim())).append("</string>\n");
+            }
+            sb.append("  </").append(tag).append(">");
+            block = sb.toString();
+        }
+        String open = "<" + tag + ">";
+        String close = "</" + tag + ">";
+        int start = xml.indexOf(open);
+        if (start != -1) {
+            int end = xml.indexOf(close, start + open.length());
+            if (end != -1) {
+                return xml.substring(0, start) + block + xml.substring(end + close.length());
+            }
+        }
+        String selfSpaced = "<" + tag + " />";
+        if (xml.contains(selfSpaced)) {
+            return xml.replace(selfSpaced, block);
+        }
+        String selfTight = "<" + tag + "/>";
+        if (xml.contains(selfTight)) {
+            return xml.replace(selfTight, block);
+        }
+        return xml.replace("</EncodingOptions>", "  " + block + "\n</EncodingOptions>");
     }
 
     private static String upsertTagValue(String xml, String tag, String escapedValue) {

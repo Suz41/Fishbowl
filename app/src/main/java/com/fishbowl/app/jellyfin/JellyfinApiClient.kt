@@ -2159,6 +2159,19 @@ object JellyfinApiClient {
         )
     }
 
+    @JvmStatic
+    fun areCodecSetsEqual(actualJson: JSONArray?, expected: List<String>): Boolean {
+        val actualSet = mutableSetOf<String>()
+        if (actualJson != null) {
+            for (i in 0 until actualJson.length()) {
+                val c = actualJson.optString(i, "").trim().lowercase(java.util.Locale.US)
+                if (c.isNotEmpty()) actualSet.add(c)
+            }
+        }
+        val expectedSet = expected.map { it.trim().lowercase(java.util.Locale.US) }.filter { it.isNotEmpty() }.toSet()
+        return actualSet == expectedSet
+    }
+
     /**
      * Applies updated encoding fields to the running Jellyfin instance via authenticated
      * GET -> patch -> POST /System/Configuration/encoding -> GET readback verification.
@@ -2192,16 +2205,8 @@ object JellyfinApiClient {
         val curAv1 = current.data.optBoolean("AllowAv1Encoding", false)
         val curDecCodecs = current.data.optJSONArray("HardwareDecodingCodecs")
         val decAlreadyEmpty = curDecCodecs == null || curDecCodecs.length() == 0
-        val curDecSet = mutableSetOf<String>()
-        if (curDecCodecs != null) {
-            for (i in 0 until curDecCodecs.length()) {
-                val c = curDecCodecs.optString(i, "").trim().lowercase(java.util.Locale.US)
-                if (c.isNotEmpty()) curDecSet.add(c)
-            }
-        }
-        val decAlreadyRestored = restoreDecodingCodecs.isNullOrEmpty() || (
-            curDecSet == restoreDecodingCodecs.map { it.trim().lowercase(java.util.Locale.US) }.toSet()
-        )
+        val decAlreadyRestored = restoreDecodingCodecs.isNullOrEmpty() ||
+            areCodecSetsEqual(curDecCodecs, restoreDecodingCodecs)
         if (curType.equals(hwAccelType, ignoreCase = true)
             && curHwEnc == enableHardwareEncoding
             && curHevc == allowHevcEncoding
@@ -2245,11 +2250,14 @@ object JellyfinApiClient {
         val appliedAv1 = verify.data.optBoolean("AllowAv1Encoding", true)
         val appliedDecCodecs = verify.data.optJSONArray("HardwareDecodingCodecs")
         val decCleared = appliedDecCodecs == null || appliedDecCodecs.length() == 0
+        val decRestored = restoreDecodingCodecs.isNullOrEmpty() ||
+            areCodecSetsEqual(appliedDecCodecs, restoreDecodingCodecs)
         val matched = appliedType.equals(hwAccelType, ignoreCase = true)
             && appliedHwEnc == enableHardwareEncoding
             && appliedHevc == allowHevcEncoding
             && appliedAv1 == allowAv1Encoding
             && (!disableHwDecodingOnly || decCleared)
+            && decRestored
         return if (matched) {
             ApiResult(true, verify.statusCode, AuthStatus.READY, true)
         } else {
@@ -2258,7 +2266,7 @@ object JellyfinApiClient {
                 statusCode = verify.statusCode,
                 authStatus = AuthStatus.FAILED,
                 data = false,
-                errorMessage = "Readback mismatch: type=$appliedType hwEnc=$appliedHwEnc"
+                errorMessage = "Readback mismatch: type=$appliedType hwEnc=$appliedHwEnc decRestored=$decRestored"
             )
         }
     }

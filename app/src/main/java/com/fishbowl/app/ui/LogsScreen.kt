@@ -1053,7 +1053,9 @@ class LogsScreen(
                 else -> "no data yet"
             }
 
-            val batVal = extractMatch(batRow?.value, Regex("""([0-9.]+%/hr)""")) ?: "--"
+            val batVal = extractMatch(batRow?.value, Regex("""([0-9.]+%/hr)"""))
+                ?: extractMatch(batRow?.value, Regex("""([0-9.]+\s*mAh/hr)"""))
+                ?: "--"
             val peakTemp = extractMatch(batRow?.note, Regex("""Peak bat\s+([0-9.]+)\s*C"""))
             val batHint = if (peakTemp != null) "peak ${peakTemp.substringBefore(".")}°C" else "unplugged drain"
 

@@ -932,8 +932,11 @@ class SettingsScreen(
             if (wasEnvReady && controller?.isRunning == true) {
                 bgExecutor.execute {
                     val enc = com.fishbowl.app.JellyfinEncodingConfig.loadEncodingConfig(appCtx)
+                    val restoreDec = com.fishbowl.app.JellyfinEncodingConfig.getVerifiedDecodingCodecs(appCtx)
                     val liveOk = com.fishbowl.app.JellyfinEncodingConfig.syncLiveModeIfRunning(
-                        appCtx, enc.hardwareAccelerationType, enc.enableHardwareEncoding, enc.allowHevcEncoding, enc.allowAv1Encoding
+                        appCtx, enc.hardwareAccelerationType, enc.enableHardwareEncoding,
+                        enc.allowHevcEncoding, enc.allowAv1Encoding, false,
+                        restoreDec.ifEmpty { null }
                     )
                     activity.runOnUiThread {
                         if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread

@@ -957,6 +957,17 @@ public class JellyfinController {
         );
     }
 
+    /** Incrementally update only changed bundled runtime components using SHA-256 verification. */
+    public void updateBundledRuntimeIncremental(final Context context) {
+        runRuntimeReplacementTask(
+                context,
+                "Updating changed Jellyfin runtime components...",
+                "INCREMENTAL_UPDATE",
+                "Incremental runtime update failed",
+                JellyfinBootstrapper::updateChangedRuntimeComponents
+        );
+    }
+
     /** Download and atomically install an independent runtime package update. */
     public void updateRuntime(final Context context, final RemoteRuntimePackage pkg) {
         if (pkg == null) return;

@@ -58,9 +58,15 @@ public class JellyfinServerService extends Service implements JellyfinController
             new com.fishbowl.app.core.DeferredStartupScheduler();
     private final com.fishbowl.app.core.TranscodeAdmissionController admissionController =
             new com.fishbowl.app.core.TranscodeAdmissionController();
-    private final java.util.Set<String> admittedTranscodeSessions = new java.util.HashSet<>();
+    private final java.util.Map<String, String> admittedTranscodeSignatures = new java.util.HashMap<>();
     private volatile boolean adaptiveThrottleApplied = false;
+    private volatile boolean adaptiveThrottlePrevEnabled = false;
+    private volatile int adaptiveThrottlePrevDelay = 180;
     private volatile long adaptiveThrottleSinceElapsedMs = 0L;
+    private static final String PREF_TRANSCODING = "fishbowl_transcoding";
+    private static final String KEY_ADAPTIVE_THROTTLE_APPLIED = "adaptive_throttle_applied";
+    private static final String KEY_ADAPTIVE_THROTTLE_PREV_ENABLED = "adaptive_throttle_prev_enabled";
+    private static final String KEY_ADAPTIVE_THROTTLE_PREV_DELAY = "adaptive_throttle_prev_delay";
     private volatile String lastAdmissionSummary = "idle";
     private static volatile String globalAdmissionSummary = "idle";
 
@@ -206,6 +212,7 @@ public class JellyfinServerService extends Service implements JellyfinController
     private long serviceStartTimeMs = 0;
     private ConnectivityManager.NetworkCallback networkCallback;
     private volatile String lastNetworkSignature = "";
+    private volatile String lastDnsSignature = "";
     private final ExecutorService networkExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "FishbowlServiceNetwork");
         t.setDaemon(true);
@@ -324,17 +331,18 @@ public class JellyfinServerService extends Service implements JellyfinController
         super.onTrimMemory(level);
         if (level >= TRIM_MEMORY_RUNNING_MODERATE) {
             com.fishbowl.app.ui.HomeImageCache.clearMemory();
-            if (activePlaybackSessions.isEmpty()) {
+            if (activePlaybackSessions.isEmpty() || level >= TRIM_MEMORY_RUNNING_CRITICAL) {
                 cachedNotifPortraitBmp = null;
                 cachedNotifSquareBmp = null;
                 cachedNotifPosterId = null;
                 cachedNotifPosterTag = null;
             }
         }
-        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+        if (level >= TRIM_MEMORY_UI_HIDDEN || level >= TRIM_MEMORY_BACKGROUND) {
             com.fishbowl.app.diagnostics.DiagnosticHistory.trimMemoryCaches();
         }
-        if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) {
+        if ((level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN)
+                || level >= TRIM_MEMORY_BACKGROUND) {
             HostMaintenance.memoryPressure();
         }
     }
@@ -359,6 +367,13 @@ public class JellyfinServerService extends Service implements JellyfinController
         controller = JellyfinController.getInstance();
         controller.setContext(getApplicationContext());
         controller.addListener(this);
+        android.content.SharedPreferences tcPrefs = getSharedPreferences(PREF_TRANSCODING, MODE_PRIVATE);
+        adaptiveThrottleApplied = tcPrefs.getBoolean(KEY_ADAPTIVE_THROTTLE_APPLIED, false);
+        adaptiveThrottlePrevEnabled = tcPrefs.getBoolean(KEY_ADAPTIVE_THROTTLE_PREV_ENABLED, false);
+        adaptiveThrottlePrevDelay = tcPrefs.getInt(KEY_ADAPTIVE_THROTTLE_PREV_DELAY, 180);
+        if (adaptiveThrottleApplied) {
+            adaptiveThrottleSinceElapsedMs = android.os.SystemClock.elapsedRealtime();
+        }
         resourceMonitor = new com.fishbowl.app.diagnostics.ResourceMonitor(getApplicationContext());
         diagnosticsExecutor.scheduleWithFixedDelay(() -> {
             if (destroyed) return;
@@ -543,7 +558,7 @@ public class JellyfinServerService extends Service implements JellyfinController
         HostMaintenance.resetVolumeEvents();
         stopPlaybackMonitoring();
         admissionController.clear();
-        admittedTranscodeSessions.clear();
+        admittedTranscodeSignatures.clear();
         globalAdmissionSummary = "stopped";
         com.fishbowl.app.jellyfin.PendingLibraryStore.removeLiveStatusListener(scanNotifListener);
         unregisterNetworkMonitor();
@@ -873,6 +888,14 @@ public class JellyfinServerService extends Service implements JellyfinController
         // Always refresh Wi-Fi lock state even if the IP signature stayed unchanged.
         if (controller != null && controller.isRunning()) {
             updatePlaybackWifiLock(!activePlaybackSessions.isEmpty());
+        }
+        // Always keep etc/resolv.conf synced to active Android LinkProperties DNS servers,
+        // even when LAN IP stays null (cellular) or unchanged (DHCP/VPN DNS renewal).
+        java.util.List<String> dnsList = NetworkUtils.getAndroidDnsServers(getApplicationContext());
+        String dnsSig = android.text.TextUtils.join(",", dnsList);
+        if (!Objects.equals(dnsSig, lastDnsSignature)) {
+            lastDnsSignature = dnsSig;
+            JellyfinBootstrapper.refreshResolvConf(getApplicationContext());
         }
         String lan = NetworkUtils.getRawLanIp();
         String tailscale = NetworkUtils.getRawTailscaleIp();
@@ -1514,9 +1537,9 @@ public class JellyfinServerService extends Service implements JellyfinController
         try {
             long nowMs = System.currentTimeMillis();
             long nowElapsed = android.os.SystemClock.elapsedRealtime();
-            java.util.Iterator<String> it = admittedTranscodeSessions.iterator();
+            java.util.Iterator<java.util.Map.Entry<String, String>> it = admittedTranscodeSignatures.entrySet().iterator();
             while (it.hasNext()) {
-                String oldId = it.next();
+                String oldId = it.next().getKey();
                 if (!liveTranscodeIds.contains(oldId)) {
                     admissionController.release(oldId);
                     it.remove();
@@ -1542,11 +1565,10 @@ public class JellyfinServerService extends Service implements JellyfinController
                             ram.getTotalBytes(), ram.getAvailBytes(), swap[0], swap[1],
                             lowMemory, isLowRamDev, thermal, psi, maxHwInstances);
 
+            boolean hasHeavyHdrTonemap = false;
             for (PlaybackSession pb : active) {
                 if (pb.getOverallMode() != PlaybackSession.PlaybackMode.TRANSCODING) continue;
                 String sid = pb.getSessionId();
-                if (admittedTranscodeSessions.contains(sid)) continue;
-                admittedTranscodeSessions.add(sid);
                 int w = parseFirstDimension(pb.getSourceVideo().getResolution(), true);
                 int h = parseFirstDimension(pb.getSourceVideo().getResolution(), false);
                 double fps = parseLeadingDouble(pb.getSourceVideo().getFrameRate(), 24.0);
@@ -1556,8 +1578,16 @@ public class JellyfinServerService extends Service implements JellyfinController
                         && !"SDR".equalsIgnoreCase(hdr)
                         && !"Unknown".equalsIgnoreCase(hdr)
                         && pb.getVideoMode() == PlaybackSession.StreamMode.TRANSCODING;
+                if (hdrTonemap) hasHeavyHdrTonemap = true;
                 boolean burnIn = pb.getSubtitle().getMode() == PlaybackSession.SubtitleMode.BURNED_IN;
                 boolean hw = Boolean.TRUE.equals(pb.getHardwareAccel().getEnabled());
+                String sig = w + "x" + h + ":" + hdrTonemap + ":" + burnIn + ":" + hw;
+                if (sig.equals(admittedTranscodeSignatures.get(sid))) continue;
+                // Re-score on workload escalation (e.g., SDR -> HDR tonemap or direct sub -> burn-in).
+                if (admittedTranscodeSignatures.containsKey(sid)) {
+                    admissionController.release(sid);
+                }
+                admittedTranscodeSignatures.put(sid, sig);
                 com.fishbowl.app.core.TranscodeAdmissionController.StreamRequest req =
                         new com.fishbowl.app.core.TranscodeAdmissionController.StreamRequest(
                                 sid, w, h, fps, bitDepth, hdrTonemap, burnIn, hw);
@@ -1579,13 +1609,16 @@ public class JellyfinServerService extends Service implements JellyfinController
                 globalAdmissionSummary = lastAdmissionSummary;
             }
 
-            // Adaptive live throttling: enable under CONSTRAINED/CRITICAL pressure or >=2 concurrent
-            // transcodes on <=4 GiB devices when the user left throttling OFF; restore cleanly afterward.
+            // Adaptive live throttling: enable under CONSTRAINED/CRITICAL pressure, >=2 concurrent
+            // transcodes on <=4 GiB devices, or HDR/DV tonemap under MODERATE+ pressure on <=4 GiB.
+            // Persist previous user throttling state so LMK kills/restarts cannot leave 60s stuck ON.
             com.fishbowl.app.core.HostResourcePolicy.PressureLevel pLevel = HostMaintenance.currentPressureLevel();
             boolean constrainedHost = ram.getTotalBytes() > 0L && ram.getTotalBytes() <= 4L * 1024L * 1024L * 1024L;
             boolean wantThrottle = (pLevel.ordinal() >= com.fishbowl.app.core.HostResourcePolicy.PressureLevel.CONSTRAINED.ordinal()
                     && activeTranscodes > 0)
                     || (constrainedHost && activeTranscodes >= 2)
+                    || (constrainedHost && hasHeavyHdrTonemap
+                    && pLevel.ordinal() >= com.fishbowl.app.core.HostResourcePolicy.PressureLevel.MODERATE.ordinal())
                     || (hot && lowMemory && activeTranscodes > 0);
             if (wantThrottle && !adaptiveThrottleApplied) {
                 JellyfinEncodingConfig.EncodingOptions enc = JellyfinEncodingConfig.loadEncodingConfig(getApplicationContext());
@@ -1594,10 +1627,17 @@ public class JellyfinServerService extends Service implements JellyfinController
                             com.fishbowl.app.jellyfin.JellyfinApiClient.applyLiveThrottlingMode(
                                     getApplicationContext(), true, 60);
                     if (r.getSuccess() && Boolean.TRUE.equals(r.getData())) {
+                        adaptiveThrottlePrevEnabled = false;
+                        adaptiveThrottlePrevDelay = enc.throttleDelaySeconds > 0 ? enc.throttleDelaySeconds : 180;
                         adaptiveThrottleApplied = true;
                         adaptiveThrottleSinceElapsedMs = nowElapsed;
+                        getSharedPreferences(PREF_TRANSCODING, MODE_PRIVATE).edit()
+                                .putBoolean(KEY_ADAPTIVE_THROTTLE_APPLIED, true)
+                                .putBoolean(KEY_ADAPTIVE_THROTTLE_PREV_ENABLED, adaptiveThrottlePrevEnabled)
+                                .putInt(KEY_ADAPTIVE_THROTTLE_PREV_DELAY, adaptiveThrottlePrevDelay)
+                                .apply();
                         Log.i(TAG, "Enabled adaptive live transcode throttling (pressure=" + pLevel.id
-                                + ", activeTranscodes=" + activeTranscodes + ")");
+                                + ", activeTranscodes=" + activeTranscodes + ", hdrTonemap=" + hasHeavyHdrTonemap + ")");
                     }
                 }
             } else if (!wantThrottle && adaptiveThrottleApplied
@@ -1605,11 +1645,17 @@ public class JellyfinServerService extends Service implements JellyfinController
                     && activeTranscodes <= 1) {
                 com.fishbowl.app.jellyfin.JellyfinApiClient.ApiResult<Boolean> r =
                         com.fishbowl.app.jellyfin.JellyfinApiClient.applyLiveThrottlingMode(
-                                getApplicationContext(), false, 180);
+                                getApplicationContext(), adaptiveThrottlePrevEnabled, adaptiveThrottlePrevDelay);
                 if (r.getSuccess() && Boolean.TRUE.equals(r.getData())) {
                     adaptiveThrottleApplied = false;
                     adaptiveThrottleSinceElapsedMs = 0L;
-                    Log.i(TAG, "Restored transcode throttling OFF after pressure recovery.");
+                    getSharedPreferences(PREF_TRANSCODING, MODE_PRIVATE).edit()
+                            .putBoolean(KEY_ADAPTIVE_THROTTLE_APPLIED, false)
+                            .remove(KEY_ADAPTIVE_THROTTLE_PREV_ENABLED)
+                            .remove(KEY_ADAPTIVE_THROTTLE_PREV_DELAY)
+                            .apply();
+                    Log.i(TAG, "Restored transcode throttling (enabled=" + adaptiveThrottlePrevEnabled
+                            + ", delay=" + adaptiveThrottlePrevDelay + "s) after pressure recovery.");
                 }
             }
         } catch (Throwable t) {

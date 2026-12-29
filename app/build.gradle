@@ -39,8 +39,8 @@ android {
         applicationId "com.fishbowl.app"
         minSdkVersion project.properties.minSdkVersion.toInteger()
         targetSdkVersion project.properties.targetSdkVersion.toInteger()
-        versionCode 101500
-        versionName "1.5.0-beta.1"
+        versionCode 101501
+        versionName "1.5.0-beta.2"
 
         if (project.hasProperty("appVersionCode")) {
             versionCode project.property("appVersionCode").toInteger()
@@ -84,23 +84,34 @@ android {
             // even if explicitly supplied via FISHBOWL_RELEASE_KEYSTORE_PATH.
             def isCi = (System.getenv("CI") == "true" || System.getenv("GITHUB_ACTIONS") == "true" || project.hasProperty("CI") || project.hasProperty("FISHBOWL_CI"))
             def isReleaseTask = gradle.startParameter.taskNames.any { it.contains("Release") }
-            def releaseKeyStorePath = System.getenv("FISHBOWL_RELEASE_KEYSTORE_PATH") ?: (project.findProperty("FISHBOWL_RELEASE_KEYSTORE_PATH") ?: null)
+            def releaseKeyStorePathRaw = System.getenv("FISHBOWL_RELEASE_KEYSTORE_PATH") ?: (project.findProperty("FISHBOWL_RELEASE_KEYSTORE_PATH") ?: null)
+            def releaseKeyStorePath = releaseKeyStorePathRaw ? releaseKeyStorePathRaw.toString().trim().replaceAll('^["\']|["\']$', '') : ''
+            def requireProdSigning = (System.getenv("FISHBOWL_REQUIRE_PRODUCTION_SIGNING") == "true" ||
+                                      project.hasProperty("requireProductionSigning") ||
+                                      System.getenv("FISHBOWL_REQUIRE_PRODUCTION_SIGNING") == "1")
             def isReleaseValidation = project.hasProperty("validateReleaseCompilation") ||
                                       project.hasProperty("FISHBOWL_VALIDATE_RELEASE")
             enableV1Signing true
             enableV2Signing true
             enableV3Signing true
-            if (releaseKeyStorePath && file(releaseKeyStorePath).exists()) {
-                def resolvedKs = file(releaseKeyStorePath).canonicalFile
+            if (releaseKeyStorePath || requireProdSigning) {
+                if (!releaseKeyStorePath) {
+                    throw new GradleException("Production signing was explicitly requested (FISHBOWL_REQUIRE_PRODUCTION_SIGNING), but FISHBOWL_RELEASE_KEYSTORE_PATH is missing. Refusing fallback to public testkey_untrusted.jks!")
+                }
+                def ksCandidate = file(releaseKeyStorePath)
+                if (!ksCandidate.exists() || !ksCandidate.isFile()) {
+                    throw new GradleException("FISHBOWL_RELEASE_KEYSTORE_PATH points to a missing or non-file keystore (${releaseKeyStorePath}). Refusing fallback to public testkey_untrusted.jks!")
+                }
+                def resolvedKs = ksCandidate.canonicalFile
                 def bannedTestKey = file('testkey_untrusted.jks').canonicalFile
                 if (resolvedKs == bannedTestKey || resolvedKs.name.equalsIgnoreCase('testkey_untrusted.jks')) {
                     throw new GradleException("Refusing to sign release build with public testkey_untrusted.jks!")
                 }
-                def relAlias = System.getenv("FISHBOWL_RELEASE_KEY_ALIAS") ?: (project.findProperty("FISHBOWL_RELEASE_KEY_ALIAS") ?: '')
-                def relStorePw = System.getenv("FISHBOWL_RELEASE_STORE_PASSWORD") ?: (project.findProperty("FISHBOWL_RELEASE_STORE_PASSWORD") ?: '')
-                def relKeyPw = System.getenv("FISHBOWL_RELEASE_KEY_PASSWORD") ?: (project.findProperty("FISHBOWL_RELEASE_KEY_PASSWORD") ?: '')
+                def relAlias = (System.getenv("FISHBOWL_RELEASE_KEY_ALIAS") ?: (project.findProperty("FISHBOWL_RELEASE_KEY_ALIAS") ?: '')).toString().trim()
+                def relStorePw = (System.getenv("FISHBOWL_RELEASE_STORE_PASSWORD") ?: (project.findProperty("FISHBOWL_RELEASE_STORE_PASSWORD") ?: '')).toString()
+                def relKeyPw = (System.getenv("FISHBOWL_RELEASE_KEY_PASSWORD") ?: (project.findProperty("FISHBOWL_RELEASE_KEY_PASSWORD") ?: '')).toString()
                 if (!relAlias || !relStorePw || !relKeyPw) {
-                    throw new GradleException("FISHBOWL_RELEASE_KEY_ALIAS, FISHBOWL_RELEASE_STORE_PASSWORD, and FISHBOWL_RELEASE_KEY_PASSWORD must all be configured when FISHBOWL_RELEASE_KEYSTORE_PATH is set.")
+                    throw new GradleException("FISHBOWL_RELEASE_KEY_ALIAS, FISHBOWL_RELEASE_STORE_PASSWORD, and FISHBOWL_RELEASE_KEY_PASSWORD must all be configured when production signing is requested. Refusing fallback to public testkey_untrusted.jks!")
                 }
                 storeFile resolvedKs
                 keyAlias relAlias

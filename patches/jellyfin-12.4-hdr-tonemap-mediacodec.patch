@@ -1,0 +1,68 @@
+diff --git a/MediaBrowser.Controller/MediaEncoding/EncodingHelper.cs b/MediaBrowser.Controller/MediaEncoding/EncodingHelper.cs
+index 0278fca..3d11545 100644
+--- a/MediaBrowser.Controller/MediaEncoding/EncodingHelper.cs
++++ b/MediaBrowser.Controller/MediaEncoding/EncodingHelper.cs
+@@ -224,7 +224,8 @@ namespace MediaBrowser.Controller.MediaEncoding
+                     var codec = hwEncoder + "_mediacodec";
+                     return encodingOptions.EnableHardwareEncoding
+                         && (hwEncoder is "h264" or "hevc")
+-                        && CanUseFishbowlMediaCodec(state)
++                        && (CanUseFishbowlMediaCodec(state)
++                            || CanUseFishbowlMediaCodecHdrTonemapEncode(state, hwEncoder))
+                         && state.OutputVideoBitrate is > 0
+                         && IsFishbowlCodecVerified(codec, "FISHBOWL_MEDIACODEC_ENCODERS")
+                         && _mediaEncoder.SupportsEncoder(codec)
+@@ -272,6 +273,31 @@ namespace MediaBrowser.Controller.MediaEncoding
+                && (state.VideoStream.ReferenceFrameRate ?? 60) <= 60
+                && state.MediaSource.Video3DFormat is null;
+ 
++        // Opt-in HDR-to-SDR encode path: SW 10-bit HEVC decode + CPU tonemapx + h264_mediacodec encode.
++        // Explicitly allowlists HDR10/HDR10+/HLG and Dolby Vision profiles with a compatible base layer.
++        // Excludes Dolby Vision Profile 5 (VideoRangeType.DOVI, where reshaping forces yuv420p),
++        // DOVIInvalid, and Unknown. Never uses OpenCL.
++        private bool CanUseFishbowlMediaCodecHdrTonemapEncode(EncodingJobInfo state, string hwEncoder)
++            => string.Equals(Environment.GetEnvironmentVariable("FISHBOWL_MEDIACODEC_HDR_TONEMAP_ENC"), "1", StringComparison.Ordinal)
++               && string.Equals(hwEncoder, "h264", StringComparison.Ordinal)
++               && state.VideoType == VideoType.VideoFile
++               && state.VideoStream is { IsInterlaced: false, Width: > 0 and <= 1920, Height: > 0 and <= 1080 }
++               && state.VideoStream.VideoRange == VideoRange.HDR
++               && state.VideoStream.VideoRangeType is VideoRangeType.HDR10
++                   or VideoRangeType.HDR10Plus
++                   or VideoRangeType.HLG
++                   or VideoRangeType.DOVIWithHDR10
++                   or VideoRangeType.DOVIWithHDR10Plus
++                   or VideoRangeType.DOVIWithHLG
++                   or VideoRangeType.DOVIWithEL
++                   or VideoRangeType.DOVIWithELHDR10Plus
++               && (string.Equals(state.VideoStream.Codec, "hevc", StringComparison.OrdinalIgnoreCase)
++                   || string.Equals(state.VideoStream.Codec, "h265", StringComparison.OrdinalIgnoreCase))
++               && GetVideoColorBitDepth(state) >= 10
++               && _mediaEncoder.SupportsFilter("tonemapx")
++               && (state.VideoStream.ReferenceFrameRate ?? 60) <= 60
++               && state.MediaSource.Video3DFormat is null;
++
+         private string GetMjpegEncoder(EncodingJobInfo state, EncodingOptions encodingOptions)
+         {
+             if (state.VideoType == VideoType.VideoFile)
+@@ -4059,6 +4085,10 @@ namespace MediaBrowser.Controller.MediaEncoding
+                 var subPreProcFilters = GetGraphicalSubPreProcessFilters(swpInW, swpInH, subW, subH, reqW, reqH, reqMaxW, reqMaxH);
+                 subFilters.Add(subPreProcFilters);
+                 overlayFilters.Add("overlay=eof_action=pass:repeatlast=0");
++                if (vidEncoder.EndsWith("_mediacodec", StringComparison.Ordinal))
++                {
++                    overlayFilters.Add("format=nv12");
++                }
+             }
+ 
+             return (mainFilters, subFilters, overlayFilters);
+@@ -6574,7 +6604,9 @@ namespace MediaBrowser.Controller.MediaEncoding
+                 var codec = videoStream.Codec?.ToLowerInvariant();
+                 codec = codec == "h265" ? "hevc" : codec;
+                 if (codec is not ("h264" or "hevc" or "vp9" or "av1")
+-                    || !IsFishbowlCodecVerified(codec + "_mediacodec", "FISHBOWL_MEDIACODEC_DECODERS"))
++                    || !IsFishbowlCodecVerified(codec + "_mediacodec", "FISHBOWL_MEDIACODEC_DECODERS")
++                    || (options.HardwareDecodingCodecs is not null
++                        && !options.HardwareDecodingCodecs.Contains(codec, StringComparer.OrdinalIgnoreCase)))
+                 {
+                     return null;
+                 }

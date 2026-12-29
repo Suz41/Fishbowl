@@ -512,6 +512,14 @@ public final class TranscodeLogTracker {
         DiagnosticHistory.put(obj, "hlsTimeSec", emptyToNull(hlsTime));
         DiagnosticHistory.put(obj, "hlsPlaylistId", emptyToNull(playlistId));
         DiagnosticHistory.put(obj, "isSeekOrResume", !inputSeek.isEmpty());
+        String tonemapFilter = detectTonemapFilter(afterInput);
+        if (!tonemapFilter.isEmpty()) {
+            DiagnosticHistory.put(obj, "usesTonemap", true);
+            DiagnosticHistory.put(obj, "tonemapFilter", tonemapFilter);
+        }
+        if (detectSubtitleBurnIn(afterInput)) {
+            DiagnosticHistory.put(obj, "usesSubtitleBurnIn", true);
+        }
         if (!startNumber.isEmpty()) {
             try { DiagnosticHistory.put(obj, "startNumber", Integer.parseInt(startNumber)); }
             catch (NumberFormatException ignored) {}
@@ -999,6 +1007,38 @@ public final class TranscodeLogTracker {
         return "";
     }
 
+    private static final Pattern FILTER_TONEMAP_EQ = Pattern.compile("(?<![a-z0-9_])tonemap=");
+    private static final Pattern FILTER_SUB_BURN = Pattern.compile("(?<![a-z0-9_])(subtitles|ass)=");
+
+    static String detectTonemapFilter(String afterInput) {
+        if (afterInput == null || afterInput.isEmpty()) return "";
+        String filterArg = extractFirstQuotedFlag(afterInput, "-vf", "-filter:v", "-filter_complex");
+        if (filterArg.isEmpty()) return "";
+        String scope = filterArg.toLowerCase(Locale.US);
+        if (scope.contains("tonemap_opencl")) return "tonemap_opencl";
+        if (scope.contains("tonemapx")) return "tonemapx";
+        if (scope.contains("tonemap_vaapi")) return "tonemap_vaapi";
+        if (FILTER_TONEMAP_EQ.matcher(scope).find()) return "tonemap";
+        return "";
+    }
+
+    static boolean detectSubtitleBurnIn(String afterInput) {
+        if (afterInput == null || afterInput.isEmpty()) return false;
+        String filterArg = extractFirstQuotedFlag(afterInput, "-vf", "-filter:v", "-filter_complex");
+        if (filterArg.isEmpty()) return false;
+        String scope = filterArg.toLowerCase(Locale.US);
+        return FILTER_SUB_BURN.matcher(scope).find()
+                || (scope.contains("overlay") && scope.contains("[0:s:"));
+    }
+
+    private static String extractFirstQuotedFlag(String cmdLine, String... flags) {
+        for (String flag : flags) {
+            String val = extractQuotedFlag(cmdLine, flag);
+            if (!val.isEmpty()) return val;
+        }
+        return "";
+    }
+
     private static boolean containsFatalFfmpegError(String tail) {
         String lower = tail.toLowerCase(Locale.ROOT);
         return lower.contains("conversion failed")
@@ -1011,6 +1051,19 @@ public final class TranscodeLogTracker {
                 || lower.contains("no output frames")
                 || lower.contains("configure failed")
                 || lower.contains("error while opening")
+                || lower.contains("error reinitializing filters")
+                || lower.contains("failed to inject frame into filter network")
+                || lower.contains("no such filter")
+                || lower.contains("impossible to convert between the formats")
+                || lower.contains("invalid pixel format")
+                || lower.contains("insufficient resources")
+                || lower.contains("omx_errorinsufficientresources")
+                || lower.contains("no free buffer")
+                || lower.contains("resource exhausted")
+                || lower.contains("max supported instances")
+                || lower.contains("codec2: no memory")
+                || ((lower.contains("tonemapx") || lower.contains("tonemap_opencl") || lower.contains("tonemap"))
+                    && (lower.contains("error") || lower.contains("failed") || lower.contains("invalid")))
                 || lower.contains("-542398533")
                 || (lower.contains("mediacodec") && lower.contains("invalid argument"));
     }

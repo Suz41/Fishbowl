@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Suz41/Fishbowl/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Suz41/Fishbowl/build.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="Build Status" /></a>
-  <a href="https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.1"><img src="https://img.shields.io/badge/Pre--Release-v1.5.0--beta.1-00A4DC?style=flat-square" alt="v1.5.0-beta.1 Pre-Release" /></a>
+  <a href="https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.2"><img src="https://img.shields.io/badge/Pre--Release-v1.5.0--beta.2-00A4DC?style=flat-square" alt="v1.5.0-beta.2 Pre-Release" /></a>
   <a href="https://jellyfin.org"><img src="https://img.shields.io/badge/Jellyfin-12.4.0-9B59B6?style=flat-square&logo=jellyfin&logoColor=white" alt="Jellyfin" /></a>
   <img src="https://img.shields.io/badge/Android-Target%20SDK%2035-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Target SDK 35" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-F1C40F?style=flat-square" alt="License" /></a>
@@ -49,13 +49,13 @@ Fishbowl turns an ARM64 Android phone or tablet into a self-contained local Jell
 
 ## Download
 
-**Latest Pre-Release:** **[Fishbowl v1.5.0-beta.1](https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.1)** (`versionCode 101500`)
+**Latest Pre-Release:** **[Fishbowl v1.5.0-beta.2](https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.2)** (`versionCode 101501`)
 
 | Detail | Value |
 | :--- | :--- |
-| APK file | `Fishbowl-v1.5.0-beta.1-release-arm64-v8a.apk` |
-| File size | `122,233,365` bytes (`116.57 MiB` — 45% smaller than `v1.4.10-beta.2`) |
-| APK SHA-256 | `6861ae06d37bff0c5bbb32a7be01b4cd337f08ac2763ccc6cbddf9952f5c73b6` |
+| APK file | `Fishbowl-v1.5.0-beta.2-release-arm64-v8a.apk` |
+| File size / APK SHA-256 | See `release-checksums.sha256` on the [v1.5.0-beta.2 release page](https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.2) |
+| Previous pre-release | `v1.5.0-beta.1` (`versionCode 101500`, `122,233,365` B, SHA-256 `6861ae06d37bff0c5bbb32a7be01b4cd337f08ac2763ccc6cbddf9952f5c73b6`) |
 | Signing certificate | `CN=Fishbowl, OU=Release, O=Suz41` (4096-bit RSA, `SHA256withRSA`, `v1`/`v2`/`v3`) |
 | Cert SHA-256 | `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b` |
 | Cert SHA-1 | `5c2e8fc7ef01ed1521c29e7689a55cfaf449bd9b` |
@@ -71,11 +71,11 @@ sha256sum -c release-checksums.sha256
 ## Upgrading from Older Versions
 
 > [!IMPORTANT]
-> Releases up to `v1.4.10-beta.2` were signed with a shared public development key (`testkey_untrusted.jks`, universal ABIs, target API 28). Starting with `v1.5.0-beta.1`, Fishbowl uses a private production signing key (`arm64-v8a` only, target API 35). Updating in place over `<= v1.4.10-beta.2` fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, so a one-time reinstall is required.
+> Users on `v1.5.0-beta.1` can upgrade directly in place (same production signing key). Releases up to `v1.4.10-beta.2` were signed with a shared public development key (`testkey_untrusted.jks`, universal ABIs, target API 28), so updating in place from `<= v1.4.10-beta.2` fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` and requires a one-time reinstall.
 
 1. **Back up first:** In your existing Fishbowl app, open **Settings -> Backup & Restore** and export a manual backup ZIP to `/storage/emulated/0/FishbowlMedia/Backups`, `Downloads/FishBowl_Backups`, or a folder you choose via the file picker (do not rely on app-private auto-backups).
-2. **Uninstall the old version:** Your media files and external backup ZIPs stay untouched.
-3. **Verify and install:** Confirm the downloaded APK SHA-256 and certificate fingerprint above, then install `Fishbowl-v1.5.0-beta.1-release-arm64-v8a.apk`.
+2. **Uninstall the old version (`<= v1.4.10-beta.2` only):** Your media files and external backup ZIPs stay untouched.
+3. **Verify and install:** Confirm the downloaded APK SHA-256 and certificate fingerprint above, then install `Fishbowl-v1.5.0-beta.2-release-arm64-v8a.apk`.
 4. **Restore and sign in:** Open Fishbowl, let the bundled runtime extract, tap **RESTORE BACKUP** when detected (or select the ZIP from **Settings -> Backup & Restore**), wait for the server to come up, and sign into Jellyfin once if prompted. Your users, hashed passwords, libraries, plugins, settings, and watch history restore intact.
 
 Full signing audit and rotation details: [docs/apk-signing-security-audit.md](docs/apk-signing-security-audit.md).
@@ -135,11 +135,11 @@ Captured on **iQOO Z9x (`SM6450`, Android 16)** running **Fishbowl `v1.5.0-beta.
 
 ## Bundled Runtime
 
-The APK bundles a `split-components` `xz -7` offline runtime (`109,002,352` bytes compressed, `343,412,072` bytes uncompressed, `3,087` entries):
+The APK bundles a `split-components` `xz -7` offline runtime (`108,990,580` bytes compressed, `343,419,648` bytes uncompressed, `3,087` entries):
 
 | Component | Version | Notes |
 | :--- | :--- | :--- |
-| Jellyfin Server & Web | `12.4.0` | Compiled EF Core model, cached plugin discovery, MediaCodec backend |
+| Jellyfin Server & Web | `12.4.0` | Compiled EF Core model, cached plugin discovery, MediaCodec backend, opt-in HDR `tonemapx + h264_mediacodec` patch (**OFF by default**) |
 | .NET / ASP.NET Core | `10.0.16-2` | `linux-bionic-arm64` with CI-built portable `System.Net.NetworkInformation.dll` (zero Termux `resolv.conf` references) |
 | Jellyfin-FFmpeg | `8.1.3-2` | `Jellyfin-Fishbowl-8.1.3-2` with MediaCodec HLS patches (`--enable-gpl --enable-version3 --enable-jni --enable-mediacodec --enable-opencl`) |
 | SQLite | `3.55.0` | `libe_sqlite3.so` |
@@ -149,29 +149,25 @@ Archive breakdown:
 
 | Archive | Compressed | Uncompressed | Entries |
 | :--- | ---: | ---: | ---: |
-| `runtime-native.tar.xz` | `36.92 MB` | `135.26 MB` | `598` |
+| `runtime-native.tar.xz` | `36.92 MB` | `135.26 MB` | `258` |
 | `runtime-web.tar.xz` | `31.91 MB` | `57.74 MB` | `2,363` |
-| `runtime-dotnet.tar.xz` | `26.77 MB` | `103.76 MB` | `126` |
-| `runtime-jellyfin.tar.xz` | `13.39 MB` | `46.66 MB` | `126` |
+| `runtime-dotnet.tar.xz` | `26.77 MB` | `103.76 MB` | `340` |
+| `runtime-jellyfin.tar.xz` | `13.38 MB` | `46.67 MB` | `126` |
 
 Checksums live in [app/src/main/assets/runtime-bundle-manifest.json](app/src/main/assets/runtime-bundle-manifest.json) and [docs/runtime-compatibility-manifest.json](docs/runtime-compatibility-manifest.json).
 
 ---
 
-## Highlights in `v1.5.0-beta.1`
+## Highlights in `v1.5.0-beta.2`
 
-- Switched releases to a private `4096`-bit RSA production signing key and hardened release workflows to block public testkeys and pin the official certificate fingerprint.
-- Cut Release APK size from `~212.6 MB` (`v1.4.10-beta.2` universal) to `116.57 MiB` (`arm64-v8a` split, symbol stripping, resource shrinking, `xz -7`, runtime pruning).
-- Upgraded to Android `targetSdk 35` with `16 KiB`-aligned APK-packaged executables (`libdotnethost.so`, `libffmpeg.so`, `libffprobe.so`) and removed all `84` `NewApi` and `1` `MissingSuperCall` lint findings.
-- Replaced the hardcoded Termux `resolv.conf` lookup inside .NET with a reproducibly rebuilt portable `System.Net.NetworkInformation.dll` and live Android DNS detection.
-- Fixed the `.NET` smoke-check exit-code-1 failure during runtime reinstall, improved rollback safety, and eliminated setup/update overlay loops.
-- Fixed the 60-second timestamp snapback on Now Playing cards, notifications, and device details.
-- Simplified the UI: removed the global blue header bar, added a minimal single-line startup progress bar, consolidated multi-client Now Playing into one card with selector chips, simplified `BENCH` Summary (combined RAM + swap, deduplicated recent plays), colored granted permissions green, upgraded Accounts & Passwords cards, and unified About Fishbowl specs.
-- Improved playback reliability and accuracy: wired live transcode admission, PSI memory probing, adaptive live throttling, software-decode + hardware-encode fallback, cooldown HW recovery, accurate `SW` classification for `libx264`/`libx265`, correlated FFmpeg exit tracking, and cache trimming when backgrounded.
-- Hardened backups, Keystore encryption, atomic config writes, update verification, and WebView bridge security.
-- Fixed offline TV series details (seasons, episodes, and file sizes without starting the server).
+- **Incremental SHA-256 runtime component updates (`UPDATE BUNDLE`):** Reuses unchanged verified components on future updates while preserving full fresh `REINSTALL`, atomic swaps, smoke checks, and rollback.
+- **Persistent `INSTALL_BENCH` outside logcat:** Writes structured install timing records to `files/install_bench_history.jsonl` (20-entry ring buffer) and `DiagnosticHistory`.
+- **Fail-closed production signing:** Explicit production signing requests (`FISHBOWL_REQUIRE_PRODUCTION_SIGNING` / `-PrequireProductionSigning`) now fail closed instead of falling back to `testkey_untrusted.jks`.
+- **Memory-pressure & WebView hardening:** Releases notification poster bitmaps at `TRIM_MEMORY_RUNNING_CRITICAL`, trims diagnostics caches at `TRIM_MEMORY_BACKGROUND`, and completes `WebView.onDestroy()` cleanup with a `WeakReference` static bridge.
+- **Opt-in HDR `tonemapx + h264_mediacodec` patch (OFF by default):** Rebuilt only `runtime-jellyfin.tar.xz` (`patches/jellyfin-12.4-hdr-tonemap-mediacodec.patch`), excluding Dolby Vision Profile 5 (`DOVI`), `DOVIInvalid`, and `Unknown`, honoring `HardwareDecodingCodecs`, and keeping experimental mode fail-closed **OFF by default** (no UI toggle yet, zero OpenCL).
+- **Codec allowlist backfill, DNS & diagnostics accuracy:** Auto-populates empty `<HardwareDecodingCodecs>` allowlists, refreshes `resolv.conf` atomically on DNS changes, refines subtitle burn-in/tonemap telemetry, and confirms zero volume-forcing code across the repository.
 
-Full change history is in [CHANGELOG.md](CHANGELOG.md) and [docs/release-notes-v1.5.0-beta.1.md](docs/release-notes-v1.5.0-beta.1.md).
+Full change history is in [CHANGELOG.md](CHANGELOG.md), [docs/release-notes-v1.5.0-beta.2.md](docs/release-notes-v1.5.0-beta.2.md), and [docs/release-notes-v1.5.0-beta.1.md](docs/release-notes-v1.5.0-beta.1.md).
 
 ---
 
@@ -181,28 +177,33 @@ Measured on **iQOO Z9x (`I2219`, Qualcomm Snapdragon 6 Gen 1 / `SM6450`, Android
 
 | Metric | Result | Notes |
 | :--- | ---: | :--- |
-| Published Release APK (`arm64-v8a`) | `122,233,365 B` | `16 KiB` aligned (`7/7` native `.so`), `v1`/`v2`/`v3` signed |
-| Automated tests and lint | `52 suites / 402 tests` | `0` failures, `0` app lint errors |
-| Clean-break restore + first start | `18 s` | Offline runtime extract + backup restore to 4/4 `HTTP 200` |
-| Warm server restart | `9.11 s` | `7.41 s` best prior R8 measurement (`1.59 s` clean stop) |
-| Cold server start | `8.51–10.90 s` | `19.28 s` under low swap / high thermal load |
-| `/health` response latency | `5–28 ms` | `13.0–16.9 ms` average across runs |
-| Idle memory (app) | `27.7 MiB PSS` | `+20.9 MiB` SwapPss (settled idle) |
-| Direct Play (`1x` / `3x`) | `206 OK` | Simultaneous HTTP byte ranges |
-| H.264 HW transcode (MPEG-TS / fMP4) | `2.53–2.78x / 2.90x` | `1920x872`, MediaCodec async |
-| Concurrent Direct Play + HW transcode | `2.79x` | No slowdown vs single HW stream |
-| Audio-only Direct Stream | `7.88x` | Video copy + AAC/AC3 audio transcode |
-| HEVC HW transcode (MPEG-TS) | `2.45x` | `h264_mediacodec` to `hevc_mediacodec` |
-| Hybrid SW decode + HW encode | `3.77x` | MediaCodec async encode |
-| Hybrid HW decode + SW encode / Full SW | `2.13x / 2.81x` | `libx264 veryfast` |
+| Published Release APK (`arm64-v8a`) | See `release-checksums.sha256` | `16 KiB` aligned (`7/7` native `.so`), `v1`/`v2`/`v3` signed (`v1.5.0-beta.2` RC build: `122,227,980 B`) |
+| Automated tests & `EncodingHelperTests` | `54 suites / 410 tests` | Full Phase 4 suite + `54/54` post-incremental targeted + `30/30` Jellyfin `EncodingHelperTests` |
+| `v1.5.0-beta.2` `REINSTALL` (Thermal 4) | `58.2 s` ready | `workers=1`, `totalMs=30958`, `extractMs=30444`, `smokeMs=415`, `swapMs=63`, 4/4 `componentDigests` matched |
+| `v1.5.0-beta.2` idle / endpoints | `41.3 MiB PSS` | `+7.4 MiB` SwapPss (`HOME`), `/health` `12.0 ms`, `16/16` concurrent HTTP burst in `184 ms` |
+| `tonemapx + h264_mediacodec` (30s HDR-DV, FFmpeg probe) | `1.07x` (`26 fps`) | vs `0.342x` `libx264` @ Thermal 4 (`-64.1%` CPU, `-51.0%` RSS, `SSIM 0.9921`, `PSNR 49.45 dB`) |
+| Synthetic HDR10 / HLG (FFmpeg probe) | `SSIM 0.9957 / 0.9963` | `YAVG 95.47 vs 95.48` (HDR10), `110.50 vs 110.51` (HLG), `tv bt709` |
+| Audio copy / transcode (FFmpeg probe) | `4.3x / 9.5x` | `eac3 5.1` copy verbatim; `eac3 -> aac 5.1` `4.3x`, `aac 2.0` `9.5x`, `ac3 5.1` decode OK |
+| Clean-break restore (`v1.5.0-beta.1` baseline) | `18 s` | Offline runtime extract + backup restore to 4/4 `HTTP 200` |
+| Warm server restart (`v1.5.0-beta.1` baseline) | `9.11 s` | `7.41 s` best prior R8 measurement (`1.59 s` clean stop) |
+| Direct Play / H.264 HW TS / fMP4 (`v1.5.0-beta.1`) | `206 OK / 2.53–2.78x / 2.90x` | MediaCodec async (`1920x872`), HEVC HW `2.45x`, SW dec + HW enc `3.77x` |
 
 ---
 
 ## Known Limitations
 
-- **Single tested SoC so far:** Physically tested on Qualcomm `SM6450` (Android 16 / API 36). MediaTek, Exynos, Tensor, Unisoc, Kirin, Android 7–15 physical devices, and real `16 KiB` kernel hardware have not yet been tested.
-- **Memory limits on 3–4 GB phones:** Dual concurrent 1080p hardware transcodes, 1080p Dolby Vision/HDR10 software tone mapping (`0.447x`), or heavy foreground apps filling zram can trigger Android low-memory kills (the foreground service auto-recovers in `9–11 s`, though LMK kills cannot be completely eliminated on low-RAM phones).
-- **Pending long-term testing:** Multi-hour continuous endurance runs (30–60 min HW, 2h mixed, 8–72h idle), fresh airplane-mode wipe testing on primary hardware, live Wi-Fi-to-cellular handoff, and repeating a 3-client concurrent transcode run on `v1.5.0-beta.1` are still pending.
+### Untested on `v1.5.0-beta.2` (Device / Environment Constraints)
+- **On-device delta single-component swap:** All 4 installed component digests match the current bundle (unit-tested in `Beta2StabilizationTest`).
+- **Real-client UI HDR playback (opt-in OFF vs ON):** Not executed interactively during freeze (`bt_a2dp` connected with audio controls left untouched); `exp_hdr_tonemap_enc_enabled` defaults **OFF** with no UI toggle yet.
+- **Dolby Vision Profile 5 & HDR10+ real media samples:** No samples available on device (DV Profile 5 / `DOVIInvalid` exclusion is unit-tested in `EncodingHelperTests`).
+- **Live automatic HW->SW fallback & cooldown restoration during playback:** Unit-tested; no live MediaCodec failure reproducer triggered during freeze.
+- **Concurrent multi-client video transcoding:** HTTP burst (`16/16` in `184 ms`) verified; dual/multi-client video UI playback untested.
+- **Screen-off (`KEYCODE_SLEEP`) hosting & live Wi-Fi-to-cellular DNS switch on `v1.5.0-beta.2`:** No Wi-Fi AP connected during validation (`wlan0: NO-CARRIER`).
+
+### Platform & Deferred Limitations
+- **Single tested SoC so far:** Physically tested on Qualcomm `SM6450` (Android 16 / API 36, `3.39 GiB` usable RAM). MediaTek, Exynos, Tensor, Unisoc, Kirin, Android 7–15 physical devices, and real `16 KiB` kernel hardware have not yet been tested.
+- **Memory limits on 3–4 GB phones:** Heavy foreground apps filling zram, dual concurrent 1080p hardware transcodes, or 1080p software HDR tone mapping can still trigger Android `lmkd` kills (even at `~36 MB` PSS on Vivo Android 16; `START_STICKY` + `CrashLoopGuard` auto-recovers).
+- **Deferred architecture items:** OpenCL under `untrusted_app` (blocked by Android 16 linker namespace isolation), separate `:web` WebView process, and multi-hour endurance soaks remain deferred.
 - **Third-party plugin log noise:** `Jellyfin.Plugin.PlaybackReporting` can log an `ArgumentOutOfRangeException` on playback stop when `User` is null; Fishbowl does not modify third-party plugins.
 - **Deferred features:** Custom IP/URL/QR connection settings were removed and deferred. Jellyfin's `/System/Info/Public` `LocalAddress` stays `127.0.0.1` under unmodified Jellyfin `NetworkManager`. Kotlin `2.4.21` / Robolectric `4.18.1` bumps are deferred past this beta.
 

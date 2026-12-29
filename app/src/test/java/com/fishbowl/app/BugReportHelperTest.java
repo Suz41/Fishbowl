@@ -25,8 +25,8 @@ public class BugReportHelperTest {
                 "I2219",
                 "16",
                 36,
-                "1.5.0-beta.1",
-                101500L,
+                "1.5.0-beta.2",
+                101501L,
                 "arm64-v8a"
         );
 
@@ -36,8 +36,8 @@ public class BugReportHelperTest {
         Assert.assertTrue(md.contains("- Model: I2219"));
         Assert.assertTrue(md.contains("- Android Version: 16"));
         Assert.assertTrue(md.contains("- API Level: 36"));
-        Assert.assertTrue(md.contains("- Fishbowl Version: 1.5.0-beta.1"));
-        Assert.assertTrue(md.contains("- Version Code: 101500"));
+        Assert.assertTrue(md.contains("- Fishbowl Version: 1.5.0-beta.2"));
+        Assert.assertTrue(md.contains("- Version Code: 101501"));
         Assert.assertTrue(md.contains("- Architecture: arm64-v8a"));
     }
 
@@ -110,8 +110,8 @@ public class BugReportHelperTest {
                 "VirtualDevice",
                 "15",
                 35,
-                "1.5.0-beta.1",
-                101500L,
+                "1.5.0-beta.2",
+                101501L,
                 "unknown"
         );
         String md = BugReportHelper.formatDeviceInfoMarkdown(info);
