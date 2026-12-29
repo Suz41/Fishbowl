@@ -5,7 +5,7 @@ Versioning follows `app/build.gradle` (`v1.5.0-beta.2`, `versionCode 101501`). R
 
 ## v1.5.0-beta.2 (2026-12-29) — Stabilization Pre-Release
 
-Published via `Release Bot` at [Fishbowl v1.5.0-beta.2](https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.2) (`versionCode 101501`, signed with production certificate SHA-256 `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b`; see `release-checksums.sha256` on the release page for the CI-published APK size and SHA-256). Full notes: [docs/release-notes-v1.5.0-beta.2.md](docs/release-notes-v1.5.0-beta.2.md).
+Published via `Release Bot` at [Fishbowl v1.5.0-beta.2](https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.2) (`versionCode 101501`, commit `7ddbdbce91b7c84a7d228d7224dc1a8788bce0ab`, `Release Bot 52484177099`, `Fishbowl-v1.5.0-beta.2-release-arm64-v8a.apk` `122,228,472` B / `116.57 MiB`, SHA-256 `0a0ac3063a4915df12adc1d8129cfad1f2ad5d033d834e79dbcd8fce32e92c18`, production cert SHA-256 `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b`). Full notes: [docs/release-notes-v1.5.0-beta.2.md](docs/release-notes-v1.5.0-beta.2.md).
 
 ### Added & Fixed
 - **Incremental SHA-256 runtime component updates (`StagedInstall.kt`, `JellyfinBootstrapper.java`, `JellyfinController.java`, `AboutScreen.kt`):** Added `UPDATE BUNDLE` delta planning (`resolveIncrementalPlan()`, `isComponentAnchorHealthy()`, `reuseComponentFromLive()`, verified `tryHardlink()` fallback to byte copy) across disjoint `native`/`dotnet`/`jellyfin`/`web` archives, while keeping full `REINSTALL`, atomic swaps, smoke checks, `PENDING_VERIFICATION`, rollback, and `Archives.PosixOps` unchanged.

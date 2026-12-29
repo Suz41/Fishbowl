@@ -54,7 +54,9 @@ Fishbowl turns an ARM64 Android phone or tablet into a self-contained local Jell
 | Detail | Value |
 | :--- | :--- |
 | APK file | `Fishbowl-v1.5.0-beta.2-release-arm64-v8a.apk` |
-| File size / APK SHA-256 | See `release-checksums.sha256` on the [v1.5.0-beta.2 release page](https://github.com/Suz41/Fishbowl/releases/tag/v1.5.0-beta.2) |
+| File size | `122,228,472` bytes (`116.57 MiB`) |
+| APK SHA-256 | `0a0ac3063a4915df12adc1d8129cfad1f2ad5d033d834e79dbcd8fce32e92c18` |
+| Release build | Commit `7ddbdbce` (`Release Bot` [`52484177099`](https://github.com/Suz41/Fishbowl/actions/runs/52484177099)) |
 | Previous pre-release | `v1.5.0-beta.1` (`versionCode 101500`, `122,233,365` B, SHA-256 `6861ae06d37bff0c5bbb32a7be01b4cd337f08ac2763ccc6cbddf9952f5c73b6`) |
 | Signing certificate | `CN=Fishbowl, OU=Release, O=Suz41` (4096-bit RSA, `SHA256withRSA`, `v1`/`v2`/`v3`) |
 | Cert SHA-256 | `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b` |
@@ -177,7 +179,7 @@ Measured on **iQOO Z9x (`I2219`, Qualcomm Snapdragon 6 Gen 1 / `SM6450`, Android
 
 | Metric | Result | Notes |
 | :--- | ---: | :--- |
-| Published Release APK (`arm64-v8a`) | See `release-checksums.sha256` | `16 KiB` aligned (`7/7` native `.so`), `v1`/`v2`/`v3` signed (`v1.5.0-beta.2` RC build: `122,227,980 B`) |
+| Published Release APK (`arm64-v8a`) | `122,228,472 B` | `116.57 MiB`, `16 KiB` aligned (`zipalign -P 16`), `v1`/`v2`/`v3` signed |
 | Automated tests & `EncodingHelperTests` | `54 suites / 410 tests` | Full Phase 4 suite + `54/54` post-incremental targeted + `30/30` Jellyfin `EncodingHelperTests` |
 | `v1.5.0-beta.2` `REINSTALL` (Thermal 4) | `58.2 s` ready | `workers=1`, `totalMs=30958`, `extractMs=30444`, `smokeMs=415`, `swapMs=63`, 4/4 `componentDigests` matched |
 | `v1.5.0-beta.2` idle / endpoints | `41.3 MiB PSS` | `+7.4 MiB` SwapPss (`HOME`), `/health` `12.0 ms`, `16/16` concurrent HTTP burst in `184 ms` |

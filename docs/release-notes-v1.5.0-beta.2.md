@@ -6,7 +6,10 @@
 | :--- | :--- |
 | Version | `1.5.0-beta.2` (`versionCode 101501`) |
 | APK Asset | `Fishbowl-v1.5.0-beta.2-release-arm64-v8a.apk` |
-| File Size / APK SHA-256 | See `release-checksums.sha256` on the GitHub Release page |
+| File Size | `122,228,472` bytes (`116.57 MiB`) |
+| APK SHA-256 | `0a0ac3063a4915df12adc1d8129cfad1f2ad5d033d834e79dbcd8fce32e92c18` |
+| Commit SHA | `7ddbdbce91b7c84a7d228d7224dc1a8788bce0ab` |
+| Release Workflow | [`Release Bot` `52484177099`](https://github.com/Suz41/Fishbowl/actions/runs/52484177099) |
 | Previous Pre-Release | `v1.5.0-beta.1` (`versionCode 101500`, `122,233,365` B, SHA-256 `6861ae06d37bff0c5bbb32a7be01b4cd337f08ac2763ccc6cbddf9952f5c73b6`) |
 | Signing Certificate | `CN=Fishbowl, OU=Release, O=Suz41` (4096-bit RSA, `SHA256withRSA`, schemes `v1`/`v2`/`v3`) |
 | Cert SHA-256 | `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b` |
@@ -91,4 +94,12 @@
 sha256sum -c release-checksums.sha256
 ```
 
+```text
+0a0ac3063a4915df12adc1d8129cfad1f2ad5d033d834e79dbcd8fce32e92c18  Fishbowl-v1.5.0-beta.2-release-arm64-v8a.apk
+```
+
 Signing certificate SHA-256 must match `a5fafa824fb53276b71644129a6cdd76b56345b45493a0ad25d8327735ff350b` (never `b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1`).
+
+**Published Verification:** `apksigner verify` (Build Tools `36.0.0`) passed (`v1=true`, `v2=true`, `v3=true`, `RSA 4096-bit`, cert SHA-1 `5c2e8fc7ef01ed1521c29e7689a55cfaf449bd9b`), `zipalign -c -P 16 4` exit `0`, `aapt2 dump badging` confirmed `com.fishbowl.app` `versionCode='101501'` `versionName='1.5.0-beta.2'` `targetSdkVersion='35'` `arm64-v8a`.
+
+**Full Changelog:** https://github.com/Suz41/Fishbowl/compare/v1.5.0-beta.1...v1.5.0-beta.2
