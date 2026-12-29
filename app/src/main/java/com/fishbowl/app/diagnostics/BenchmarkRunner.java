@@ -228,8 +228,14 @@ public final class BenchmarkRunner {
                     "-benchmark", "-progress", "pipe:1", "-nostats",
                     "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
                     "-t", "3", "-c:v", encoder));
-            if ("libx264".equals(encoder)) args.addAll(Arrays.asList("-preset", "veryfast"));
-            args.addAll(Arrays.asList("-b:v", "2M", "-pix_fmt", "yuv420p", "-an", "-f", "null", "-"));
+            if ("libx264".equals(encoder)) {
+                args.addAll(Arrays.asList("-preset", "veryfast", "-b:v", "2M", "-pix_fmt", "yuv420p"));
+            } else if (encoder.endsWith("_mediacodec")) {
+                args.addAll(Arrays.asList("-ndk_codec", "1", "-ndk_async", "1", "-b:v", "2M", "-pix_fmt", "nv12"));
+            } else {
+                args.addAll(Arrays.asList("-b:v", "2M", "-pix_fmt", "yuv420p"));
+            }
+            args.addAll(Arrays.asList("-an", "-f", "null", "-"));
             Result result = execute(app, args, 30_000L);
             Double frames = lastNumber(result.output, "frame");
             if ("completed".equals(result.status) && (frames == null || frames < 90)) {
@@ -453,9 +459,13 @@ public final class BenchmarkRunner {
 
     static List<String> decoderArguments(String decoder, File file) {
         // -c:v BEFORE -i selects the input decoder. Null output is not re-encoded to H.264.
-        return Arrays.asList("-hide_banner", "-nostdin", "-xerror", "-benchmark",
-                "-progress", "pipe:1", "-nostats", "-threads", "2", "-c:v", decoder,
-                "-i", file.getAbsolutePath(), "-map", "0:v:0", "-an", "-sn", "-f", "null", "-");
+        List<String> args = new ArrayList<>(Arrays.asList("-hide_banner", "-nostdin", "-xerror", "-benchmark",
+                "-progress", "pipe:1", "-nostats", "-threads", "2", "-c:v", decoder));
+        if (decoder != null && decoder.endsWith("_mediacodec")) {
+            args.addAll(Arrays.asList("-ndk_codec", "1"));
+        }
+        args.addAll(Arrays.asList("-i", file.getAbsolutePath(), "-map", "0:v:0", "-an", "-sn", "-f", "null", "-"));
+        return args;
     }
 
     private static JSONObject decodeEntry(String runId, String codec, String type, Context app) {

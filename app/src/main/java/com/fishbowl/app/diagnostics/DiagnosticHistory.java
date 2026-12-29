@@ -553,7 +553,7 @@ public final class DiagnosticHistory {
                 if (procName.contains(":sandboxed_process")) {
                     bumpLifetimeCounter(app, "webviewSandboxedExits");
                 } else if (exitReasonCode == ApplicationExitInfo.REASON_LOW_MEMORY) {
-                    if (isServerForegroundImportance(exit.getImportance())) {
+                    if (exit.getImportance() <= 0 || isServerForegroundImportance(exit.getImportance())) {
                         bumpLifetimeCounter(app, "serverLmk");
                     } else {
                         bumpLifetimeCounter(app, "cachedEvictions");
@@ -1057,7 +1057,7 @@ public final class DiagnosticHistory {
             }
 
             // Health & uptime & power/memory averages
-            int hOk = 0, hTot = 0, idleN = 0, playN = 0, scrOnN = 0, scrOffN = 0, chgOnN = 0, chgOffN = 0;
+            int hOk = 0, hTot = 0, hLatN = 0, idleN = 0, playN = 0, scrOnN = 0, scrOffN = 0, chgOnN = 0, chgOffN = 0;
             double hSum = 0, idleCpu = 0, playCpu = 0, scrOnCpu = 0, scrOffCpu = 0, pssSum = 0, swapSum = 0, peakTemp = -1;
             int pssN = 0, swapN = 0;
             long maxUptime = 0L;
@@ -1071,6 +1071,7 @@ public final class DiagnosticHistory {
                 } else if (s.has("healthProbeError")) hTot++;
                 if (s.has("healthLatencyMs") && !s.isNull("healthLatencyMs")) {
                     hSum += s.optDouble("healthLatencyMs");
+                    hLatN++;
                 }
                 maxUptime = Math.max(maxUptime, s.optLong("uptimeSeconds", 0L));
                 JSONObject jf = s.optJSONObject("jellyfinProcess");
@@ -1104,13 +1105,15 @@ public final class DiagnosticHistory {
 
             if (hTot > 0) {
                 double pct = hOk * 100.0 / hTot;
-                double avgMs = hSum / hTot;
+                double avgMs = hLatN > 0 ? (hSum / hLatN) : 0.0;
                 String pctStr = (hOk == hTot) ? "100%"
                         : String.format(java.util.Locale.US, "%.1f%%", Math.floor(pct * 10.0) / 10.0);
+                String avgPart = hLatN > 0
+                        ? String.format(java.util.Locale.US, "Average response %.0f ms", avgMs)
+                        : "Average response n/a";
                 healthRows.add(new MetricRow("Health Checks",
                         String.format(java.util.Locale.US, "%d / %d OK (%s)", hOk, hTot, pctStr),
-                        String.format(java.util.Locale.US, "Average response %.0f ms · Max uptime %s",
-                                avgMs, formatDurationShort(maxUptime * 1000L)),
+                        avgPart + " · Max uptime " + formatDurationShort(maxUptime * 1000L),
                         pct >= 99.0 ? 1 : 2));
             } else {
                 healthRows.add(new MetricRow("Health Checks", "Waiting",
@@ -1900,6 +1903,13 @@ public final class DiagnosticHistory {
             if (!br.isEmpty()) sb.append(' ').append(br);
         }
         if (!hls.isEmpty()) sb.append(" · hls ").append(hls).append('s');
+        if (e.optBoolean("usesTonemap", false)) {
+            String tm = nonEmpty(e, "tonemapFilter");
+            sb.append(" · ").append(tm.isEmpty() ? "tonemap" : tm);
+        }
+        if (e.optBoolean("usesSubtitleBurnIn", false)) {
+            sb.append(" · sub-burn");
+        }
         if (e.optBoolean("isSeekOrResume", false)) {
             sb.append(" · seek");
             if (e.has("startNumber") && !e.isNull("startNumber")) {
@@ -2213,8 +2223,9 @@ public final class DiagnosticHistory {
             if (e != null && "network_lost".equals(e.optString("type"))) netDrops++;
         }
         if (total > 0) {
-            sb.append(String.format(java.util.Locale.US, "Health OK: %d/%d (%.1f%%)",
-                    ok, total, ok * 100.0 / total));
+            String pctStr = (ok == total) ? "100%"
+                    : String.format(java.util.Locale.US, "%.1f%%", Math.floor((ok * 100.0 / total) * 10.0) / 10.0);
+            sb.append(String.format(java.util.Locale.US, "Health OK: %d/%d (%s)", ok, total, pctStr));
             if (!latencies.isEmpty()) {
                 java.util.Collections.sort(latencies);
                 double avg = 0.0;

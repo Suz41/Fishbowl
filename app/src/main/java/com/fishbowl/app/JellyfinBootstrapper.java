@@ -139,8 +139,8 @@ public class JellyfinBootstrapper {
     }
 
     /**
-     * Reinstalls the replaceable runtime via atomic staged extraction with rollback protection.
-     * Existing user media, databases (~/.local/share/jellyfin), and configs (~/.config/jellyfin) remain untouched.
+     * Full repair reinstall: extracts all bundled runtime components freshly with SHA-256
+     * verification, atomic swap, and rollback protection. Preserves user media, DB, and configs.
      */
     public static boolean reinstallRuntime(Context context, ProgressCallback callback) {
         synchronized (EXTRACT_LOCK) {
@@ -149,9 +149,46 @@ public class JellyfinBootstrapper {
             lastError = null;
             lastSmokeDiagnostics = null;
             if (callback != null) {
-                callback.onProgress("Preparing staged runtime reinstallation...", 0);
+                callback.onProgress("Preparing full staged runtime reinstallation...", 0);
             }
-            return performStagedInstallFromBundledAssets(context, callback, true);
+            return performStagedInstallFromBundledAssets(context, callback, true, false);
+        }
+    }
+
+    /**
+     * Incremental runtime update: reuses unchanged components whose SHA-256 matches the installed
+     * manifest (hardlink with copy fallback) and extracts only changed components. Falls back
+     * safely to full extraction when digests are missing or anchor checks fail.
+     */
+    public static boolean updateChangedRuntimeComponents(Context context, ProgressCallback callback) {
+        synchronized (EXTRACT_LOCK) {
+            AppPaths.init(context);
+            isInitializedCached = null;
+            lastError = null;
+            lastSmokeDiagnostics = null;
+            if (callback != null) {
+                callback.onProgress("Checking changed runtime components...", 0);
+            }
+            return performStagedInstallFromBundledAssets(context, callback, false, true);
+        }
+    }
+
+    /**
+     * Returns true when the APK bundles a split-component runtime whose combined SHA-256 differs
+     * from the installed manifest (e.g., an updated Jellyfin managed archive).
+     */
+    public static boolean hasBundledComponentUpdates(Context context) {
+        if (context == null) return false;
+        try {
+            RuntimeManifest installed = getInstalledRuntimeManifest();
+            if (installed == null || !"split-components".equals(installed.getLayout())) return false;
+            BundledRuntimeBundle bundle = Archives.readBundledRuntimeBundle(context);
+            if (bundle == null || !"split-components".equals(bundle.getLayout())) return false;
+            String installedDigest = installed.getArchiveSha256();
+            return installedDigest != null && !installedDigest.isEmpty()
+                    && !installedDigest.equalsIgnoreCase(bundle.combinedDigest());
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -161,6 +198,39 @@ public class JellyfinBootstrapper {
      * FishBowl starts with a fresh independent server instance under its own sandbox.
      * Users must reconfigure their Jellyfin server (add libraries, create accounts, etc.).
      */
+
+    private static volatile String lastResolvConfKey = "";
+
+    /**
+     * Atomically refreshes `$PREFIX/etc/resolv.conf` strictly from Android LinkProperties DNS
+     * servers (never hardcoded public DNS). Skips disk writes when path and content are unchanged.
+     */
+    public static boolean refreshResolvConf(Context context) {
+        try {
+            File prefixDir = AppPaths.getPrefixDir();
+            File etcDir = new File(prefixDir, "etc");
+            if (!etcDir.exists()) etcDir.mkdirs();
+            File resolvFile = new File(etcDir, "resolv.conf");
+            List<String> dnsServers = NetworkUtils.getAndroidDnsServers(context);
+            StringBuilder resolvSb = new StringBuilder("# Generated from Android LinkProperties\n");
+            for (String dns : dnsServers) {
+                if (dns != null && dns.matches("[0-9a-fA-F.:]+")) {
+                    resolvSb.append("nameserver ").append(dns).append('\n');
+                }
+            }
+            String content = resolvSb.toString();
+            String cacheKey = resolvFile.getAbsolutePath() + "\n" + content;
+            if (cacheKey.equals(lastResolvConfKey) && resolvFile.isFile()) {
+                return false;
+            }
+            InstallJournal.writeAtomically(resolvFile, content);
+            lastResolvConfKey = cacheKey;
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to refresh resolv.conf: " + e.getMessage());
+            return false;
+        }
+    }
 
     public static void ensureNetworkConfig(Context context) {
         try {
@@ -177,15 +247,7 @@ public class JellyfinBootstrapper {
 
             // Populate resolv.conf strictly from Android ConnectivityManager LinkProperties DNS servers
             // (never hardcoded public DNS). Empty comment-only file when offline.
-            File resolvFile = new File(etcDir, "resolv.conf");
-            List<String> dnsServers = NetworkUtils.getAndroidDnsServers(context);
-            StringBuilder resolvSb = new StringBuilder("# Generated from Android LinkProperties\n");
-            for (String dns : dnsServers) {
-                if (dns != null && dns.matches("[0-9a-fA-F.:]+")) {
-                    resolvSb.append("nameserver ").append(dns).append('\n');
-                }
-            }
-            InstallJournal.writeAtomically(resolvFile, resolvSb.toString());
+            refreshResolvConf(context);
 
             // Ensure CA Root certificate symlinks for OpenSSL and .NET SslStream
             File certPem = new File(AppPaths.getPrefixDir(), "etc/tls/cert.pem");
@@ -451,7 +513,36 @@ public class JellyfinBootstrapper {
         return workers;
     }
 
+    private static int readThermalStatus(Context context) {
+        if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) return pm.getCurrentThermalStatus();
+            } catch (Throwable ignored) {}
+        }
+        return -1;
+    }
+
+    private static long readAvailableRamBytes(Context context) {
+        if (context != null) {
+            try {
+                ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                    am.getMemoryInfo(mi);
+                    return mi.availMem;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return -1L;
+    }
+
     private static boolean performStagedInstallFromBundledAssets(Context context, ProgressCallback callback, boolean forceReplace) {
+        return performStagedInstallFromBundledAssets(context, callback, forceReplace, false);
+    }
+
+    private static boolean performStagedInstallFromBundledAssets(
+            Context context, ProgressCallback callback, boolean forceReplace, boolean allowIncremental) {
         PowerManager pm = context != null ? (PowerManager) context.getSystemService(Context.POWER_SERVICE) : null;
         PowerManager.WakeLock wakeLock = null;
         installCancelled.set(false);
@@ -505,12 +596,17 @@ public class JellyfinBootstrapper {
                     ));
                 }
                 int workers = resolveAdaptiveWorkers(context, bundle.getArchives().size());
-                installedLayoutLabel = "split-components/" + workers + "w";
+                int thermalNow = readThermalStatus(context);
+                long availRamNow = readAvailableRamBytes(context);
+                installedLayoutLabel = "split-components/" + (allowIncremental ? "inc/" : "full/") + workers + "w";
                 if (callback != null) {
-                    callback.onProgress("Unpacking offline runtime (" + bundle.getArchives().size() + " components)...", 8);
+                    callback.onProgress(allowIncremental
+                            ? "Updating changed runtime components..."
+                            : "Unpacking offline runtime (" + bundle.getArchives().size() + " components)...", 8);
                 }
                 Log.i(TAG, "Streaming bundled split-component offline runtime (" + bundle.getArchives().size()
-                        + " components, " + bundle.getTotalCompressedBytes() + " B, workers=" + workers + ")");
+                        + " components, " + bundle.getTotalCompressedBytes() + " B, workers=" + workers
+                        + ", incremental=" + allowIncremental + ")");
                 outcome = StagedInstall.installFromComponents(
                         context,
                         sources,
@@ -527,7 +623,10 @@ public class JellyfinBootstrapper {
                         stagePrefix -> patchJellyfin124VersionInDir(new File(stagePrefix, "lib/jellyfin")),
                         stagedCallback != null ? stagedCallback::onProgress : null,
                         () -> installCancelled.get(),
-                        true
+                        true,
+                        allowIncremental,
+                        thermalNow,
+                        availRamNow
                 );
             } else {
                 Pair<ArchiveFormat, List<String>> bundled = Archives.findBundledRuntimeParts(context);

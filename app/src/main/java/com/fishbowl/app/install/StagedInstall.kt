@@ -29,8 +29,11 @@ object StagedInstall {
     private const val CLEAN_MIN_REQUIRED_BYTES = 600L * 1024L * 1024L
     private const val UPGRADE_MIN_REQUIRED_BYTES = 850L * 1024L * 1024L
     private const val INITIALIZED_MARKER_FILE = ".jellyfin_initialized_v12.4.0"
+    private const val INSTALL_BENCH_HISTORY_FILE = "install_bench_history.jsonl"
+    private const val MAX_INSTALL_BENCH_RECORDS = 20
     private const val LOW_RAM_THRESHOLD_BYTES = 512L * 1024L * 1024L
     private const val MODERATE_RAM_THRESHOLD_BYTES = 900L * 1024L * 1024L
+    private val KNOWN_DISJOINT_COMPONENTS = setOf("native", "dotnet", "jellyfin", "web")
 
     private val transactionActive = AtomicBoolean(false)
 
@@ -194,9 +197,186 @@ object StagedInstall {
         }
     }
 
+    @JvmStatic
+    fun readInstallBenchHistory(filesDir: File): List<org.json.JSONObject> {
+        val f = File(filesDir, INSTALL_BENCH_HISTORY_FILE)
+        if (!f.isFile) return emptyList()
+        return runCatching {
+            f.readLines(Charsets.UTF_8)
+                .mapNotNull { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isEmpty()) null else runCatching { org.json.JSONObject(trimmed) }.getOrNull()
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistInstallBench(context: Context?, filesDir: File, record: org.json.JSONObject) {
+        runCatching {
+            val f = File(filesDir, INSTALL_BENCH_HISTORY_FILE)
+            val existing = if (f.isFile) {
+                f.readLines(Charsets.UTF_8).filter { it.isNotBlank() }
+            } else {
+                emptyList()
+            }
+            val updated = (existing + record.toString()).takeLast(MAX_INSTALL_BENCH_RECORDS)
+            InstallJournal.writeAtomically(f, updated.joinToString("\n", postfix = "\n"))
+        }
+        if (context != null) {
+            runCatching {
+                com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(context, record)
+            }
+        }
+    }
+
+    internal fun isComponentAnchorHealthy(compId: String, livePrefix: File): Boolean {
+        val anchors = when (compId) {
+            "native" -> listOf("lib/libe_sqlite3.so", "lib/libssl.so.3", "opt/jellyfin/bin/ffmpeg", "opt/jellyfin/bin/ffprobe")
+            "dotnet" -> listOf("lib/dotnet/dotnet")
+            "jellyfin" -> listOf("lib/jellyfin/jellyfin.dll", "lib/jellyfin/MediaBrowser.Controller.dll")
+            "web" -> listOf("lib/jellyfin/jellyfin-web/index.html")
+            else -> return false
+        }
+        return anchors.all { rel ->
+            val f = File(livePrefix, rel)
+            f.isFile && f.length() > 0L
+        }
+    }
+
+    internal fun resolveIncrementalPlan(
+        installed: RuntimeManifest?,
+        components: List<ComponentSource>,
+        livePrefix: File,
+        allowIncremental: Boolean
+    ): Pair<List<ComponentSource>, List<ComponentSource>> {
+        if (!allowIncremental
+            || installed == null
+            || installed.layout != "split-components"
+            || installed.componentDigests.isEmpty()
+            || !livePrefix.isDirectory
+            || !InstallJournal.isPrefixHealthy(livePrefix)
+        ) {
+            return emptyList<ComponentSource>() to components
+        }
+        val toReuse = ArrayList<ComponentSource>()
+        val toExtract = ArrayList<ComponentSource>()
+        for (comp in components) {
+            val expected = Archives.normalizeHexDigest(comp.expectedSha256)
+            val prev = installed.componentDigests[comp.id]
+            val canReuse = comp.id in KNOWN_DISJOINT_COMPONENTS
+                && expected.length == 64
+                && prev == expected
+                && isComponentAnchorHealthy(comp.id, livePrefix)
+            if (canReuse) {
+                toReuse.add(comp)
+            } else {
+                toExtract.add(comp)
+            }
+        }
+        return toReuse to toExtract
+    }
+
+    private fun isOwnedByComponent(compId: String, relPath: String): Boolean {
+        val rel = relPath.replace('\\', '/').trimStart('/')
+        return when (compId) {
+            "web" -> rel == "lib/jellyfin/jellyfin-web" || rel.startsWith("lib/jellyfin/jellyfin-web/")
+            "jellyfin" -> (rel == "lib/jellyfin" || rel.startsWith("lib/jellyfin/"))
+                && rel != "lib/jellyfin/jellyfin-web"
+                && !rel.startsWith("lib/jellyfin/jellyfin-web/")
+            "dotnet" -> rel == "lib/dotnet" || rel.startsWith("lib/dotnet/")
+            "native" -> rel != "lib/dotnet" && !rel.startsWith("lib/dotnet/")
+                && rel != "lib/jellyfin" && !rel.startsWith("lib/jellyfin/")
+            else -> false
+        }
+    }
+
+    private fun reuseComponentFromLive(
+        compId: String,
+        livePrefix: File,
+        stageDir: File,
+        posixOps: Archives.PosixOps
+    ): Int {
+        var count = 0
+        val startDirs: List<File> = when (compId) {
+            "web" -> listOf(File(livePrefix, "lib/jellyfin/jellyfin-web"))
+            "jellyfin" -> listOf(File(livePrefix, "lib/jellyfin"))
+            "dotnet" -> listOf(File(livePrefix, "lib/dotnet"))
+            "native" -> listOf(livePrefix)
+            else -> return 0
+        }
+        fun walk(src: File) {
+            val rel = src.relativeTo(livePrefix).path.replace('\\', '/')
+            if (rel.isNotEmpty() && !isOwnedByComponent(compId, rel)) {
+                // Allow descending through lib/ and lib/jellyfin/ only when needed to reach owned subtrees.
+                val needDescend = (compId == "native" && rel == "lib")
+                if (!needDescend) return
+            }
+            val dst = if (rel.isEmpty()) stageDir else File(stageDir, rel)
+            val linkTarget = tryReadlink(src.absolutePath)
+            if (linkTarget != null) {
+                dst.parentFile?.mkdirs()
+                if (dst.exists()) dst.delete()
+                posixOps.symlink(linkTarget, dst.absolutePath)
+                count++
+                return
+            }
+            if (src.isDirectory) {
+                if (!dst.exists() && !dst.mkdirs() && !dst.isDirectory) {
+                    throw java.io.IOException("Failed to create reused dir: ${dst.absolutePath}")
+                }
+                if (rel.isNotEmpty() && isOwnedByComponent(compId, rel)) count++
+                val children = src.listFiles() ?: return
+                for (child in children) {
+                    walk(child)
+                }
+                return
+            }
+            if (src.isFile && rel.isNotEmpty() && isOwnedByComponent(compId, rel)) {
+                dst.parentFile?.mkdirs()
+                if (dst.exists()) dst.delete()
+                if (!tryHardlink(src.absolutePath, dst.absolutePath)) {
+                    BufferedInputStream(src.inputStream(), 65536).use { inp ->
+                        BufferedOutputStream(FileOutputStream(dst), 65536).use { out ->
+                            inp.copyTo(out, 65536)
+                        }
+                    }
+                    if (src.canExecute()) {
+                        posixOps.chmod(dst.absolutePath, 493) // 0755
+                    }
+                }
+                count++
+            }
+        }
+        for (root in startDirs) {
+            if (!root.exists()) throw java.io.IOException("Missing live root for component $compId: ${root.absolutePath}")
+            walk(root)
+        }
+        return count
+    }
+
+    private fun tryHardlink(target: String, linkPath: String): Boolean {
+        return try {
+            android.system.Os.link(target, linkPath)
+            val dst = File(linkPath)
+            dst.isFile && dst.length() == File(target).length()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun tryReadlink(linkPath: String): String? {
+        return try {
+            android.system.Os.readlink(linkPath)?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /**
      * Installs from independent disjoint component TAR.XZ/TAR.GZ archives with per-component
      * SHA-256 verification and optional bounded parallel extraction.
+     * When [allowIncremental] is true, unchanged components whose SHA-256 matches the installed
+     * manifest and whose anchor files exist on disk are hardlinked (copy fallback) from the live
+     * prefix instead of re-decompressing. Full repair `REINSTALL` keeps [allowIncremental]=false.
      */
     @JvmStatic
     @JvmOverloads
@@ -216,7 +396,10 @@ object StagedInstall {
         postProcessor: StagePostProcessor? = null,
         callback: ProgressCallback? = null,
         isCancelled: (() -> Boolean)? = null,
-        keepBackupUntilReadinessVerified: Boolean = false
+        keepBackupUntilReadinessVerified: Boolean = false,
+        allowIncremental: Boolean = false,
+        thermalStatus: Int = -1,
+        availRamBytes: Long = -1L
     ): InstallOutcome {
         require(components.isNotEmpty()) { "Component archive list must not be empty" }
         if (context != null) {
@@ -226,18 +409,45 @@ object StagedInstall {
         val tx = beginTransaction(filesDir, runtimeVersion, minRequiredBytes, callback)
             ?: return InstallOutcome(false, lastBeginError.get() ?: "Preflight failed")
 
-        val safeWorkers = workers.coerceIn(1, minOf(4, components.size))
+        val installedBefore = if (allowIncremental) RuntimePackageStore.readInstalledManifest() else null
+        val (plannedReuse, plannedExtract) = resolveIncrementalPlan(installedBefore, components, tx.livePrefix, allowIncremental)
+        val extractList = ArrayList<ComponentSource>(plannedExtract)
+        val reusedIds = ArrayList<String>(plannedReuse.size)
+        var reusedEntriesCount = 0L
+        var reuseMs = 0L
+
         return try {
             if (!tx.stageDir.exists() && !tx.stageDir.mkdirs() && !tx.stageDir.isDirectory) {
                 throw java.io.IOException("Failed to create staging directory: ${tx.stageDir.absolutePath}")
             }
-            callback?.onProgress("Extracting $sourceType components ($safeWorkers worker${if (safeWorkers > 1) "s" else ""})...", 15)
+
+            if (plannedReuse.isNotEmpty()) {
+                callback?.onProgress("Reusing ${plannedReuse.size} unchanged component(s)...", 10)
+                val tReuse0 = System.nanoTime()
+                for (comp in plannedReuse) {
+                    if (isCancelled?.invoke() == true) {
+                        throw InterruptedIOException("Runtime installation cancelled")
+                    }
+                    try {
+                        val n = reuseComponentFromLive(comp.id, tx.livePrefix, tx.stageDir, posixOps)
+                        reusedEntriesCount += n.toLong()
+                        reusedIds.add(comp.id)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Incremental reuse failed for ${comp.id} (${t.message}); falling back to archive extraction.")
+                        extractList.add(comp)
+                    }
+                }
+                reuseMs = (System.nanoTime() - tReuse0) / 1_000_000L
+            }
+
+            val safeWorkers = if (extractList.isEmpty()) 1 else workers.coerceIn(1, minOf(4, extractList.size))
             val tExtract0 = System.nanoTime()
-            val totalEntries = AtomicLong(0L)
+            val totalEntries = AtomicLong(reusedEntriesCount)
             val totalBytesDone = AtomicLong(0L)
             val firstError = AtomicReference<Throwable?>(null)
             val progressLock = Any()
-            val compBytesMap = HashMap<String, Long>(components.size)
+            val compBytesMap = HashMap<String, Long>(extractList.size)
+            val extractCompBytes = extractList.sumOf { maxOf(0L, it.compressedBytes) }
             val totalCompBytes = if (compressedTotalBytes > 0L) compressedTotalBytes else components.sumOf { maxOf(0L, it.compressedBytes) }
 
             val runComponent: (ComponentSource) -> ExtractionResult = { comp ->
@@ -254,14 +464,14 @@ object StagedInstall {
                                 compBytesMap[comp.id] = bytesRead
                                 compBytesMap.values.sum()
                             }
-                            val pct = if (totalCompBytes > 0L) {
-                                (15 + ((sumBytes * 65L) / totalCompBytes).toInt()).coerceIn(15, 80)
+                            val pct = if (extractCompBytes > 0L) {
+                                (15 + ((sumBytes * 65L) / extractCompBytes).toInt()).coerceIn(15, 80)
                             } else {
                                 40
                             }
                             val mbDone = sumBytes / (1024L * 1024L)
-                            val mbTot = maxOf(mbDone, totalCompBytes / (1024L * 1024L))
-                            val label = if (totalCompBytes > 0L) {
+                            val mbTot = maxOf(mbDone, extractCompBytes / (1024L * 1024L))
+                            val label = if (extractCompBytes > 0L) {
                                 "Extracting ${comp.id} ($mbDone/$mbTot MB)..."
                             } else {
                                 "Extracting ${comp.id}..."
@@ -283,12 +493,19 @@ object StagedInstall {
                 }
             }
 
-            val orderedComponents = if (safeWorkers > 1) {
-                components.sortedByDescending { it.compressedBytes }
-            } else {
-                components
+            if (extractList.isNotEmpty()) {
+                val modePrefix = if (reusedIds.isNotEmpty()) "Updating" else "Extracting"
+                callback?.onProgress("$modePrefix ${extractList.size} component(s) ($safeWorkers worker${if (safeWorkers > 1) "s" else ""})...", 15)
             }
-            val formatExt = if (safeWorkers <= 1) {
+
+            val orderedComponents = if (safeWorkers > 1) {
+                extractList.sortedByDescending { it.compressedBytes }
+            } else {
+                extractList
+            }
+            val formatExt = if (orderedComponents.isEmpty()) {
+                installedBefore?.archiveFormat ?: ArchiveFormat.XZ.extension
+            } else if (safeWorkers <= 1) {
                 var lastFormat = ArchiveFormat.XZ
                 for (comp in orderedComponents) {
                     lastFormat = runComponent(comp).format
@@ -320,9 +537,10 @@ object StagedInstall {
 
             firstError.get()?.let { throw it }
             val extractMs = (System.nanoTime() - tExtract0) / 1_000_000L
+            val extractedIds = extractList.map { it.id }
             Log.i(
                 TAG,
-                "Extracted ${totalEntries.get()} entries across ${components.size} components (workers=$safeWorkers) in ${extractMs}ms"
+                "Staged ${totalEntries.get()} entries (mode=${if (reusedIds.isNotEmpty()) "incremental" else "full"}, reused=$reusedIds in ${reuseMs}ms, extracted=$extractedIds in ${extractMs}ms, workers=$safeWorkers)"
             )
 
             val compDigestMap = LinkedHashMap<String, String>(components.size)
@@ -348,6 +566,14 @@ object StagedInstall {
                 context = context,
                 tx = tx,
                 extractMs = extractMs,
+                reuseMs = reuseMs,
+                mode = if (reusedIds.isNotEmpty()) "incremental" else "full",
+                reusedComponents = reusedIds,
+                extractedComponents = extractedIds,
+                reusedFiles = reusedEntriesCount,
+                workers = safeWorkers,
+                thermalStatus = thermalStatus,
+                availRamBytes = availRamBytes,
                 manifest = manifest,
                 runProcessSmokeCheck = runProcessSmokeCheck,
                 requireFullOfflineLayout = requireFullOfflineLayout,
@@ -486,7 +712,15 @@ object StagedInstall {
         posixOps: Archives.PosixOps,
         postProcessor: StagePostProcessor?,
         callback: ProgressCallback?,
-        isCancelled: (() -> Boolean)?
+        isCancelled: (() -> Boolean)?,
+        reuseMs: Long = 0L,
+        mode: String = "full",
+        reusedComponents: List<String> = emptyList(),
+        extractedComponents: List<String> = emptyList(),
+        reusedFiles: Long = 0L,
+        workers: Int = 1,
+        thermalStatus: Int = -1,
+        availRamBytes: Long = -1L
     ): InstallOutcome {
         if (isCancelled?.invoke() == true) {
             throw InterruptedIOException("Runtime installation cancelled")
@@ -641,8 +875,31 @@ object StagedInstall {
         val totalMs = (System.nanoTime() - tx.startNs) / 1_000_000L
         Log.i(
             TAG,
-            "[INSTALL_BENCH] layout=${manifest.layout} pendingVerify=$deferCleanup total=${totalMs}ms extract=${extractMs}ms prep=${prepMs}ms patch=${patchMs}ms elf=${elfMs}ms smoke=${smokeMs}ms swap=${swapMs}ms cleanOld=${cleanupMs}ms"
+            "[INSTALL_BENCH] layout=${manifest.layout} mode=$mode workers=$workers thermal=$thermalStatus availRamMB=${if (availRamBytes >= 0L) availRamBytes / (1024L * 1024L) else -1} reused=$reusedComponents extracted=$extractedComponents pendingVerify=$deferCleanup total=${totalMs}ms reuse=${reuseMs}ms extract=${extractMs}ms prep=${prepMs}ms patch=${patchMs}ms elf=${elfMs}ms smoke=${smokeMs}ms swap=${swapMs}ms cleanOld=${cleanupMs}ms"
         )
+        val benchRecord = org.json.JSONObject().apply {
+            put("type", "install_bench")
+            put("timestampMs", System.currentTimeMillis())
+            put("layout", manifest.layout)
+            put("mode", mode)
+            put("workers", workers)
+            put("thermalStatus", thermalStatus)
+            put("availRamBytes", availRamBytes)
+            put("reusedComponents", org.json.JSONArray(reusedComponents))
+            put("extractedComponents", org.json.JSONArray(extractedComponents))
+            put("reusedFiles", reusedFiles)
+            put("pendingVerify", deferCleanup)
+            put("totalMs", totalMs)
+            put("reuseMs", reuseMs)
+            put("extractMs", extractMs)
+            put("prepMs", prepMs)
+            put("patchMs", patchMs)
+            put("elfMs", elfMs)
+            put("smokeMs", smokeMs)
+            put("swapMs", swapMs)
+            put("cleanOldMs", cleanupMs)
+        }
+        persistInstallBench(context, tx.filesDir, benchRecord)
         callback?.onProgress(
             if (deferCleanup) "Runtime staged; awaiting server readiness verification..." else "Runtime installation complete!",
             100

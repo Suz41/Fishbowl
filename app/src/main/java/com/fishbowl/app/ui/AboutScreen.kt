@@ -206,7 +206,18 @@ class AboutScreen(
             UiStyle.styleSecondaryButton(activity, this, "CHECK UPDATE")
             textSize = 9.5f
         }
-        btnCheckRuntimeUpdate.setOnClickListener { checkForRuntimeUpdateAsync(btnCheckRuntimeUpdate) }
+        btnCheckRuntimeUpdate.setOnClickListener {
+            if (JellyfinBootstrapper.hasBundledComponentUpdates(activity.applicationContext)) {
+                Toast.makeText(activity, "Applying incremental component update...", Toast.LENGTH_SHORT).show()
+                com.fishbowl.app.JellyfinServerService.ensureForeground(activity)
+                controller?.updateBundledRuntimeIncremental(activity)
+            } else {
+                checkForRuntimeUpdateAsync(btnCheckRuntimeUpdate)
+            }
+        }
+        if (JellyfinBootstrapper.hasBundledComponentUpdates(activity.applicationContext)) {
+            btnCheckRuntimeUpdate.text = "UPDATE BUNDLE"
+        }
         actionPair.addView(btnCheckRuntimeUpdate, LinearLayout.LayoutParams(0, -1, 1.0f).apply {
             rightMargin = UiStyle.dp(activity, 4)
         })

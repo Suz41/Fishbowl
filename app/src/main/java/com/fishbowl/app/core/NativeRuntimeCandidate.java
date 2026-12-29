@@ -53,10 +53,19 @@ public final class NativeRuntimeCandidate {
                                            boolean allowOptIn,
                                            String verifiedDecodersCsv,
                                            String verifiedEncodersCsv) {
+        return applyEnvironment(env, prefix, allowOptIn, verifiedDecodersCsv, verifiedEncodersCsv, false);
+    }
+
+    public static boolean applyEnvironment(Map<String, String> env, File prefix,
+                                           boolean allowOptIn,
+                                           String verifiedDecodersCsv,
+                                           String verifiedEncodersCsv,
+                                           boolean allowHdrTonemapEncode) {
         // Always strip stale or inherited shell settings first (fail-closed).
         env.remove("FISHBOWL_MEDIACODEC_VERIFIED");
         env.remove("FISHBOWL_MEDIACODEC_DECODERS");
         env.remove("FISHBOWL_MEDIACODEC_ENCODERS");
+        env.remove("FISHBOWL_MEDIACODEC_HDR_TONEMAP_ENC");
         env.remove("FISHBOWL_SQLITE_EXPECTED_VERSION");
         boolean backendPresent = prefix != null && hasMediaCodecBackend(prefix);
         if (backendPresent) {
@@ -74,6 +83,9 @@ public final class NativeRuntimeCandidate {
                 env.put("FISHBOWL_MEDIACODEC_VERIFIED", "1");
                 if (!safeDec.isEmpty()) env.put("FISHBOWL_MEDIACODEC_DECODERS", safeDec);
                 if (!safeEnc.isEmpty()) env.put("FISHBOWL_MEDIACODEC_ENCODERS", safeEnc);
+                if (allowHdrTonemapEncode && safeEnc.contains("h264_mediacodec")) {
+                    env.put("FISHBOWL_MEDIACODEC_HDR_TONEMAP_ENC", "1");
+                }
                 return true;
             }
         }

@@ -810,9 +810,13 @@ object DeviceCapabilityAnalyzer {
         if (ti != null) {
             val vDirect = ti.isVideoDirect == true
             val aDirect = ti.isAudioDirect == true
-            val subBurn = ti.transcodeReasons.any { it.contains("Subtitle", ignoreCase = true) }
+            val subBurn = !vDirect && ti.transcodeReasons.any { r ->
+                r.equals("SubtitleCodecNotSupported", ignoreCase = true) ||
+                    (ti.isVideoDirect == false && r.contains("Subtitle", ignoreCase = true))
+            }
+            val subConvert = !subBurn && ti.transcodeReasons.any { it.contains("Subtitle", ignoreCase = true) }
             videoAction = when {
-                subBurn && !vDirect -> "Transcode (Subtitle Burn-in)"
+                subBurn -> "Transcode (Subtitle Burn-in)"
                 vDirect -> "Direct Copy"
                 ti.isVideoDirect == false -> "Transcode -> ${ti.videoCodec?.uppercase(Locale.ROOT) ?: "Compatible Codec"}"
                 else -> "Transcode"
@@ -822,12 +826,18 @@ object DeviceCapabilityAnalyzer {
                 ti.isAudioDirect == false -> "Transcode -> ${ti.audioCodec?.uppercase(Locale.ROOT) ?: "Compatible Codec"}"
                 else -> "Transcode"
             }
-            subtitleAction = if (subBurn) "Server-side burn-in" else if (srcSub != null) "Client-side / Direct" else "None selected"
+            subtitleAction = when {
+                subBurn -> "Server-side burn-in"
+                subConvert -> "Server-side convert"
+                srcSub != null -> "Client-side / Direct"
+                else -> "None selected"
+            }
             verdictLabel = when {
                 subBurn -> "Subtitle Burn-in"
                 !vDirect && !aDirect -> "Video & Audio Transcoding"
                 !vDirect -> "Video Transcoding"
                 !aDirect -> "Audio Transcoding"
+                subConvert -> "Subtitle Conversion"
                 else -> "Direct Stream / Remux"
             }
             verdictStatus = CapabilityStatus.PARTIAL

@@ -438,7 +438,7 @@ data class PlaybackSession(
             val rawReasons = ti?.transcodeReasons.orEmpty()
             val humanReasons = rawReasons.map { DeviceCapabilityAnalyzer.explainTranscodeReason(it) }
 
-            val subReasonBurnIn = rawReasons.any { r ->
+            val subReasonBurnIn = ti?.isVideoDirect != true && rawReasons.any { r ->
                 r.equals("SubtitleCodecNotSupported", ignoreCase = true) ||
                     (r.contains("Subtitle", ignoreCase = true) && (ti?.isVideoDirect == false))
             }
@@ -447,8 +447,8 @@ data class PlaybackSession(
             }
 
             val subtitleMode = when {
-                srcSub == null -> SubtitleMode.NOT_APPLICABLE
                 subReasonBurnIn -> SubtitleMode.BURNED_IN
+                srcSub == null -> SubtitleMode.NOT_APPLICABLE
                 subReasonConvert -> SubtitleMode.TRANSCODING
                 pmLower in setOf("directplay", "directstream", "transcode") -> SubtitleMode.DIRECT
                 else -> SubtitleMode.UNKNOWN

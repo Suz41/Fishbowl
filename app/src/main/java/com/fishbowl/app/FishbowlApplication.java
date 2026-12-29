@@ -42,4 +42,15 @@ public class FishbowlApplication extends Application {
         com.fishbowl.app.diagnostics.DiagnosticHistory.recordProcessStart(context);
         Log.i(TAG, "Fishbowl standalone application ready");
     }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_MODERATE) {
+            com.fishbowl.app.ui.HomeImageCache.clearMemory();
+        }
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            com.fishbowl.app.diagnostics.DiagnosticHistory.trimMemoryCaches();
+        }
+    }
 }

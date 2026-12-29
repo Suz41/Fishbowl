@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "app": {
     "packageId": "com.fishbowl.app",
-    "versionName": "1.5.0-beta.1",
-    "recommendedNextRcTag": "v1.5.0-beta.1",
-    "versionCode": 101500,
+    "versionName": "1.5.0-beta.2",
+    "recommendedNextRcTag": "v1.5.0-beta.2",
+    "versionCode": 101501,
     "minAndroidApi": 21,
     "runtimeMinAndroidApi": 24,
     "targetAndroidApi": 35,
@@ -23,11 +23,11 @@
     "archives": [
       { "id": "native", "name": "runtime-native.tar.xz", "bytes": 36922972, "uncompressedBytes": 135259141, "entryCount": 258, "sha256": "126d0bc1e40870fce386c4d1c9e7bec3f89c6edd062474a6ed58c04b83b77b3c" },
       { "id": "dotnet", "name": "runtime-dotnet.tar.xz", "bytes": 26772904, "uncompressedBytes": 103757430, "entryCount": 340, "sha256": "9e96634737aac8112c498634c0aaa4eba08f2bbca9bab19601cbae562d779058" },
-      { "id": "jellyfin", "name": "runtime-jellyfin.tar.xz", "bytes": 13393856, "uncompressedBytes": 46657858, "entryCount": 126, "sha256": "3fe04455fdda631d409cea78826a8e5752eba85fda7586942e99fd7292077603" },
+      { "id": "jellyfin", "name": "runtime-jellyfin.tar.xz", "bytes": 13382084, "uncompressedBytes": 46665434, "entryCount": 126, "sha256": "2e9c06ae889b155c48239d8fb4ccf04a1fe8014a95afc43e7d0fe1f1980a26de" },
       { "id": "web", "name": "runtime-web.tar.xz", "bytes": 31912620, "uncompressedBytes": 57737643, "entryCount": 2363, "sha256": "6dfbabe81a796e277846e7315cbc9d314393deeff379775cb26ecce61fd78ffd" }
     ],
-    "totalCompressedBytes": 109002352,
-    "totalUncompressedBytes": 343412072,
+    "totalCompressedBytes": 108990580,
+    "totalUncompressedBytes": 343419648,
     "entryCount": 3087,
     "minFreeStorageBytesCleanInstall": 629145600,
     "minFreeStorageBytesUpgrade": 891289600,
@@ -46,6 +46,9 @@
         "splashscreenCache": true,
         "mediacodecBackend": true,
         "mediacodecAsync": true,
+        "hdrTonemapMediaCodec": true,
+        "hwDecodingAllowlistHonored": true,
+        "localOverlay": "phase4-hdr-tonemap-mediacodec",
         "license": "GPL-2.0",
         "source": "https://github.com/jellyfin/jellyfin"
       },

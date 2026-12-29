@@ -35,6 +35,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
+import java.lang.ref.WeakReference;
 import java.net.InetAddress;
 
 /**
@@ -122,7 +123,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
         // Configure WebSettings for playback & UI performance
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
-        web.addJavascriptInterface(new FishbowlWebBridge(), "FishbowlBridge");
+        web.addJavascriptInterface(new FishbowlWebBridge(this), "FishbowlBridge");
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
@@ -136,7 +137,16 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            settings.setOffscreenPreRaster(true);
+            boolean allowPreRaster = true;
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+                if (am != null) {
+                    android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+                    am.getMemoryInfo(mi);
+                    allowPreRaster = !am.isLowRamDevice() && mi.totalMem > (4608L * 1024L * 1024L);
+                }
+            } catch (Throwable ignored) {}
+            settings.setOffscreenPreRaster(allowPreRaster);
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -615,10 +625,32 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (web != null) {
+            web.onResume();
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        if (web != null) {
+            web.onPause();
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             CookieManager.getInstance().flush();
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (web != null && (level >= TRIM_MEMORY_UI_HIDDEN || level >= TRIM_MEMORY_RUNNING_LOW)) {
+            try {
+                web.clearCache(false);
+                web.freeMemory();
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -627,24 +659,64 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
         isDestroyed = true;
         handler.removeCallbacksAndMessages(null);
         controller.removeListener(this);
-        if (web != null) {
-            web.loadUrl("about:blank");
-            web.stopLoading();
-            web.setWebChromeClient(null);
-            web.setWebViewClient(null);
-            web.destroy();
-            web = null;
+        if (customView != null) {
+            try {
+                if (customViewCallback != null) {
+                    customViewCallback.onCustomViewHidden();
+                }
+                if (rootLayout != null) {
+                    rootLayout.removeView(customView);
+                }
+            } catch (Throwable ignored) {}
+            customView = null;
+            customViewCallback = null;
         }
+        if (web != null) {
+            WebView w = web;
+            web = null;
+            try {
+                w.onPause();
+                w.stopLoading();
+                w.loadUrl("about:blank");
+                w.clearHistory();
+                w.clearCache(false);
+                w.freeMemory();
+                w.removeJavascriptInterface("FishbowlBridge");
+                w.setWebChromeClient(null);
+                w.setWebViewClient(null);
+                android.view.ViewParent parent = w.getParent();
+                if (parent instanceof ViewGroup) {
+                    ((ViewGroup) parent).removeView(w);
+                }
+                w.removeAllViews();
+                w.destroy();
+            } catch (Throwable ignored) {}
+        }
+        headerBar = null;
+        loadingView = null;
+        loadingText = null;
+        loadingBar = null;
+        loadingActionBox = null;
+        container = null;
+        rootLayout = null;
         super.onDestroy();
     }
 
     private volatile String lastMainFrameUrl = "";
 
-    public class FishbowlWebBridge {
+    private static final class FishbowlWebBridge {
+        private final WeakReference<JellyfinWebActivity> activityRef;
+
+        FishbowlWebBridge(JellyfinWebActivity activity) {
+            this.activityRef = new WeakReference<>(activity);
+        }
+
         @android.webkit.JavascriptInterface
         public void notifyPasswordChanged(String username, String password) {
-            String currentUrl = lastMainFrameUrl;
-            if (!isLocalServiceUrl(currentUrl)) {
+            JellyfinWebActivity activity = activityRef.get();
+            if (activity == null || activity.isDestroyed || activity.isFinishing()) return;
+            String currentUrl = activity.lastMainFrameUrl;
+            if (!activity.isLocalServiceUrl(currentUrl)) {
                 Log.w(TAG, "Rejected unauthorized FishbowlWebBridge call from origin: " + currentUrl);
                 return;
             }
@@ -652,13 +724,13 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
                 String u = (username != null && !username.trim().isEmpty()) ? username.trim() : "";
                 if (u.isEmpty()) {
                     java.util.List<com.fishbowl.app.JellyfinAccountManager.JellyfinUser> users =
-                            com.fishbowl.app.JellyfinAccountManager.getRegisteredUsers(JellyfinWebActivity.this);
+                            com.fishbowl.app.JellyfinAccountManager.getRegisteredUsers(activity);
                     if (!users.isEmpty()) {
                         u = users.get(0).username;
                     }
                 }
                 if (!u.isEmpty()) {
-                    com.fishbowl.app.JellyfinAccountManager.storeKnownPassword(JellyfinWebActivity.this, u, password.trim());
+                    com.fishbowl.app.JellyfinAccountManager.storeKnownPassword(activity, u, password.trim());
                 }
             }
         }

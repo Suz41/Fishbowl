@@ -7,8 +7,8 @@
   "minAndroidApi": 24,
   "targetAndroidApi": 35,
   "xzLevel": 7,
-  "totalCompressedBytes": 109002352,
-  "totalUncompressedBytes": 343412072,
+  "totalCompressedBytes": 108990580,
+  "totalUncompressedBytes": 343419648,
   "entryCount": 3087,
   "components": {
     "jellyfinServer": {
@@ -24,7 +24,10 @@
       "ffmpegCapsCache": true,
       "splashscreenCache": true,
       "mediacodecBackend": true,
-      "mediacodecAsync": true
+      "mediacodecAsync": true,
+      "hdrTonemapMediaCodec": true,
+      "hwDecodingAllowlistHonored": true,
+      "localOverlay": "phase4-hdr-tonemap-mediacodec"
     },
     "jellyfinWeb": {
       "version": "12.4.0",
@@ -91,15 +94,15 @@
     },
     {
       "id": "jellyfin",
-      "archiveSha256": "3fe04455fdda631d409cea78826a8e5752eba85fda7586942e99fd7292077603",
-      "compressedBytes": 13393856,
-      "uncompressedBytes": 46657858,
+      "archiveSha256": "2e9c06ae889b155c48239d8fb4ccf04a1fe8014a95afc43e7d0fe1f1980a26de",
+      "compressedBytes": 13382084,
+      "uncompressedBytes": 46665434,
       "entryCount": 126,
       "parts": [
         {
           "name": "runtime-jellyfin.tar.xz",
-          "bytes": 13393856,
-          "sha256": "3fe04455fdda631d409cea78826a8e5752eba85fda7586942e99fd7292077603"
+          "bytes": 13382084,
+          "sha256": "2e9c06ae889b155c48239d8fb4ccf04a1fe8014a95afc43e7d0fe1f1980a26de"
         }
       ]
     },
