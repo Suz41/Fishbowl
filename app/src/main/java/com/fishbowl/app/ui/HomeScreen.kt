@@ -117,13 +117,24 @@ class HomeScreen(
                     howToFix = "1. Tap START SERVER or RESTART to reclaim the port.\n2. Close any duplicate media server apps.",
                     isStorageFull = false
                 )
-                state == JellyfinController.State.CRASH_LOOP || lower.contains("crash loop") -> ErrorSummary(
-                    category = "CRASH LOOP",
-                    whatHappened = "Jellyfin stopped repeatedly during startup.",
-                    whyItHappened = "Repeated startup failures triggered crash-loop protection to avoid battery drain.",
-                    howToFix = "1. Tap RESET CRASH LOOP below.\n2. Check the Logs tab for details.\n3. Use Settings -> Clean Reinstall Runtime if runtime files look damaged.",
-                    isStorageFull = false
-                )
+                state == JellyfinController.State.CRASH_LOOP || lower.contains("crash loop") -> {
+                    val osKilled = lower.contains("os kill") || lower.contains("low_memory") || lower.contains("background")
+                    ErrorSummary(
+                        category = "CRASH LOOP",
+                        whatHappened = if (osKilled) {
+                            "Android stopped the server process repeatedly in the background."
+                        } else {
+                            "Jellyfin stopped repeatedly during startup or playback."
+                        },
+                        whyItHappened = if (osKilled) {
+                            "Repeated Android memory kills or restarts hit the 3-in-10-min guard. This is often low RAM, not a Jellyfin bug."
+                        } else {
+                            "Repeated unexpected exits triggered crash-loop protection to avoid battery drain."
+                        },
+                        howToFix = "1. Check Logs -> TERM ('exits' / 'status') or BENCH -> Details -> Process Exits for exact reasons.\n2. Tap RESET CRASH LOOP below when ready.\n3. Keep Battery Exemption ON and close heavy apps if RAM is low.",
+                        isStorageFull = false
+                    )
+                }
                 lower.contains("bootstrap") || lower.contains("extract") || lower.contains("runtime") -> ErrorSummary(
                     category = "SETUP ERROR",
                     whatHappened = "Jellyfin runtime setup did not finish cleanly.",

@@ -90,8 +90,9 @@ object FishbowlTerminalEngine {
             "clear", "cls" -> CommandResult("", clearTerminal = true)
             "help", "?" -> CommandResult(buildHelpText())
             "url", "ip", "network", "net" -> CommandResult(buildNetworkSummary())
-            "status" -> CommandResult(buildStatusSummary(controller))
+            "status" -> CommandResult(buildStatusSummary(context, controller))
             "health" -> buildHealthProbe()
+            "exits", "restarts", "kills" -> CommandResult(buildExitsSummary(context, parts.getOrNull(1)?.toIntOrNull()))
             "diagnostics" -> try {
                 CommandResult(DiagnosticHistory.summary(context))
             } catch (_: Exception) {
@@ -153,7 +154,8 @@ object FishbowlTerminalEngine {
     private fun buildHelpText(): String = buildString {
         appendLine("Built-in commands:")
         appendLine("  url | ip | network   Show all active server URLs & LAN interfaces")
-        appendLine("  status               Server state, uptime, port 8096 & last error")
+        appendLine("  status               Server state, restart guard & latest OS exit")
+        appendLine("  exits [N]            Show CrashLoopGuard, Android exit reasons & kill history")
         appendLine("  health               Probe local Jellyfin HTTP endpoints")
         appendLine("  diagnostics          Show persisted startup, restart and performance history")
         appendLine("  sessions             List connected clients & playback modes")
@@ -198,17 +200,36 @@ object FishbowlTerminalEngine {
         append("  Default:   http://$defaultIp:$port")
     }
 
-    private fun buildStatusSummary(controller: JellyfinController?): String = buildString {
+    private fun buildStatusSummary(context: Context, controller: JellyfinController?): String = buildString {
         if (controller == null) {
             append("Controller unavailable.")
             return@buildString
         }
         val state = controller.state
         val portBusy = controller.isPortListening(8096)
+        val inProc = controller.restartCount
+        val maxRestarts = JellyfinController.getMaxAutoRestarts()
+        val snap = controller.getCrashLoopSnapshot(context)
+        val effective = maxOf(inProc, snap.activeInWindow)
+        val guardState = when {
+            snap.activeInWindow > 0 -> "ACTIVE (${snap.activeInWindow}/${snap.maxRestarts} in 10m, expires in ${snap.windowExpiresInMs / 1000L}s)"
+            state == JellyfinController.State.CRASH_LOOP -> "EXPIRED (stale CRASH_LOOP; run 'server reset-crashloop')"
+            else -> "CLEAR"
+        }
         appendLine("State:       $state")
         appendLine("Stage:       ${controller.startupStage}")
         appendLine("Port 8096:   ${if (portBusy) "LISTENING" else "FREE"}")
-        appendLine("Restarts:    ${controller.restartCount} / ${JellyfinController.getMaxAutoRestarts()}")
+        appendLine("Restarts:    $effective / $maxRestarts (in-proc: $inProc, 10m window: ${snap.activeInWindow})")
+        appendLine("Guard:       $guardState")
+        if (snap.entries.isNotEmpty()) {
+            val last = snap.entries.last()
+            val df = java.text.SimpleDateFormat("MMM d HH:mm:ss", Locale.US)
+            appendLine("Last cause:  ${last.category} (${last.detail}) @ ${df.format(java.util.Date(last.timestampMs))}")
+        }
+        val lastExit = DiagnosticHistory.getRecentAndroidExitLines(context, 1).firstOrNull()
+        if (!lastExit.isNullOrBlank()) {
+            appendLine("Last OS exit: $lastExit")
+        }
         controller.lastExitCode?.let { appendLine("Last exit:   $it") }
         controller.lastError?.takeIf { it.isNotBlank() }?.let { appendLine("Last error:  $it") }
         val startMs = controller.serverStartTimeMs
@@ -219,6 +240,43 @@ object FishbowlTerminalEngine {
             append("Uptime:      0s")
         }
     }
+
+    private fun buildExitsSummary(context: Context, limitArg: Int?): String = buildString {
+        val limit = (limitArg ?: 10).coerceIn(1, 32)
+        val df = java.text.SimpleDateFormat("MMM d HH:mm:ss", Locale.US)
+        val snap = com.fishbowl.app.core.CrashLoopGuard.getSnapshot(context, System.currentTimeMillis())
+        val stackActive = context.getSharedPreferences("fishbowl_service", Context.MODE_PRIVATE)
+            .getBoolean("stack_active", false)
+        appendLine("CRASH-LOOP GUARD")
+        appendLine("  stack_active: $stackActive")
+        appendLine("  window:       ${snap.activeInWindow}/${snap.maxRestarts} active in 10 min" +
+                if (snap.windowExpiresInMs > 0L) " (expires in ${snap.windowExpiresInMs / 1000L}s)" else "")
+        if (snap.entries.isEmpty()) {
+            appendLine("  (no recorded guard restarts)")
+        } else {
+            for (e in snap.entries.asReversed().take(limit)) {
+                appendLine("  ${df.format(java.util.Date(e.timestampMs))} | ${e.category} | ${e.detail}")
+            }
+        }
+        appendLine()
+        val exits = DiagnosticHistory.getRecentAndroidExitLines(context, limit)
+        appendLine("ANDROID PROCESS EXITS (latest ${exits.size})")
+        if (exits.isEmpty()) {
+            appendLine("  (unavailable; requires Android 11+ / API 30+)")
+        } else {
+            exits.forEach { appendLine("  $it") }
+        }
+        appendLine()
+        val kills = JellyfinController.getKillHistory(context)
+        appendLine("JELLYFIN KILL HISTORY (latest ${kills.size})")
+        if (kills.isEmpty()) {
+            appendLine("  (none recorded)")
+        } else {
+            for (k in kills.take(limit)) {
+                appendLine("  ${k.toFormattedString()}")
+            }
+        }
+    }.trimEnd()
 
     private fun buildHealthProbe(): CommandResult {
         val sb = StringBuilder()

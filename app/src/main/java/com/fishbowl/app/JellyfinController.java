@@ -601,6 +601,10 @@ public class JellyfinController {
     }
 
     public synchronized int getRestartCount()  { return autoRestartCount.get(); }
+    public com.fishbowl.app.core.CrashLoopGuard.Snapshot getCrashLoopSnapshot(Context ctx) {
+        Context eff = ctx != null ? ctx.getApplicationContext() : appContext;
+        return com.fishbowl.app.core.CrashLoopGuard.getSnapshot(eff, System.currentTimeMillis());
+    }
     public synchronized long    getServerStartTimeMs() { return serverStartTimeMs; }
 
     public static long getAvailableInternalStorageMb() {
@@ -1113,6 +1117,12 @@ public class JellyfinController {
         executor.execute(() -> {
             synchronized (JellyfinController.this) {
                 stopRequested = true;
+            }
+            // Clear persisted stack_active on intentional stops regardless of caller (UI, Terminal, service)
+            // so future START_STICKY recreations never treat an intentional stop as a crash.
+            if (appContext != null) {
+                appContext.getSharedPreferences("fishbowl_service", Context.MODE_PRIVATE)
+                        .edit().putBoolean("stack_active", false).apply();
             }
             stopAndWait();
         });
@@ -2138,9 +2148,17 @@ public class JellyfinController {
         }
 
         int attempt = autoRestartCount.incrementAndGet();
+        final String crashCat;
+        final String crashDetail;
+        synchronized (this) {
+            int ec = lastExitCode != null ? lastExitCode : -1;
+            crashCat = (ec == 137 || ec == 143) ? "jellyfin_signal" : "jellyfin_crash";
+            crashDetail = (lastError != null && !lastError.isEmpty() ? lastError : ("Jellyfin exit " + ec));
+        }
         com.fishbowl.app.core.CrashLoopGuard.Decision guard =
                 com.fishbowl.app.core.CrashLoopGuard.recordUnexpectedRestart(
-                        ctx != null ? ctx : appContext, System.currentTimeMillis(), recoveryBaseDelayMs);
+                        ctx != null ? ctx : appContext, System.currentTimeMillis(), recoveryBaseDelayMs,
+                        crashCat, crashDetail, lastExitCode != null ? lastExitCode : -1, -1);
         int effectiveAttempt = Math.max(attempt, guard.attemptsInWindow);
         if (attempt > MAX_AUTO_RESTARTS || !guard.allowRestart) {
             // Only attempt last-resort DB healing when the database is actually missing or corrupted.
@@ -2167,8 +2185,8 @@ public class JellyfinController {
 
             synchronized (this) {
                 if (stopRequested || failedGeneration != launchGeneration.get()) return;
-                lastError = "CRASH LOOP DETECTED — " + MAX_AUTO_RESTARTS
-                        + " unexpected restarts within 10 min. Auto-restart disabled.";
+                lastError = "CRASH LOOP DETECTED: " + effectiveAttempt
+                        + " unexpected restarts within 10 min (last: " + crashDetail + "). Auto-restart disabled.";
                 appendLogLocked("ERROR: " + lastError);
                 setStateLocked(State.CRASH_LOOP);
             }
@@ -2308,7 +2326,7 @@ public class JellyfinController {
 
     // ── Health check ───────────────────────────────────────────────────────────
 
-    private boolean isHealthy() {
+    public boolean isHealthy() {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL("http://127.0.0.1:8096/health").openConnection();

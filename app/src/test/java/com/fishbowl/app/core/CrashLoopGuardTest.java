@@ -78,4 +78,54 @@ public class CrashLoopGuardTest {
         assertTrue(com.fishbowl.app.JellyfinController.shouldAttemptLastResortDbHeal(false, false));
         assertTrue(com.fishbowl.app.JellyfinController.shouldAttemptLastResortDbHeal(false, true));
     }
+
+    @Test
+    public void exitClassificationDistinguishesServerLmkCachedCrashesAndUpdates() {
+        assertEquals("os_lmk_kill", CrashLoopGuard.classifyAndroidExitCategory(CrashLoopGuard.EXIT_REASON_LOW_MEMORY, 125));
+        assertEquals("os_lmk_kill", CrashLoopGuard.classifyAndroidExitCategory(CrashLoopGuard.EXIT_REASON_LOW_MEMORY, 200));
+        assertEquals("os_lmk_kill", CrashLoopGuard.classifyAndroidExitCategory(CrashLoopGuard.EXIT_REASON_LOW_MEMORY, 0));
+        assertEquals("os_cached_kill", CrashLoopGuard.classifyAndroidExitCategory(CrashLoopGuard.EXIT_REASON_LOW_MEMORY, 400));
+        assertEquals("os_app_crash", CrashLoopGuard.classifyAndroidExitCategory(CrashLoopGuard.EXIT_REASON_CRASH, 100));
+        assertEquals("os_app_crash", CrashLoopGuard.classifyAndroidExitCategory(CrashLoopGuard.EXIT_REASON_CRASH_NATIVE, 125));
+        assertEquals("os_app_crash", CrashLoopGuard.classifyAndroidExitCategory(CrashLoopGuard.EXIT_REASON_ANR, 125));
+        assertEquals("package_update", CrashLoopGuard.classifyAndroidExitCategory(CrashLoopGuard.EXIT_REASON_PACKAGE_UPDATED, 400));
+        assertEquals("sticky_unknown", CrashLoopGuard.classifyAndroidExitCategory(-1, -1));
+
+        assertTrue(CrashLoopGuard.shouldIgnoreStickyExitReason(CrashLoopGuard.EXIT_REASON_PACKAGE_UPDATED));
+        assertTrue(CrashLoopGuard.shouldIgnoreStickyExitReason(CrashLoopGuard.EXIT_REASON_PACKAGE_STATE_CHANGE));
+        assertFalse(CrashLoopGuard.shouldIgnoreStickyExitReason(CrashLoopGuard.EXIT_REASON_LOW_MEMORY));
+        assertFalse(CrashLoopGuard.shouldIgnoreStickyExitReason(CrashLoopGuard.EXIT_REASON_CRASH));
+        assertFalse(CrashLoopGuard.shouldIgnoreStickyExitReason(CrashLoopGuard.EXIT_REASON_CRASH_NATIVE));
+        assertFalse(CrashLoopGuard.shouldIgnoreStickyExitReason(CrashLoopGuard.EXIT_REASON_ANR));
+        assertFalse(CrashLoopGuard.shouldIgnoreStickyExitReason(CrashLoopGuard.EXIT_REASON_SIGNALED));
+        assertFalse(CrashLoopGuard.shouldIgnoreStickyExitReason(-1));
+    }
+
+    @Test
+    public void restartEntriesRoundTripAndSanitizeDelimiters() {
+        List<CrashLoopGuard.RestartEntry> entries = Arrays.asList(
+                new CrashLoopGuard.RestartEntry(1_000L, "os_lmk_kill", "LOW_MEMORY|imp=200;;;bad", 3, 200),
+                new CrashLoopGuard.RestartEntry(2_000L, "jellyfin_crash", "exit 137\nline2", 137, -1)
+        );
+        String raw = CrashLoopGuard.serializeEntries(entries);
+        List<CrashLoopGuard.RestartEntry> parsed = CrashLoopGuard.parseEntries(raw);
+        assertEquals(2, parsed.size());
+        assertEquals("os_lmk_kill", parsed.get(0).category);
+        assertEquals(3, parsed.get(0).exitReason);
+        assertEquals(200, parsed.get(0).importance);
+        assertFalse(parsed.get(0).detail.contains("|"));
+        assertFalse(parsed.get(0).detail.contains(";;;"));
+        assertEquals("jellyfin_crash", parsed.get(1).category);
+        assertFalse(parsed.get(1).detail.contains("\n"));
+    }
+
+    @Test
+    public void exitRoleClassificationSeparatesWebViewCachedIdleAndServerFgs() {
+        assertEquals("webview", com.fishbowl.app.diagnostics.DiagnosticHistory.classifyExitRole(
+                "com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0", 3, 400));
+        assertEquals("server_fgs_lmk", com.fishbowl.app.diagnostics.DiagnosticHistory.classifyExitRole("com.fishbowl.app", 3, 200));
+        assertEquals("cached_idle_lmk", com.fishbowl.app.diagnostics.DiagnosticHistory.classifyExitRole("com.fishbowl.app", 3, 400));
+        assertEquals("app_crash", com.fishbowl.app.diagnostics.DiagnosticHistory.classifyExitRole("com.fishbowl.app", 4, 100));
+        assertEquals("apk_update", com.fishbowl.app.diagnostics.DiagnosticHistory.classifyExitRole("com.fishbowl.app", 16, 400));
+    }
 }

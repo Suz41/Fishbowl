@@ -476,12 +476,10 @@ public class JellyfinServerService extends Service implements JellyfinController
                 updateNotificationState();
             }
         } else {
-            // Null intent means START_STICKY recreation; it does not prove LMK.
+            // Null intent means START_STICKY recreation; inspect ApplicationExitInfo off the main
+            // thread while holding foreground-service protection so Android 16 FGS deadlines hold.
             boolean wasActive = isStackActivePref();
-            Log.i(TAG, "JellyfinServerService recreated (intent=null, cause unknown, wasActive=" + wasActive + ")");
-            org.json.JSONObject recreation = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("sticky_service_recreated");
-            com.fishbowl.app.diagnostics.DiagnosticHistory.put(recreation, "wasActive", wasActive);
-            com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), recreation);
+            Log.i(TAG, "JellyfinServerService recreated (intent=null, wasActive=" + wasActive + ")");
             if (wasActive) {
                 if (controller != null && (controller.isRunning()
                         || controller.getState() == JellyfinController.State.STARTING
@@ -490,36 +488,19 @@ public class JellyfinServerService extends Service implements JellyfinController
                     updateNotificationState();
                     return START_STICKY;
                 }
-                long freeMb = JellyfinController.getAvailableInternalStorageMb();
-                com.fishbowl.app.core.CrashLoopGuard.Decision guard =
-                        com.fishbowl.app.core.CrashLoopGuard.recordStickyRecreation(
-                                getApplicationContext(), System.currentTimeMillis());
-                if (freeMb < 50L) {
-                    stickyRecoveryPending = false;
-                    hasStarted = true;
-                    releaseLocks();
-                    controller.enterCrashLoopForExternalGuard(getApplicationContext(),
-                            "Storage full (" + freeMb + " MB free) — auto-recovery paused.");
-                    updateNotificationState();
-                } else if (!guard.allowRestart) {
-                    stickyRecoveryPending = false;
-                    hasStarted = true;
-                    releaseLocks();
-                    controller.enterCrashLoopForExternalGuard(getApplicationContext(),
-                            "CRASH LOOP DETECTED — repeated OS kills/restarts (" + guard.attemptsInWindow + " in 10 min). Tap Retry to resume.");
-                    updateNotificationState();
-                } else {
-                    // Hold FGS protection across the entire backoff window so async listener
-                    // callbacks (updateNotificationState) cannot call stopForeground/stopSelf.
-                    stickyRecoveryPending = true;
-                    hasStarted = true;
-                    acquireLocks();
-                    promoteToForeground(buildNotification("Jellyfin Server",
-                            "Recovering in " + (guard.delayMs / 1000L) + "s...", false));
-                    lockHandler.removeCallbacks(stickyRecoveryStartRunnable);
-                    lockHandler.postDelayed(stickyRecoveryStartRunnable, guard.delayMs);
+                stickyRecoveryPending = true;
+                hasStarted = true;
+                acquireLocks();
+                promoteToForeground(buildNotification("Jellyfin Server", "Checking server...", false));
+                if (!destroyed && !networkExecutor.isShutdown()) {
+                    try {
+                        networkExecutor.execute(this::handleStickyRecreationAsync);
+                    } catch (java.util.concurrent.RejectedExecutionException ignored) {}
                 }
             } else {
+                org.json.JSONObject recreation = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("sticky_service_recreated");
+                com.fishbowl.app.diagnostics.DiagnosticHistory.put(recreation, "wasActive", false);
+                com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(getApplicationContext(), recreation);
                 Log.i(TAG, "Jellyfin was stopped prior to OS kill; releasing resources and terminating service.");
                 releaseLocks();
                 try {
@@ -538,6 +519,102 @@ public class JellyfinServerService extends Service implements JellyfinController
         }
 
         return START_STICKY; // Restart service if killed by the OS
+    }
+
+    private void handleStickyRecreationAsync() {
+        if (destroyed || !isStackActivePref() || controller == null) {
+            stickyRecoveryPending = false;
+            return;
+        }
+        final Context appCtx = getApplicationContext();
+        // If the Jellyfin child process survived a host-process kill, adopt it without burning a guard slot.
+        if (controller.isPortListening(8096, 120) && controller.isHealthy()) {
+            Log.i(TAG, "START_STICKY recreation adopted already-healthy Jellyfin on port 8096");
+            stickyRecoveryPending = false;
+            controller.reconcileStateAsync();
+            lockHandler.post(this::updateNotificationState);
+            return;
+        }
+
+        int exitReason = -1;
+        int importance = -1;
+        int exitedPid = -1;
+        String exitDesc = "";
+        String dedupKey = null;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager) appCtx.getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    long nowMs = System.currentTimeMillis();
+                    java.util.List<android.app.ApplicationExitInfo> exits =
+                            am.getHistoricalProcessExitReasons(appCtx.getPackageName(), 0, 8);
+                    for (android.app.ApplicationExitInfo e : exits) {
+                        String pn = e.getProcessName();
+                        if (pn != null && !pn.equals(appCtx.getPackageName())) continue;
+                        if (e.getTimestamp() > 0L && (nowMs - e.getTimestamp()) > 15L * 60_000L) continue;
+                        exitReason = e.getReason();
+                        importance = e.getImportance();
+                        exitedPid = e.getPid();
+                        exitDesc = e.getDescription() != null ? e.getDescription().trim() : "";
+                        dedupKey = e.getTimestamp() + ":" + exitedPid;
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        String category = com.fishbowl.app.core.CrashLoopGuard.classifyAndroidExitCategory(exitReason, importance);
+        String reasonLabel = exitReason > 0
+                ? com.fishbowl.app.diagnostics.DiagnosticHistory.exitReason(exitReason).toUpperCase(java.util.Locale.US)
+                : "UNKNOWN";
+        String detail = (exitReason > 0
+                ? (reasonLabel + " imp=" + importance + " pid=" + exitedPid + (exitDesc.isEmpty() ? "" : " " + exitDesc))
+                : "START_STICKY (no exit info)");
+
+        org.json.JSONObject recreation = com.fishbowl.app.diagnostics.DiagnosticHistory.entry("sticky_service_recreated");
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(recreation, "wasActive", true);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(recreation, "exitReason", exitReason > 0 ? exitReason : null);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(recreation, "exitReasonLabel", reasonLabel);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(recreation, "exitCategory", category);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(recreation, "importance", importance > 0 ? importance : null);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.put(recreation, "exitedPid", exitedPid > 0 ? exitedPid : null);
+        com.fishbowl.app.diagnostics.DiagnosticHistory.eventAsync(appCtx, recreation);
+
+        long freeMb = JellyfinController.getAvailableInternalStorageMb();
+        if (freeMb < 50L) {
+            stickyRecoveryPending = false;
+            releaseLocks();
+            controller.enterCrashLoopForExternalGuard(appCtx,
+                    "Storage full (" + freeMb + " MB free): auto-recovery paused.");
+            lockHandler.post(this::updateNotificationState);
+            return;
+        }
+
+        // Benign APK updates should recover cleanly without consuming a crash-loop slot.
+        if (com.fishbowl.app.core.CrashLoopGuard.shouldIgnoreStickyExitReason(exitReason)) {
+            Log.i(TAG, "Recovering cleanly after " + reasonLabel + " without counting crash-loop slot");
+            lockHandler.removeCallbacks(stickyRecoveryStartRunnable);
+            lockHandler.postDelayed(stickyRecoveryStartRunnable, 1_000L);
+            return;
+        }
+
+        com.fishbowl.app.core.CrashLoopGuard.Decision guard =
+                com.fishbowl.app.core.CrashLoopGuard.recordStickyRecreation(
+                        appCtx, System.currentTimeMillis(), category, detail, exitReason, importance, dedupKey);
+        if (destroyed) return;
+        if (!guard.allowRestart) {
+            stickyRecoveryPending = false;
+            releaseLocks();
+            controller.enterCrashLoopForExternalGuard(appCtx,
+                    "CRASH LOOP DETECTED: repeated OS kills/restarts (" + guard.attemptsInWindow
+                            + " in 10 min, last: " + detail + "). Tap Reset to resume.");
+            lockHandler.post(this::updateNotificationState);
+        } else {
+            promoteToForeground(buildNotification("Jellyfin Server",
+                    "Recovering in " + (guard.delayMs / 1000L) + "s...", false));
+            lockHandler.removeCallbacks(stickyRecoveryStartRunnable);
+            lockHandler.postDelayed(stickyRecoveryStartRunnable, guard.delayMs);
+        }
     }
 
     @Override

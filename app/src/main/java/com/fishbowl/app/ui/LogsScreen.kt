@@ -91,6 +91,7 @@ class LogsScreen(
     private val expandedBenchSections = LinkedHashSet<String>()
     private val benchDetailSectionKeys = ArrayList<String>()
     private var lastInstallBenchRows: List<DiagnosticHistory.MetricRow> = emptyList()
+    private var lastExitHistoryRows: List<DiagnosticHistory.MetricRow> = emptyList()
     private var lastBenchData: DiagnosticHistory.BenchViewData? = null
     private var lastBenchReportText = ""
     private val benchHandler = Handler(Looper.getMainLooper())
@@ -855,6 +856,48 @@ class LogsScreen(
                         )
                     }
             }.getOrDefault(emptyList())
+            val exitHistoryRows = runCatching {
+                val rows = ArrayList<DiagnosticHistory.MetricRow>()
+                val df = java.text.SimpleDateFormat("MMM d HH:mm:ss", Locale.US)
+                val snap = com.fishbowl.app.core.CrashLoopGuard.getSnapshot(appCtx, System.currentTimeMillis())
+                val stackActive = appCtx.getSharedPreferences("fishbowl_service", android.content.Context.MODE_PRIVATE)
+                    .getBoolean("stack_active", false)
+                val guardVal = "${snap.activeInWindow}/${snap.maxRestarts} in 10m"
+                val guardNote = buildString {
+                    append("stack_active=").append(stackActive)
+                    if (snap.windowExpiresInMs > 0L) append(" · expires in ").append(snap.windowExpiresInMs / 1000L).append('s')
+                    else append(" · window clear")
+                }
+                rows.add(DiagnosticHistory.MetricRow(
+                    "CrashLoopGuard Window",
+                    guardVal,
+                    guardNote,
+                    when {
+                        snap.activeInWindow >= snap.maxRestarts -> 3
+                        snap.activeInWindow > 0 -> 2
+                        else -> 1
+                    }
+                ))
+                snap.entries.asReversed().take(6).forEach { e ->
+                    val tone = if (e.category == "os_lmk_kill" || e.category == "os_app_crash" || e.category == "jellyfin_crash" || e.category == "jellyfin_signal") 3 else 2
+                    rows.add(DiagnosticHistory.MetricRow(
+                        "Guard · ${e.category}",
+                        df.format(java.util.Date(e.timestampMs)),
+                        e.detail,
+                        tone
+                    ))
+                }
+                rows.addAll(DiagnosticHistory.getRecentAndroidExitRows(appCtx, 12))
+                JellyfinController.getKillHistory(appCtx).take(6).forEach { k ->
+                    rows.add(DiagnosticHistory.MetricRow(
+                        "Jellyfin · ${k.reason}",
+                        df.format(java.util.Date(k.timestamp)),
+                        "exit ${k.exitCode} · uptime ${k.uptimeSeconds}s · disk ${k.freeStorageMb}MB · ram ${k.freeRamMb}MB",
+                        if (k.reason.contains("Manual", true)) 0 else 2
+                    ))
+                }
+                rows
+            }.getOrDefault(emptyList())
             val copyText = runCatching {
                 DiagnosticHistory.buildAllInOneReport(appCtx, activeLines)
             }.getOrDefault("")
@@ -862,6 +905,7 @@ class LogsScreen(
                 if (!activity.isFinishing && !activity.isDestroyed && tabMode == TabMode.BENCH) {
                     lastBenchReportText = copyText
                     lastInstallBenchRows = installHistory
+                    lastExitHistoryRows = exitHistoryRows
                     if (data != null) {
                         lastBenchData = data
                         renderBenchCards(data)
@@ -1561,6 +1605,22 @@ class LogsScreen(
                 lastInstallBenchRows.forEachIndexed { idx, row -> addMetricRow(installBody, row, idx > 0) }
             }
             addDetailSection("Runtime Install History (${lastInstallBenchRows.size})", "Persisted outside logcat (install_bench_history.jsonl)", installBody)
+
+            val exitsBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            if (lastExitHistoryRows.isEmpty()) {
+                exitsBody.addView(TextView(activity).apply {
+                    text = "No process exit or restart history recorded yet."
+                    textSize = 11f
+                    setTextColor(UiStyle.mutedText(activity))
+                })
+            } else {
+                lastExitHistoryRows.forEachIndexed { idx, row -> addMetricRow(exitsBody, row, idx > 0) }
+            }
+            addDetailSection(
+                "Process Exits & Restart History (${lastExitHistoryRows.size})",
+                "CrashLoopGuard window, Android exit reasons (FGS LMK vs cached) & kill history",
+                exitsBody
+            )
 
             val allMoviesBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             if (data.movies.isEmpty()) {

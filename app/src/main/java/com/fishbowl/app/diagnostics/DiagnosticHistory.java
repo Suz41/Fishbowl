@@ -593,7 +593,7 @@ public final class DiagnosticHistory {
         return out;
     }
 
-    static String exitReason(int reason) {
+    public static String exitReason(int reason) {
         switch (reason) {
             case 1: return "exit_self";
             case 2: return "signaled";
@@ -613,6 +613,73 @@ public final class DiagnosticHistory {
             case 16: return "package_updated";
             default: return "unknown_or_unmapped";
         }
+    }
+
+    public static String classifyExitRole(String processName, int reason, int importance) {
+        if (processName != null && processName.contains(":sandboxed_process")) {
+            return "webview";
+        }
+        if (reason == 15 || reason == 16) {
+            return "apk_update";
+        }
+        if (reason == 4 || reason == 5 || reason == 6) {
+            return "app_crash";
+        }
+        if (reason == 3) {
+            return (importance <= 0 || isServerForegroundImportance(importance)) ? "server_fgs_lmk" : "cached_idle_lmk";
+        }
+        if (reason == 10 || reason == 11) {
+            return "user_stop";
+        }
+        return (importance > 0 && importance >= 300) ? "cached_exit" : "os_exit";
+    }
+
+    public static java.util.List<MetricRow> getRecentAndroidExitRows(Context context, int maxItems) {
+        java.util.List<MetricRow> rows = new java.util.ArrayList<>();
+        if (context == null || Build.VERSION.SDK_INT < 30) return rows;
+        int limit = Math.max(1, Math.min(32, maxItems));
+        try {
+            ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (manager == null) return rows;
+            java.util.List<ApplicationExitInfo> exits = manager.getHistoricalProcessExitReasons(null, 0, limit);
+            java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("MMM d HH:mm:ss", java.util.Locale.US);
+            for (ApplicationExitInfo e : exits) {
+                String proc = e.getProcessName() != null ? e.getProcessName() : context.getPackageName();
+                int r = e.getReason();
+                int imp = e.getImportance();
+                String role = classifyExitRole(proc, r, imp);
+                String reasonText = exitReason(r);
+                StringBuilder note = new StringBuilder();
+                note.append(df.format(new java.util.Date(e.getTimestamp())))
+                        .append(" · pid=").append(e.getPid())
+                        .append(" · imp=").append(imp)
+                        .append(" · ").append(role);
+                if (e.getPss() > 0 || e.getRss() > 0) {
+                    note.append(" · ");
+                    if (e.getPss() > 0) note.append(e.getPss() / 1024L).append("MB pss ");
+                    if (e.getRss() > 0) note.append(e.getRss() / 1024L).append("MB rss");
+                }
+                String desc = e.getDescription();
+                if (desc != null && !desc.trim().isEmpty()) {
+                    String safe = desc.trim();
+                    if (safe.length() > 80) safe = safe.substring(0, 80);
+                    note.append(" · ").append(safe);
+                }
+                int tone = ("app_crash".equals(role) || "server_fgs_lmk".equals(role)) ? 3
+                        : ("os_exit".equals(role) ? 2 : 0);
+                String shortProc = proc.contains(":sandboxed_process") ? "WebView" : "App";
+                rows.add(new MetricRow(shortProc + " · " + reasonText, role, note.toString().trim(), tone));
+            }
+        } catch (RuntimeException ignored) {}
+        return rows;
+    }
+
+    public static java.util.List<String> getRecentAndroidExitLines(Context context, int maxItems) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (MetricRow row : getRecentAndroidExitRows(context, maxItems)) {
+            out.add(row.label + " [" + row.value + "] " + row.note);
+        }
+        return out;
     }
 
     static String chipsetLabel() {
@@ -3304,6 +3371,27 @@ public final class DiagnosticHistory {
                 if (item.has("durationMs")) result.append(" · ").append(metric(item, "durationMs", " ms"));
                 if (item.has("durationSeconds")) result.append(" · ").append(metric(item, "durationSeconds", " s"));
                 result.append('\n');
+            }
+            com.fishbowl.app.core.CrashLoopGuard.Snapshot guard =
+                    com.fishbowl.app.core.CrashLoopGuard.getSnapshot(context, System.currentTimeMillis());
+            result.append("\nCRASH-LOOP GUARD\n");
+            result.append("Window: ").append(guard.activeInWindow).append('/').append(guard.maxRestarts)
+                    .append(" active in 10 min");
+            if (guard.windowExpiresInMs > 0L) {
+                result.append(" (expires in ").append(guard.windowExpiresInMs / 1000L).append("s)");
+            }
+            result.append('\n');
+            for (int i = guard.entries.size() - 1; i >= Math.max(0, guard.entries.size() - 5); i--) {
+                com.fishbowl.app.core.CrashLoopGuard.RestartEntry e = guard.entries.get(i);
+                result.append(new java.util.Date(e.timestampMs)).append(" · ")
+                        .append(e.category).append(" · ").append(e.detail).append('\n');
+            }
+            java.util.List<String> exitLines = getRecentAndroidExitLines(context, 6);
+            if (!exitLines.isEmpty()) {
+                result.append("\nANDROID PROCESS EXITS (latest ").append(exitLines.size()).append(")\n");
+                for (String line : exitLines) {
+                    result.append(line).append('\n');
+                }
             }
             return result.toString();
         }
