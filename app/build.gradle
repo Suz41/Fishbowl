@@ -117,11 +117,11 @@ android {
                 keyAlias relAlias
                 storePassword relStorePw
                 keyPassword relKeyPw
-            } else if (isCi && isReleaseTask && !isReleaseValidation) {
-                throw new GradleException("FISHBOWL_RELEASE_KEYSTORE_PATH must be configured in CI for release builds! Refusing to sign production release APK with untrusted debug testkey.")
+            } else if (isReleaseTask && !isReleaseValidation) {
+                throw new GradleException("Release signing keystore is required for release builds! Configure FISHBOWL_RELEASE_KEYSTORE_PATH, FISHBOWL_RELEASE_KEY_ALIAS, FISHBOWL_RELEASE_STORE_PASSWORD, and FISHBOWL_RELEASE_KEY_PASSWORD for a production-signed APK, or pass -PvalidateReleaseCompilation=true for compilation validation only (never distribute or publish). Refusing silent fallback to public testkey_untrusted.jks.")
             } else {
-                if (isCi && isReleaseTask) {
-                    logger.warn("[SECURITY NOTICE] Release compilation validation build in CI: FISHBOWL_RELEASE_KEYSTORE_PATH not configured. Signing with untrusted testkey for compilation validation only. This artifact must NOT be published as a production release!")
+                if (isReleaseTask) {
+                    logger.warn("[SECURITY NOTICE] Release compilation validation build: signing with public testkey_untrusted.jks for validation only. This artifact must NOT be published or distributed as a production release!")
                 }
                 storeFile file('testkey_untrusted.jks')
                 keyAlias 'alias'

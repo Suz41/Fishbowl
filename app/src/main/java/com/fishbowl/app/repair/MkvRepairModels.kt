@@ -19,7 +19,11 @@ data class MkvStreamSummary(
     val isDefault: Boolean = false,
     val isForced: Boolean = false,
     val attachmentFileName: String? = null,
-    val attachmentMimeType: String? = null
+    val attachmentMimeType: String? = null,
+    val colorSpace: String? = null,
+    val colorTransfer: String? = null,
+    val colorPrimaries: String? = null,
+    val hdrFormat: String? = null
 )
 
 data class MkvInspectionReport(
@@ -80,6 +84,45 @@ enum class RemuxMode {
     SAFE_GENPTS_SKIP_DATA
 }
 
+/**
+ * Optional lossless editing instructions for MKV container repair.
+ * Defaults preserve every stream, flag, HDR property, chapter, and metadata tag unchanged.
+ */
+data class MkvRepairOptions(
+    val rebuildIndex: Boolean = true,
+    val repairTimestamps: Boolean = false,
+    val cuesToFront: Boolean = false,
+    val audioDelayMs: Int = 0,
+    val selectedStreamIndices: Set<Int>? = null, // null = keep all streams
+    val defaultAudioStreamIndex: Int? = null, // null = preserve existing
+    val defaultSubtitleStreamIndex: Int? = null, // null = preserve existing, -1 = clear all
+    val containerTitle: String? = null, // null = preserve existing
+    val streamTitles: Map<Int, String> = emptyMap(),
+    val streamLanguages: Map<Int, String> = emptyMap()
+) {
+    val hasCustomEdits: Boolean
+        get() = repairTimestamps || cuesToFront || audioDelayMs != 0 ||
+            selectedStreamIndices != null || defaultAudioStreamIndex != null ||
+            defaultSubtitleStreamIndex != null || containerTitle != null ||
+            streamTitles.isNotEmpty() || streamLanguages.isNotEmpty()
+}
+
+data class BatchRepairItemResult(
+    val displayName: String,
+    val sourcePath: String,
+    val success: Boolean,
+    val savedCopyPath: String? = null,
+    val message: String
+)
+
+data class BatchRepairSummary(
+    val total: Int,
+    val succeeded: Int,
+    val failed: Int,
+    val cancelled: Boolean,
+    val items: List<BatchRepairItemResult>
+)
+
 data class MkvRepairResult(
     val success: Boolean,
     val tempOutputFile: File? = null,
@@ -87,6 +130,7 @@ data class MkvRepairResult(
     val inspectionAfter: MkvInspectionReport? = null,
     val verification: MkvRepairVerification? = null,
     val usedMode: RemuxMode = RemuxMode.BASELINE,
+    val appliedOptions: MkvRepairOptions = MkvRepairOptions(),
     val skippedStreamsNote: String? = null,
     val errorMessage: String? = null
 )

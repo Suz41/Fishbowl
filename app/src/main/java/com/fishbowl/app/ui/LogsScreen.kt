@@ -84,6 +84,13 @@ class LogsScreen(
     private var benchSubTabResultsBtn: Button? = null
     private var benchRunBtn: Button? = null
     private var benchAutoBtn: Button? = null
+    private var benchLastResultText: String = ""
+    private var benchLastResultTone: Int = 0
+    private var benchControlsHintView: TextView? = null
+    private val benchDetailSections = ArrayList<UiStyle.CollapsibleSection>()
+    private val expandedBenchSections = LinkedHashSet<String>()
+    private val benchDetailSectionKeys = ArrayList<String>()
+    private var lastInstallBenchRows: List<DiagnosticHistory.MetricRow> = emptyList()
     private var lastBenchData: DiagnosticHistory.BenchViewData? = null
     private var lastBenchReportText = ""
     private val benchHandler = Handler(Looper.getMainLooper())
@@ -367,7 +374,7 @@ class LogsScreen(
             text = "$"
             textSize = 12f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            setTextColor(0xFFFDE68A.toInt())
+            setTextColor(UiStyle.toneColor(activity, 2))
             setPadding(0, 0, UiStyle.dp(activity, 6), 0)
         })
 
@@ -438,15 +445,17 @@ class LogsScreen(
         benchRunBtn = Button(activity).apply {
             UiStyle.stylePrimaryButton(activity, this, "RUN ALL")
             textSize = 9.5f
+            contentDescription = "Run hardware and software codec benchmark suite"
             setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
             setOnClickListener { onBenchRunClicked() }
         }
-        actionRow.addView(benchRunBtn, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 30), 1.0f).apply {
+        actionRow.addView(benchRunBtn, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 34), 1.0f).apply {
             rightMargin = UiStyle.dp(activity, 6)
         })
 
         benchAutoBtn = Button(activity).apply {
             textSize = 9.5f
+            contentDescription = "Toggle automatic one-shot benchmark per build"
             setPadding(UiStyle.dp(activity, 10), 0, UiStyle.dp(activity, 10), 0)
             setOnClickListener {
                 val next = !DiagnosticHistory.isAutoBenchEnabled(activity)
@@ -456,20 +465,39 @@ class LogsScreen(
                 if (next) maybeTriggerAutoBenchmark()
             }
         }
-        actionRow.addView(benchAutoBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 30)).apply {
+        actionRow.addView(benchAutoBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 34)).apply {
             rightMargin = UiStyle.dp(activity, 6)
         })
 
         val exportBtn = Button(activity).apply {
             UiStyle.styleSecondaryButton(activity, this, "EXPORT")
             textSize = 9.5f
+            contentDescription = "Export or copy benchmark diagnostic report"
             setPadding(UiStyle.dp(activity, 12), 0, UiStyle.dp(activity, 12), 0)
             setOnClickListener { exportBenchReport() }
         }
-        actionRow.addView(exportBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 30)))
+        actionRow.addView(exportBtn, LinearLayout.LayoutParams(-2, UiStyle.dp(activity, 34)))
 
-        box.addView(actionRow, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = UiStyle.dp(activity, 10)
+        val controlCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiStyle.borderedRoundedDrawable(
+                UiStyle.card(activity),
+                UiStyle.borderColor(activity),
+                UiStyle.dp(activity, 1),
+                UiStyle.dp(activity, 12)
+            )
+            setPadding(UiStyle.dp(activity, 12), UiStyle.dp(activity, 10), UiStyle.dp(activity, 12), UiStyle.dp(activity, 10))
+        }
+        controlCard.addView(actionRow)
+        benchControlsHintView = TextView(activity).apply {
+            text = "Tests synthetic H.264/HEVC/VP9/AV1 decode & encode in private temp clips. Stop Jellyfin first for accurate HW vs SW results."
+            textSize = 10f
+            setTextColor(UiStyle.mutedText(activity))
+            setPadding(0, UiStyle.dp(activity, 6), 0, 0)
+        }
+        controlCard.addView(benchControlsHintView)
+        box.addView(controlCard, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = UiStyle.dp(activity, 8)
         })
 
         benchStatusView = TextView(activity).apply {
@@ -576,19 +604,43 @@ class LogsScreen(
         }
     }
 
+    private fun friendlyBenchMessage(raw: String): Pair<String, Int> {
+        val lower = raw.lowercase(Locale.ROOT)
+        val codes = listOf(
+            "server_active", "thermal_severe", "low_memory", "previous_child_still_running",
+            "cancelled", "timeout", "cleanup_failed", "launch_failed", "incomplete_output"
+        )
+        for (code in codes) {
+            if (lower.contains(code) || lower.contains(code.replace('_', ' '))) {
+                return BenchmarkRunner.explainBlockReason(code) to if (code == "cancelled") 0 else 2
+            }
+        }
+        return if (lower.contains("failed") || lower.contains("error")) raw to 3
+        else raw to 1
+    }
+
     private fun onBenchRunClicked() {
         if (BenchmarkRunner.isRunning()) {
             BenchmarkRunner.cancel()
-            benchStatusView?.text = "Cancellation requested…"
+            benchLastResultText = "Cancellation requested. Stopping active FFmpeg test..."
+            benchLastResultTone = 2
+            benchStatusView?.visibility = View.VISIBLE
+            benchStatusView?.setTextColor(UiStyle.toneColor(activity, 2))
+            benchStatusView?.text = benchLastResultText
             return
         }
+        benchLastResultText = ""
         updateBenchRunButton(true)
-        benchStatusView?.text = "Starting all-in-one suite…"
+        benchStatusView?.visibility = View.VISIBLE
+        benchStatusView?.setTextColor(UiStyle.secondaryText(activity))
+        benchStatusView?.text = "Starting HW vs SW benchmark suite..."
         val accepted = BenchmarkRunner.startAll(
             activity,
             BenchmarkRunner.ProgressListener { msg ->
                 activity.runOnUiThread {
                     if (!activity.isFinishing && !activity.isDestroyed) {
+                        benchStatusView?.visibility = View.VISIBLE
+                        benchStatusView?.setTextColor(UiStyle.secondaryText(activity))
                         benchStatusView?.text = msg
                     }
                 }
@@ -596,8 +648,13 @@ class LogsScreen(
             BenchmarkRunner.Listener { msg ->
                 activity.runOnUiThread {
                     if (!activity.isFinishing && !activity.isDestroyed) {
+                        val (friendly, tone) = friendlyBenchMessage(msg)
+                        benchLastResultText = friendly
+                        benchLastResultTone = tone
                         updateBenchRunButton(BenchmarkRunner.isRunning())
-                        benchStatusView?.text = msg
+                        benchStatusView?.visibility = View.VISIBLE
+                        benchStatusView?.setTextColor(UiStyle.toneColor(activity, tone))
+                        benchStatusView?.text = friendly
                         refreshBenchUi()
                     }
                 }
@@ -605,7 +662,11 @@ class LogsScreen(
         )
         if (!accepted) {
             updateBenchRunButton(BenchmarkRunner.isRunning())
-            benchStatusView?.text = "Another benchmark is already running."
+            benchLastResultText = "Another benchmark is already running."
+            benchLastResultTone = 2
+            benchStatusView?.visibility = View.VISIBLE
+            benchStatusView?.setTextColor(UiStyle.toneColor(activity, 2))
+            benchStatusView?.text = benchLastResultText
         }
     }
 
@@ -756,24 +817,51 @@ class LogsScreen(
         val activeLines = PlaybackReportTracker.getActiveLiveLines()
         val statusText = when {
             running && liveProgress.isNotEmpty() -> liveProgress
-            running -> "Running speed tests..."
+            running -> "Running codec speed tests..."
+            benchLastResultText.isNotEmpty() -> benchLastResultText
             activeLines.isNotEmpty() -> "Tracking ${activeLines.size} active stream(s)"
             else -> ""
         }
         benchStatusView?.apply {
             text = statusText
+            setTextColor(
+                if (!running && benchLastResultText.isNotEmpty()) UiStyle.toneColor(activity, benchLastResultTone)
+                else UiStyle.secondaryText(activity)
+            )
             visibility = if (statusText.isNotEmpty()) View.VISIBLE else View.GONE
         }
         termExecutor.execute {
             val data = runCatching {
                 DiagnosticHistory.buildBenchViewData(appCtx, activeLines)
             }.getOrNull()
+            val installHistory = runCatching {
+                com.fishbowl.app.install.StagedInstall.readInstallBenchHistory(appCtx.filesDir)
+                    .asReversed()
+                    .map { obj ->
+                        val mode = obj.optString("mode", "unknown")
+                        val totalSec = obj.optLong("totalMs", 0L) / 1000.0
+                        val extractSec = obj.optLong("extractMs", 0L) / 1000.0
+                        val smokeMs = obj.optLong("smokeMs", 0L)
+                        val swapMs = obj.optLong("swapMs", 0L)
+                        val workers = obj.optInt("workers", 0)
+                        val thermal = obj.optInt("thermalStatus", -1)
+                        val reused = obj.optInt("reusedFiles", 0)
+                        DiagnosticHistory.MetricRow(
+                            "Runtime $mode install",
+                            String.format(Locale.US, "%.2fs", totalSec),
+                            String.format(Locale.US, "extract %.2fs · smoke %dms · swap %dms · workers %d · thermal %d · reused %d",
+                                extractSec, smokeMs, swapMs, workers, thermal, reused),
+                            if (obj.optBoolean("pendingVerify", false)) 0 else 1
+                        )
+                    }
+            }.getOrDefault(emptyList())
             val copyText = runCatching {
                 DiagnosticHistory.buildAllInOneReport(appCtx, activeLines)
             }.getOrDefault("")
             activity.runOnUiThread {
                 if (!activity.isFinishing && !activity.isDestroyed && tabMode == TabMode.BENCH) {
                     lastBenchReportText = copyText
+                    lastInstallBenchRows = installHistory
                     if (data != null) {
                         lastBenchData = data
                         renderBenchCards(data)
@@ -796,12 +884,7 @@ class LogsScreen(
         }
     }
 
-    private fun toneColor(tone: Int): Int = when (tone) {
-        1 -> 0xFF86EFAC.toInt() // soft green
-        2 -> 0xFFFDE68A.toInt() // soft amber
-        3 -> 0xFFFCA5A5.toInt() // soft red
-        else -> UiStyle.COLOR_PRIMARY_TEXT
-    }
+    private fun toneColor(tone: Int): Int = UiStyle.toneColor(activity, tone)
 
     private fun createBenchCard(title: String, subtitle: String? = null): LinearLayout {
         val card = LinearLayout(activity).apply {
@@ -986,16 +1069,92 @@ class LogsScreen(
         val clean = rawBadge.substringBefore("·").trim()
         return when {
             clean.equals("Direct Play", true) -> "Direct Play"
-            clean.equals("Direct Stream", true) -> "Direct Stream"
-            clean.contains("HW", true) || clean.contains("Hardware", true) -> "HW Transcode"
-            clean.contains("SW", true) || clean.contains("Software", true) -> "SW Transcode"
-            clean.contains("Audio", true) -> "Audio Only"
+            clean.equals("Remux", true) || clean.equals("Direct Stream", true) -> "Remux"
+            clean.equals("Full HW", true) -> "Full HW"
+            clean.equals("Full SW", true) -> "Full SW"
+            clean.equals("Hybrid", true) -> "Hybrid"
+            clean.equals("Audio-Only", true) || clean.contains("Audio", true) -> "Audio-Only"
+            clean.contains("HW", true) || clean.contains("Hardware", true) -> "Full HW"
+            clean.contains("SW", true) || clean.contains("Software", true) -> "Full SW"
             clean.isNotEmpty() -> clean
             else -> "Played"
         }
     }
 
+    private fun buildHwSwCardBody(cardData: DiagnosticHistory.HwSwComparisonCard): LinearLayout {
+        val wrap = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(TextView(activity).apply {
+            text = "${cardData.title} · ${cardData.resolution}"
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(UiStyle.primaryText(activity))
+            setPadding(0, 0, 0, UiStyle.dp(activity, 4))
+        })
+
+        fun addMethodBlock(m: DiagnosticHistory.MethodMetric) {
+            val box = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiStyle.borderedRoundedDrawable(
+                    UiStyle.surfaceElevated(activity),
+                    UiStyle.borderColor(activity),
+                    UiStyle.dp(activity, 1),
+                    UiStyle.dp(activity, 8)
+                )
+                setPadding(UiStyle.dp(activity, 10), UiStyle.dp(activity, 8), UiStyle.dp(activity, 10), UiStyle.dp(activity, 8))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiStyle.dp(activity, 6) }
+            }
+            val top = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            top.addView(TextView(activity).apply {
+                text = "${m.methodLabel} (${m.processingPath})"
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(UiStyle.primaryText(activity))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            top.addView(TextView(activity).apply {
+                text = m.whenLabel
+                textSize = 9.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.mutedText(activity))
+            })
+            box.addView(top)
+            box.addView(TextView(activity).apply {
+                text = "Codec: ${m.codec} · Dec: ${m.decoder} · Enc: ${m.encoder}"
+                textSize = 10f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.secondaryText(activity))
+                setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+            })
+            box.addView(TextView(activity).apply {
+                text = "Speed: ${m.speedText} · FPS: ${m.fpsText} · CPU: ${m.cpuText}"
+                textSize = 10f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.primaryText(activity))
+                setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+            })
+            box.addView(TextView(activity).apply {
+                text = "RAM: ${m.ramText} · Swap: ${m.swapText} · Thermal: ${m.thermalText} · Battery: ${m.batteryText}"
+                textSize = 9.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiStyle.mutedText(activity))
+                setPadding(0, UiStyle.dp(activity, 2), 0, 0)
+            })
+            wrap.addView(box)
+        }
+
+        addMethodBlock(cardData.hw)
+        addMethodBlock(cardData.sw)
+
+        cardData.verdicts.forEachIndexed { idx, row ->
+            addMetricRow(wrap, row, idx > 0)
+        }
+        return wrap
+    }
+
     private fun renderBenchCards(data: DiagnosticHistory.BenchViewData) {
+        val prevScrollY = if (benchSubTab == BenchSubTab.RESULTS) (benchReportScroll?.scrollY ?: 0) else 0
         val root = benchContentLayout ?: return
         root.removeAllViews()
 
@@ -1145,6 +1304,29 @@ class LogsScreen(
                 root.addView(healthLine)
             }
 
+            val conclusionsCard = createBenchCard("Performance Conclusions", "Based strictly on measured comparable data")
+            val conclusions = if (data.conclusions.isNotEmpty()) data.conclusions else listOf("Run benchmarks or play media to generate measured conclusions.")
+            conclusions.forEachIndexed { idx, line ->
+                if (idx > 0) conclusionsCard.addView(UiStyle.createSpacer(activity, 4))
+                val bulletRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.TOP
+                }
+                bulletRow.addView(View(activity).apply {
+                    background = UiStyle.circleDrawable(UiStyle.mutedText(activity))
+                }, LinearLayout.LayoutParams(UiStyle.dp(activity, 4), UiStyle.dp(activity, 4)).apply {
+                    topMargin = UiStyle.dp(activity, 6)
+                    rightMargin = UiStyle.dp(activity, 8)
+                })
+                bulletRow.addView(TextView(activity).apply {
+                    text = line
+                    textSize = 11f
+                    setTextColor(UiStyle.secondaryText(activity))
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                conclusionsCard.addView(bulletRow)
+            }
+            root.addView(conclusionsCard)
+
             val movieCard = createBenchCard("Recent Plays")
             if (data.movies.isEmpty()) {
                 movieCard.addView(TextView(activity).apply {
@@ -1163,7 +1345,12 @@ class LogsScreen(
                     val client = devParts.getOrNull(1)?.takeIf {
                         it.isNotBlank() && !it.startsWith("Battery ", true) && !it.startsWith("Peak ", true)
                     }
-                    val meta = listOfNotNull(dur.takeIf { it.isNotBlank() }, client).joinToString(" · ")
+                    val verdict = m.modeBadge.substringAfter("·", "").trim()
+                    val meta = listOfNotNull(
+                        dur.takeIf { it.isNotBlank() },
+                        client,
+                        verdict.takeIf { it.isNotBlank() && !it.equals("Smooth", true) }
+                    ).joinToString(" · ")
                     val row = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -1201,53 +1388,133 @@ class LogsScreen(
             }
             root.addView(movieCard)
         } else {
-            // DETAILS sub-tab: full technical health, memory, library, comparisons, starts, movies & tests
-            val healthCard = createBenchCard("Server Health & Speed", data.deviceLabel)
-            data.healthRows.forEachIndexed { idx, row -> addMetricRow(healthCard, row, idx > 0) }
-            root.addView(healthCard)
+            // DETAILS sub-tab: all sections collapsible, collapsed by default, with Expand All / Collapse All
+            benchDetailSections.clear()
+            benchDetailSectionKeys.clear()
+            val expandBar = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = UiStyle.dp(activity, 8)
+                }
+            }
+            expandBar.addView(Button(activity).apply {
+                UiStyle.styleSecondaryButton(activity, this, "EXPAND ALL")
+                textSize = 9.5f
+                contentDescription = "Expand all benchmark detail sections"
+                setOnClickListener {
+                    expandedBenchSections.addAll(benchDetailSectionKeys)
+                    benchDetailSections.forEach { it.setExpanded(true, animate = false) }
+                }
+            }, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 30), 1f).apply { rightMargin = UiStyle.dp(activity, 6) })
+            expandBar.addView(Button(activity).apply {
+                UiStyle.styleSecondaryButton(activity, this, "COLLAPSE ALL")
+                textSize = 9.5f
+                contentDescription = "Collapse all benchmark detail sections"
+                setOnClickListener {
+                    expandedBenchSections.clear()
+                    benchDetailSections.forEach { it.setExpanded(false, animate = false) }
+                }
+            }, LinearLayout.LayoutParams(0, UiStyle.dp(activity, 30), 1f))
+            root.addView(expandBar)
 
-            val memCard = createBenchCard("Memory, CPU & Battery", "Combined Fishbowl app + Jellyfin server")
-            data.memoryPowerRows.forEachIndexed { idx, row -> addMetricRow(memCard, row, idx > 0) }
-            root.addView(memCard)
+            fun addDetailSection(title: String, subtitle: String, body: View) {
+                val sectionKey = title.substringBefore(" (")
+                benchDetailSectionKeys.add(sectionKey)
+                val handle = UiStyle.createCollapsibleCardHandle(
+                    activity, title, subtitle, body,
+                    initiallyExpanded = expandedBenchSections.contains(sectionKey), compact = true
+                )
+                handle.onToggle = { expanded ->
+                    if (expanded) expandedBenchSections.add(sectionKey)
+                    else expandedBenchSections.remove(sectionKey)
+                }
+                benchDetailSections.add(handle)
+                root.addView(handle.card)
+            }
 
-            val libCard = createBenchCard("Library & Transcoding")
-            data.libraryTranscodeRows.forEachIndexed { idx, row -> addMetricRow(libCard, row, idx > 0) }
-            root.addView(libCard)
+            val healthBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            data.healthRows.forEachIndexed { idx, row -> addMetricRow(healthBody, row, idx > 0) }
+            addDetailSection("Server Health & Speed", data.deviceLabel, healthBody)
 
-            val baseCard = createBenchCard(
-                "First vs Latest Comparison",
-                "Your very first recorded values stay locked so you can always compare progress."
-            )
-            if (data.firstVsLatest.isEmpty()) {
-                baseCard.addView(TextView(activity).apply {
-                    text = "Start the server or run a scan to build your first comparison baseline."
+            val memBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            data.memoryPowerRows.forEachIndexed { idx, row -> addMetricRow(memBody, row, idx > 0) }
+            addDetailSection("Memory, CPU & Battery", "Combined Fishbowl app + Jellyfin server", memBody)
+
+            val libBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            data.libraryTranscodeRows.forEachIndexed { idx, row -> addMetricRow(libBody, row, idx > 0) }
+            addDetailSection("Library & Transcoding", "Encoding config and runtime log notes", libBody)
+
+            val hwSwBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            if (data.hwSwComparisons.isEmpty()) {
+                hwSwBody.addView(TextView(activity).apply {
+                    text = "No comparable HW vs SW measurements yet. Stop Jellyfin and tap RUN ALL."
                     textSize = 11f
-                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                    setTextColor(UiStyle.mutedText(activity))
                 })
             } else {
-                data.firstVsLatest.forEachIndexed { idx, row -> addComparisonRow(baseCard, row, idx > 0) }
+                data.hwSwComparisons.forEachIndexed { idx, cardData ->
+                    if (idx > 0) hwSwBody.addView(UiStyle.createDivider(activity, 10))
+                    hwSwBody.addView(buildHwSwCardBody(cardData))
+                }
             }
-            root.addView(baseCard)
+            addDetailSection(
+                "HW vs SW Comparisons (${data.hwSwComparisons.size})",
+                "Actual decoder, encoder, path, FPS, speed, CPU, RAM, swap, thermal & battery",
+                hwSwBody
+            )
+
+            val pathBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            if (data.pathBreakdown.isEmpty()) {
+                pathBody.addView(TextView(activity).apply {
+                    text = "Play media to populate Full HW / Full SW / Hybrid / Audio-Only / Remux / Direct Play stats."
+                    textSize = 11f
+                    setTextColor(UiStyle.mutedText(activity))
+                })
+            } else {
+                data.pathBreakdown.forEachIndexed { idx, ps ->
+                    val parts = ArrayList<String>()
+                    parts.add("${ps.sessions} session${if (ps.sessions == 1) "" else "s"}")
+                    parts.add(String.format(Locale.US, "avg %.1f stalls", ps.avgStalls))
+                    if (ps.avgPeakPssMb != null) parts.add(String.format(Locale.US, "PSS %.0f MB", ps.avgPeakPssMb))
+                    if (ps.avgPeakTempC != null) parts.add(String.format(Locale.US, "%.1f C", ps.avgPeakTempC))
+                    addMetricRow(
+                        pathBody,
+                        DiagnosticHistory.MetricRow(ps.path, String.format(Locale.US, "%.1f stalls", ps.avgStalls), parts.joinToString(" · "), ps.tone),
+                        idx > 0
+                    )
+                }
+            }
+            addDetailSection("Playback Path Breakdown (${data.pathBreakdown.size})", "Full HW, Full SW, Hybrid, Audio-Only, Remux & Direct Play", pathBody)
+
+            val baseBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            if (data.firstVsLatest.isEmpty()) {
+                baseBody.addView(TextView(activity).apply {
+                    text = "Start the server or run a scan to build your first comparison baseline."
+                    textSize = 11f
+                    setTextColor(UiStyle.mutedText(activity))
+                })
+            } else {
+                data.firstVsLatest.forEachIndexed { idx, row -> addComparisonRow(baseBody, row, idx > 0) }
+            }
+            addDetailSection("First vs Latest Baseline", "Locked baseline vs latest measurements", baseBody)
 
             if (data.otherComparisons.isNotEmpty()) {
-                val moreCard = createBenchCard("More Comparisons", "Recent changes and playback modes")
-                data.otherComparisons.forEachIndexed { idx, row -> addComparisonRow(moreCard, row, idx > 0) }
-                root.addView(moreCard)
+                val moreBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                data.otherComparisons.forEachIndexed { idx, row -> addComparisonRow(moreBody, row, idx > 0) }
+                addDetailSection("More Comparisons (${data.otherComparisons.size})", "Recent changes and playback mode deltas", moreBody)
             }
 
-            val startsCard = createBenchCard(
-                "All Saved Server Starts (${data.starts.size})",
-                "Tracks up to 500 events; first start stays saved separately."
-            )
+            val startsBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             if (data.starts.isEmpty()) {
-                startsCard.addView(TextView(activity).apply {
+                startsBody.addView(TextView(activity).apply {
                     text = "No starts recorded yet."
                     textSize = 11f
-                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                    setTextColor(UiStyle.mutedText(activity))
                 })
             } else {
                 data.starts.forEachIndexed { idx, se ->
-                    if (idx > 0) startsCard.addView(UiStyle.createDivider(activity, 5))
+                    if (idx > 0) startsBody.addView(UiStyle.createDivider(activity, 5))
                     val tag = when {
                         se.isFirst && se.isLatest -> " (1st & latest)"
                         se.isFirst -> " (first)"
@@ -1263,12 +1530,12 @@ class LogsScreen(
                         addView(TextView(activity).apply {
                             text = "Start #${se.index}$tag · ${se.whenLabel}"
                             textSize = 11.5f
-                            setTextColor(if (se.isFirst || se.isLatest) Color.WHITE else UiStyle.COLOR_SECONDARY_TEXT)
+                            setTextColor(if (se.isFirst || se.isLatest) UiStyle.primaryText(activity) else UiStyle.secondaryText(activity))
                         })
                         addView(TextView(activity).apply {
                             text = se.detail
                             textSize = 10f
-                            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                            setTextColor(UiStyle.mutedText(activity))
                         })
                     }
                     row.addView(left, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = UiStyle.dp(activity, 8) })
@@ -1276,42 +1543,63 @@ class LogsScreen(
                         text = se.duration
                         textSize = 12f
                         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                        setTextColor(Color.WHITE)
+                        setTextColor(UiStyle.primaryText(activity))
                     })
-                    startsCard.addView(row)
+                    startsBody.addView(row)
                 }
             }
-            root.addView(startsCard)
+            addDetailSection("All Saved Server Starts (${data.starts.size})", "Up to 500 events; first start saved separately", startsBody)
 
-            val allMoviesCard = createBenchCard(
-                "All Saved Movies (${data.totalMovies})",
-                "Stores up to 120 playback sessions."
-            )
-            if (data.movies.isEmpty()) {
-                allMoviesCard.addView(TextView(activity).apply {
-                    text = "No movies recorded yet."
+            val installBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            if (lastInstallBenchRows.isEmpty()) {
+                installBody.addView(TextView(activity).apply {
+                    text = "No persisted runtime install timings yet."
                     textSize = 11f
-                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                    setTextColor(UiStyle.mutedText(activity))
                 })
             } else {
-                data.movies.forEachIndexed { idx, m -> addMovieRow(allMoviesCard, m, idx > 0) }
+                lastInstallBenchRows.forEachIndexed { idx, row -> addMetricRow(installBody, row, idx > 0) }
             }
-            root.addView(allMoviesCard)
+            addDetailSection("Runtime Install History (${lastInstallBenchRows.size})", "Persisted outside logcat (install_bench_history.jsonl)", installBody)
 
-            val testsCard = createBenchCard(
-                "All Speed Tests (${data.speedTests.size})",
-                "Synthetic tests are not real Jellyfin playback. Stores up to 160 records."
-            )
+            val allMoviesBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            if (data.movies.isEmpty()) {
+                allMoviesBody.addView(TextView(activity).apply {
+                    text = "No playback sessions recorded yet."
+                    textSize = 11f
+                    setTextColor(UiStyle.mutedText(activity))
+                })
+            } else {
+                data.movies.forEachIndexed { idx, m -> addMovieRow(allMoviesBody, m, idx > 0) }
+            }
+            addDetailSection("All Saved Playback Sessions (${data.totalMovies})", "Stores up to 120 playback sessions", allMoviesBody)
+
+            val testsBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             if (data.speedTests.isEmpty()) {
-                testsCard.addView(TextView(activity).apply {
+                testsBody.addView(TextView(activity).apply {
                     text = "No codec speed tests yet. Tap RUN ALL when the server is stopped."
                     textSize = 11f
-                    setTextColor(UiStyle.COLOR_MUTED_TEXT)
+                    setTextColor(UiStyle.mutedText(activity))
                 })
             } else {
-                data.speedTests.forEachIndexed { idx, row -> addMetricRow(testsCard, row, idx > 0) }
+                data.speedTests.forEachIndexed { idx, row -> addMetricRow(testsBody, row, idx > 0) }
             }
-            root.addView(testsCard)
+            addDetailSection("Measured Speed Tests (${data.speedTests.size})", "Synthetic tests (not real Jellyfin playback). Up to 160 records", testsBody)
+
+            val capBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            if (data.codecCapabilities.isEmpty()) {
+                capBody.addView(TextView(activity).apply {
+                    text = "No Android Codec2 capabilities reported (requires API 29+)."
+                    textSize = 11f
+                    setTextColor(UiStyle.mutedText(activity))
+                })
+            } else {
+                data.codecCapabilities.forEachIndexed { idx, row -> addMetricRow(capBody, row, idx > 0) }
+            }
+            addDetailSection("Advertised Hardware Codecs (${data.codecCapabilities.size})", "Capabilities only (NOT measured speed or Jellyfin HW proof)", capBody)
+            if (prevScrollY > 0) {
+                benchReportScroll?.post { benchReportScroll?.scrollTo(0, prevScrollY) }
+            }
         }
     }
 
@@ -1324,7 +1612,7 @@ class LogsScreen(
                 lastBenchReportText = ""
                 if (!termInitialized) {
                     termInitialized = true
-                    appendTerminalLine("Fishbowl Terminal · App sandbox (no root)", 0xFFFDE68A.toInt())
+                    appendTerminalLine("Fishbowl Terminal · App sandbox (no root)", UiStyle.toneColor(activity, 2))
                     appendTerminalLine("Type 'help' for built-in fixes (url, status, health, heal-db, port, sessions).", UiStyle.COLOR_SECONDARY_TEXT)
                     appendTerminalLine("Secrets and tokens are automatically redacted from output.", UiStyle.COLOR_MUTED_TEXT)
                     renderTerminal()
@@ -1490,7 +1778,7 @@ class LogsScreen(
                 if (res.clearTerminal) {
                     termBuffer.clear()
                 } else if (res.output.isNotEmpty()) {
-                    appendTerminalLine(res.output, if (res.isError) 0xFFFCA5A5.toInt() else 0xFFE4E4E7.toInt())
+                    appendTerminalLine(res.output, if (res.isError) UiStyle.toneColor(activity, 3) else UiStyle.primaryText(activity))
                 }
                 renderTerminal()
                 logsStatusSubtitle?.text = if (res.isError) {
@@ -1756,9 +2044,9 @@ class LogsScreen(
         val mStart = ssb.length
         ssb.append(line)
         val color = when (level) {
-            "ERROR" -> 0xFFFCA5A5.toInt()
-            "WARNING" -> 0xFFFDE68A.toInt()
-            else -> 0xFFE4E4E7.toInt()
+            "ERROR" -> UiStyle.toneColor(activity, 3)
+            "WARNING" -> UiStyle.toneColor(activity, 2)
+            else -> UiStyle.primaryText(activity)
         }
         ssb.setSpan(ForegroundColorSpan(color), mStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return true

@@ -235,51 +235,46 @@ object MkvRepairEngine {
     )
 
     @JvmStatic
-    fun resolveFFmpegBinary(): File {
-        val fromDiag = TranscodingDiagnostics.getFFmpegExecutable()
-        if (fromDiag.isFile && fromDiag.canExecute()) return fromDiag
-        val prefix = AppPaths.prefixDir
-        val resolved = com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(
-            com.fishbowl.app.FishbowlApplication.getInstance(), prefix
-        )
-        if (resolved.isFile && resolved.canExecute()) return resolved
-        return File(prefix, "bin/ffmpeg")
-    }
+    fun resolveFFmpegBinary(): File = resolveFFmpegBinary(com.fishbowl.app.FishbowlApplication.getInstance())
 
     @JvmStatic
     fun resolveFFmpegBinary(context: Context?): File {
+        val fromDiag = TranscodingDiagnostics.getFFmpegExecutable()
+        if (fromDiag.isFile && fromDiag.canExecute()) return fromDiag
         val prefix = AppPaths.prefixDir
         val resolved = com.fishbowl.app.core.NativeExecutables.resolveFfmpegExecutable(context, prefix)
-        if (resolved.exists()) return resolved
-        return resolveFFmpegBinary()
+        if (resolved.isFile && resolved.canExecute()) return resolved
+        return resolved
     }
+
+    @JvmStatic
+    fun resolveFFprobeBinary(): File = resolveFFprobeBinary(com.fishbowl.app.FishbowlApplication.getInstance())
 
     @JvmStatic
     fun resolveFFprobeBinary(context: Context?): File {
         val prefix = AppPaths.prefixDir
         val resolved = com.fishbowl.app.core.NativeExecutables.resolveFfprobeExecutable(context, prefix)
-        if (resolved.exists()) return resolved
-        return resolveFFprobeBinary()
-    }
-
-    @JvmStatic
-    fun resolveFFprobeBinary(): File {
-        val ffmpeg = resolveFFmpegBinary()
+        if (resolved.isFile && resolved.canExecute()) return resolved
+        val ffmpeg = resolveFFmpegBinary(context)
         val sibling = ffmpeg.parentFile?.let { File(it, "ffprobe") }
         if (sibling != null && sibling.isFile && sibling.canExecute()) return sibling
-        val prefix = AppPaths.prefixDir
-        val resolved = com.fishbowl.app.core.NativeExecutables.resolveFfprobeExecutable(
-            com.fishbowl.app.FishbowlApplication.getInstance(), prefix
-        )
-        if (resolved.isFile && resolved.canExecute()) return resolved
-        return File(prefix, "bin/ffprobe")
+        return resolved
     }
 
-    private fun buildLibraryPathEnv(): String {
+    private fun applyRuntimeEnv(pb: ProcessBuilder, context: Context?) {
         val prefix = AppPaths.prefixDir
-        val libDir = File(prefix, "lib").absolutePath
-        val ffmpegLibDir = File(prefix, "opt/jellyfin/lib").absolutePath
-        return "$libDir:$ffmpegLibDir"
+        val env = pb.environment()
+        try {
+            com.fishbowl.app.core.NativeRuntimeEnvironment.apply(env, prefix, true)
+        } catch (_: Throwable) {
+            env["LD_LIBRARY_PATH"] = "${File(prefix, "lib").absolutePath}:${File(prefix, "opt/jellyfin/lib").absolutePath}"
+        }
+        try {
+            env["HOME"] = AppPaths.homeDir.absolutePath
+        } catch (_: Throwable) {}
+        if (context != null) {
+            env["TMPDIR"] = context.cacheDir.absolutePath
+        }
     }
 
     @JvmStatic
@@ -377,55 +372,154 @@ object MkvRepairEngine {
     }
 
     @JvmStatic
+    fun recommendedReserveIndexSpace(sizeBytes: Long): String = when {
+        sizeBytes >= 16L * 1024L * 1024L * 1024L -> "2048k"
+        sizeBytes >= 6L * 1024L * 1024L * 1024L -> "1024k"
+        sizeBytes >= 2L * 1024L * 1024L * 1024L -> "512k"
+        else -> "200k"
+    }
+
+    @JvmStatic
     fun buildRemuxCommand(
         ffmpegPath: String,
         inputPath: String,
         outputPath: String,
         inspection: MkvInspectionReport?,
         mode: RemuxMode
+    ): List<String> = buildRemuxCommand(ffmpegPath, inputPath, outputPath, inspection, mode, MkvRepairOptions())
+
+    @JvmStatic
+    fun buildRemuxCommand(
+        ffmpegPath: String,
+        inputPath: String,
+        outputPath: String,
+        inspection: MkvInspectionReport?,
+        mode: RemuxMode,
+        options: MkvRepairOptions
     ): List<String> {
         val cmd = ArrayList<String>()
         cmd.add(ffmpegPath)
         cmd.add("-hide_banner")
         cmd.add("-nostdin")
         cmd.add("-y")
-        if (mode == RemuxMode.SAFE_GENPTS_SKIP_DATA || inspection?.hasTimestampWarning == true) {
+        val wantGenPts = options.repairTimestamps || mode == RemuxMode.SAFE_GENPTS_SKIP_DATA || inspection?.hasTimestampWarning == true
+        if (wantGenPts) {
             cmd.add("-fflags")
             cmd.add("+genpts")
         }
         cmd.add("-i")
         cmd.add(inputPath)
 
-        if (mode == RemuxMode.SAFE_GENPTS_SKIP_DATA || (inspection != null && inspection.otherStreams.isNotEmpty())) {
-            // Explicitly map supported Matroska stream categories and omit unsupported data streams.
-            cmd.add("-map")
-            cmd.add("0:v?")
-            cmd.add("-map")
-            cmd.add("0:a?")
-            cmd.add("-map")
-            cmd.add("0:s?")
-            cmd.add("-map")
-            cmd.add("0:t?")
+        val useAudioShiftInput = options.audioDelayMs != 0
+        if (useAudioShiftInput) {
+            val offsetSec = String.format(Locale.US, "%.3f", options.audioDelayMs / 1000.0)
+            cmd.add("-itsoffset")
+            cmd.add(offsetSec)
+            cmd.add("-i")
+            cmd.add(inputPath)
+        }
+
+        val selected = options.selectedStreamIndices
+        val audioInputIdx = if (useAudioShiftInput) 1 else 0
+        val outAudioOrder = ArrayList<MkvStreamSummary>()
+        val outSubOrder = ArrayList<MkvStreamSummary>()
+        val outVideoOrder = ArrayList<MkvStreamSummary>()
+
+        if (selected != null && inspection != null) {
+            for (s in inspection.videoStreams) {
+                if (s.index in selected) {
+                    cmd.add("-map"); cmd.add("0:${s.index}")
+                    outVideoOrder.add(s)
+                }
+            }
+            for (s in inspection.audioStreams) {
+                if (s.index in selected) {
+                    cmd.add("-map"); cmd.add("$audioInputIdx:${s.index}")
+                    outAudioOrder.add(s)
+                }
+            }
+            for (s in inspection.subtitleStreams) {
+                if (s.index in selected) {
+                    cmd.add("-map"); cmd.add("0:${s.index}")
+                    outSubOrder.add(s)
+                }
+            }
+            for (s in inspection.attachmentStreams) {
+                cmd.add("-map"); cmd.add("0:${s.index}")
+            }
+        } else if (useAudioShiftInput || mode == RemuxMode.SAFE_GENPTS_SKIP_DATA || (inspection != null && inspection.otherStreams.isNotEmpty())) {
+            cmd.add("-map"); cmd.add("0:v?")
+            cmd.add("-map"); cmd.add("$audioInputIdx:a?")
+            cmd.add("-map"); cmd.add("0:s?")
+            cmd.add("-map"); cmd.add("0:t?")
+            inspection?.let {
+                outVideoOrder.addAll(it.videoStreams)
+                outAudioOrder.addAll(it.audioStreams)
+                outSubOrder.addAll(it.subtitleStreams)
+            }
         } else {
             cmd.add("-map")
             cmd.add("0")
+            inspection?.let {
+                outVideoOrder.addAll(it.videoStreams)
+                outAudioOrder.addAll(it.audioStreams)
+                outSubOrder.addAll(it.subtitleStreams)
+            }
         }
 
         cmd.add("-c")
         cmd.add("copy")
+        if (wantGenPts) {
+            cmd.add("-avoid_negative_ts")
+            cmd.add("make_zero")
+        }
         cmd.add("-map_metadata")
         cmd.add("0")
         cmd.add("-map_chapters")
         cmd.add("0")
 
+        if (options.containerTitle != null) {
+            cmd.add("-metadata")
+            cmd.add("title=${options.containerTitle.trim()}")
+        }
+        if (options.defaultAudioStreamIndex != null && outAudioOrder.isNotEmpty()) {
+            outAudioOrder.forEachIndexed { outIdx, s ->
+                cmd.add("-disposition:a:$outIdx")
+                cmd.add(if (s.index == options.defaultAudioStreamIndex) "default" else "0")
+            }
+        }
+        if (options.defaultSubtitleStreamIndex != null && outSubOrder.isNotEmpty()) {
+            outSubOrder.forEachIndexed { outIdx, s ->
+                val flag = when {
+                    options.defaultSubtitleStreamIndex < 0 -> if (s.isForced) "forced" else "0"
+                    s.index == options.defaultSubtitleStreamIndex -> if (s.isForced) "default+forced" else "default"
+                    else -> if (s.isForced) "forced" else "0"
+                }
+                cmd.add("-disposition:s:$outIdx")
+                cmd.add(flag)
+            }
+        }
+        outVideoOrder.forEachIndexed { outIdx, s ->
+            options.streamTitles[s.index]?.let { t -> cmd.add("-metadata:s:v:$outIdx"); cmd.add("title=${t.trim()}") }
+            options.streamLanguages[s.index]?.takeIf { it.isNotBlank() }?.let { l -> cmd.add("-metadata:s:v:$outIdx"); cmd.add("language=${l.trim().lowercase(Locale.ROOT)}") }
+        }
+        outAudioOrder.forEachIndexed { outIdx, s ->
+            options.streamTitles[s.index]?.let { t -> cmd.add("-metadata:s:a:$outIdx"); cmd.add("title=${t.trim()}") }
+            options.streamLanguages[s.index]?.takeIf { it.isNotBlank() }?.let { l -> cmd.add("-metadata:s:a:$outIdx"); cmd.add("language=${l.trim().lowercase(Locale.ROOT)}") }
+        }
+        outSubOrder.forEachIndexed { outIdx, s ->
+            options.streamTitles[s.index]?.let { t -> cmd.add("-metadata:s:s:$outIdx"); cmd.add("title=${t.trim()}") }
+            options.streamLanguages[s.index]?.takeIf { it.isNotBlank() }?.let { l -> cmd.add("-metadata:s:s:$outIdx"); cmd.add("language=${l.trim().lowercase(Locale.ROOT)}") }
+        }
+
         // Ensure valid Matroska SeekHead & Cues layout for Android's MatroskaKeyframeExtractor.
         val sizeBytes = inspection?.sizeBytes ?: 0L
-        if (mode == RemuxMode.CUES_TO_FRONT) {
+        if (options.cuesToFront || mode == RemuxMode.CUES_TO_FRONT) {
             cmd.add("-cues_to_front")
             cmd.add("1")
-        } else if (sizeBytes >= 1024L * 1024L) {
+        } else if (options.rebuildIndex && sizeBytes >= 1024L * 1024L) {
             cmd.add("-reserve_index_space")
-            cmd.add("200k")
+            cmd.add(recommendedReserveIndexSpace(sizeBytes))
         }
 
         cmd.add("-progress")
@@ -437,10 +531,16 @@ object MkvRepairEngine {
 
     @JvmStatic
     fun choosePreferredTempDir(context: Context, source: StagedSource): File {
-        val base = context.getExternalFilesDir("mkv_repair_tmp")
-            ?: File(context.cacheDir, "mkv_repair_tmp")
-        if (!base.exists()) base.mkdirs()
-        return base
+        val candidates = listOfNotNull(
+            context.getExternalFilesDir("mkv_repair_tmp"),
+            File(context.cacheDir, "mkv_repair_tmp")
+        )
+        val best = candidates.maxByOrNull { dir ->
+            val probe = findExistingParent(dir) ?: dir
+            try { StatFs(probe.absolutePath).availableBytes } catch (_: Throwable) { probe.usableSpace }
+        } ?: File(context.cacheDir, "mkv_repair_tmp")
+        if (!best.exists()) best.mkdirs()
+        return best
     }
 
     @JvmStatic
@@ -543,7 +643,8 @@ object MkvRepairEngine {
     fun inspectFile(
         file: File,
         displayName: String = file.name,
-        timeoutSec: Long = FFPROBE_TIMEOUT_SEC
+        timeoutSec: Long = FFPROBE_TIMEOUT_SEC,
+        context: Context? = null
     ): MkvInspectionReport {
         val seekHead = MatroskaSeekHeadInspector.inspect(file)
         if (isCancelled()) {
@@ -559,7 +660,7 @@ object MkvRepairEngine {
                 errorMessage = "Cancelled by user."
             )
         }
-        val ffprobe = resolveFFprobeBinary()
+        val ffprobe = resolveFFprobeBinary(context)
         if (!ffprobe.exists() || !ffprobe.canExecute()) {
             return MkvInspectionReport(
                 displayName = displayName,
@@ -586,14 +687,16 @@ object MkvRepairEngine {
         )
         val stdoutBuf = StringBuilder()
         val stderrBuf = StringBuilder()
+        var proc: Process? = null
         val exitCode = try {
             val pb = ProcessBuilder(cmd)
-            pb.environment()["LD_LIBRARY_PATH"] = buildLibraryPathEnv()
-            val proc = pb.start()
-            activeProcess.set(proc)
+            applyRuntimeEnv(pb, context)
+            val started = pb.start()
+            proc = started
+            activeProcess.set(started)
             val errThread = Thread {
                 try {
-                    BufferedReader(InputStreamReader(proc.errorStream)).use { br ->
+                    BufferedReader(InputStreamReader(started.errorStream)).use { br ->
                         var line: String?
                         while (br.readLine().also { line = it } != null) {
                             if (stderrBuf.length < 16_384) stderrBuf.append(line).append('\n')
@@ -602,16 +705,32 @@ object MkvRepairEngine {
                 } catch (_: Throwable) {}
             }.apply { isDaemon = true; start() }
 
-            BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
+            BufferedReader(InputStreamReader(started.inputStream)).use { br ->
                 var line: String?
                 while (br.readLine().also { line = it } != null) {
+                    if (isCancelled()) break
                     stdoutBuf.append(line).append('\n')
                 }
             }
-            val finished = waitForCompat(proc, timeoutSec * 1000L)
+            if (isCancelled()) {
+                destroyForciblyCompat(started)
+                activeProcess.compareAndSet(started, null)
+                return MkvInspectionReport(
+                    displayName = displayName,
+                    sourcePath = file.absolutePath,
+                    sizeBytes = file.length(),
+                    durationSeconds = null,
+                    formatName = null,
+                    bitRate = null,
+                    seekHeadReport = seekHead,
+                    warnings = seekHead.issues,
+                    errorMessage = "Cancelled by user."
+                )
+            }
+            val finished = waitForCompat(started, timeoutSec * 1000L)
             if (!finished) {
-                destroyForciblyCompat(proc)
-                activeProcess.compareAndSet(proc, null)
+                destroyForciblyCompat(started)
+                activeProcess.compareAndSet(started, null)
                 return MkvInspectionReport(
                     displayName = displayName,
                     sourcePath = file.absolutePath,
@@ -625,23 +744,10 @@ object MkvRepairEngine {
                 )
             }
             errThread.join(1500L)
-            activeProcess.compareAndSet(proc, null)
-            if (isCancelled()) {
-                return MkvInspectionReport(
-                    displayName = displayName,
-                    sourcePath = file.absolutePath,
-                    sizeBytes = file.length(),
-                    durationSeconds = null,
-                    formatName = null,
-                    bitRate = null,
-                    seekHeadReport = seekHead,
-                    warnings = seekHead.issues,
-                    errorMessage = "Cancelled by user."
-                )
-            }
-            proc.exitValue()
+            activeProcess.compareAndSet(started, null)
+            started.exitValue()
         } catch (t: Throwable) {
-            activeProcess.set(null)
+            if (proc != null) activeProcess.compareAndSet(proc, null)
             return MkvInspectionReport(
                 displayName = displayName,
                 sourcePath = file.absolutePath,
@@ -752,6 +858,17 @@ object MkvRepairEngine {
                     val bits = s.optString("bits_per_raw_sample", "").toIntOrNull()
                         ?: s.optString("bits_per_sample", "").toIntOrNull()
                             ?.takeIf { it > 0 }
+                    val cSpace = s.optString("color_space", "").trim().takeIf { it.isNotEmpty() && !it.equals("unknown", true) }
+                    val cTransfer = s.optString("color_transfer", "").trim().takeIf { it.isNotEmpty() && !it.equals("unknown", true) }
+                    val cPrimaries = s.optString("color_primaries", "").trim().takeIf { it.isNotEmpty() && !it.equals("unknown", true) }
+                    val sideDataTypes = ArrayList<String>()
+                    s.optJSONArray("side_data_list")?.let { sd ->
+                        for (j in 0 until sd.length()) {
+                            val t = sd.optJSONObject(j)?.optString("side_data_type", "")?.trim().orEmpty()
+                            if (t.isNotEmpty()) sideDataTypes.add(t)
+                        }
+                    }
+                    val hdrBadge = if (type == "video") detectHdrFormat(cTransfer, cPrimaries, sideDataTypes) else null
                     val summary = MkvStreamSummary(
                         index = idx,
                         type = type,
@@ -769,7 +886,11 @@ object MkvRepairEngine {
                         isDefault = disp?.optInt("default", 0) == 1,
                         isForced = disp?.optInt("forced", 0) == 1,
                         attachmentFileName = fileName,
-                        attachmentMimeType = mime
+                        attachmentMimeType = mime,
+                        colorSpace = cSpace,
+                        colorTransfer = cTransfer,
+                        colorPrimaries = cPrimaries,
+                        hdrFormat = hdrBadge
                     )
                     when (type) {
                         "video" -> videos.add(summary)
@@ -822,25 +943,57 @@ object MkvRepairEngine {
     }
 
     @JvmStatic
+    fun detectHdrFormat(colorTransfer: String?, colorPrimaries: String?, sideDataTypes: List<String>): String? {
+        val sdLower = sideDataTypes.map { it.lowercase(Locale.ROOT) }
+        val hasDv = sdLower.any { it.contains("dovi") || it.contains("dolby vision") }
+        val hasHdr10Plus = sdLower.any { it.contains("hdr10+") || it.contains("dynamic hdr") }
+        val tr = colorTransfer?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            hasDv && tr == "smpte2084" -> "DV/HDR10"
+            hasDv -> "Dolby Vision"
+            hasHdr10Plus -> "HDR10+"
+            tr == "smpte2084" -> "HDR10"
+            tr == "arib-std-b67" -> "HLG"
+            else -> null
+        }
+    }
+
+    @JvmStatic
+    @JvmOverloads
     fun repairFile(
         context: Context,
         source: StagedSource,
         before: MkvInspectionReport,
-        callback: ProgressCallback? = null
+        callback: ProgressCallback? = null,
+        options: MkvRepairOptions = MkvRepairOptions()
     ): MkvRepairResult {
         resetCancelFlag()
         if (!before.isValid) {
             return MkvRepairResult(
                 success = false,
                 inspectionBefore = before,
+                appliedOptions = options,
                 errorMessage = before.errorMessage ?: "Selected file is not a valid Matroska/MKV container."
             )
+        }
+        if (options.selectedStreamIndices != null) {
+            val keptV = before.videoStreams.count { it.index in options.selectedStreamIndices }
+            val keptA = before.audioStreams.count { it.index in options.selectedStreamIndices }
+            if (keptV == 0 && keptA == 0) {
+                return MkvRepairResult(
+                    success = false,
+                    inspectionBefore = before,
+                    appliedOptions = options,
+                    errorMessage = "Keep at least one video or audio track before repairing."
+                )
+            }
         }
         val ffmpeg = resolveFFmpegBinary(context)
         if (!ffmpeg.exists() || !ffmpeg.canExecute()) {
             return MkvRepairResult(
                 success = false,
                 inspectionBefore = before,
+                appliedOptions = options,
                 errorMessage = "Bundled FFmpeg binary is missing or not executable."
             )
         }
@@ -851,14 +1004,16 @@ object MkvRepairEngine {
             return MkvRepairResult(
                 success = false,
                 inspectionBefore = before,
+                appliedOptions = options,
                 errorMessage = space.message
             )
         }
 
-        val modesToTry = if (before.otherStreams.isNotEmpty() || before.hasTimestampWarning) {
-            listOf(RemuxMode.SAFE_GENPTS_SKIP_DATA, RemuxMode.CUES_TO_FRONT)
-        } else {
-            listOf(RemuxMode.BASELINE, RemuxMode.CUES_TO_FRONT)
+        val modesToTry = when {
+            options.cuesToFront -> listOf(RemuxMode.CUES_TO_FRONT, RemuxMode.SAFE_GENPTS_SKIP_DATA)
+            before.otherStreams.isNotEmpty() || before.hasTimestampWarning || options.repairTimestamps ->
+                listOf(RemuxMode.SAFE_GENPTS_SKIP_DATA, RemuxMode.CUES_TO_FRONT)
+            else -> listOf(RemuxMode.BASELINE, RemuxMode.CUES_TO_FRONT)
         }
 
         var lastError: String? = null
@@ -870,6 +1025,7 @@ object MkvRepairEngine {
                 return MkvRepairResult(
                     success = false,
                     inspectionBefore = before,
+                    appliedOptions = options,
                     errorMessage = "Repair cancelled. No files were changed."
                 )
             }
@@ -877,9 +1033,9 @@ object MkvRepairEngine {
             val baseName = sanitizeFileName(source.displayName).removeSuffix(".mkv").removeSuffix(".MKV")
             val tempOut = File(tempDir, ".repair_${System.currentTimeMillis()}_${baseName}.tmp.mkv")
             val stageLabel = when (mode) {
-                RemuxMode.BASELINE -> "Remuxing container (stream copy)..."
-                RemuxMode.CUES_TO_FRONT -> "Retrying remux with Cues moved to front..."
-                RemuxMode.SAFE_GENPTS_SKIP_DATA -> "Remuxing with safe timestamps (skipping unsupported data streams)..."
+                RemuxMode.BASELINE -> "Remuxing container (lossless stream copy)..."
+                RemuxMode.CUES_TO_FRONT -> "Remuxing with Cues moved to front..."
+                RemuxMode.SAFE_GENPTS_SKIP_DATA -> "Remuxing with repaired timestamps..."
             }
             callback?.onStage(stageLabel)
             callback?.onProgress(if (attemptIdx == 0) 0 else 5, stageLabel)
@@ -889,14 +1045,16 @@ object MkvRepairEngine {
                 inputPath = source.file.absolutePath,
                 outputPath = tempOut.absolutePath,
                 inspection = before,
-                mode = mode
+                mode = mode,
+                options = options
             )
-            val runRes = executeFfmpegRemux(cmd, before.durationSeconds, source.sizeBytes, tempOut, callback)
+            val runRes = executeFfmpegRemux(context, cmd, before.durationSeconds, source.sizeBytes, tempOut, callback)
             if (isCancelled()) {
                 safeDelete(tempOut)
                 return MkvRepairResult(
                     success = false,
                     inspectionBefore = before,
+                    appliedOptions = options,
                     errorMessage = "Repair cancelled. Partial output removed."
                 )
             }
@@ -908,8 +1066,8 @@ object MkvRepairEngine {
 
             callback?.onStage("Verifying repaired MKV with FFprobe and SeekHead check...")
             callback?.onProgress(98, "Verifying repaired output...")
-            val after = inspectFile(tempOut, source.displayName)
-            val verification = verifyRepair(before, after, tempOut)
+            val after = inspectFile(tempOut, source.displayName, context = context)
+            val verification = verifyRepair(before, after, tempOut, options)
             lastAfter = after
             lastVerification = verification
 
@@ -928,11 +1086,11 @@ object MkvRepairEngine {
                     inspectionAfter = after,
                     verification = verification,
                     usedMode = mode,
+                    appliedOptions = options,
                     skippedStreamsNote = skippedNote
                 )
             }
 
-            // Failed verification (e.g. SeekHead still invalid or missing streams); discard temp file and try fallback if any.
             safeDelete(tempOut)
             lastError = verification.failureReason ?: "Verification failed after remuxing."
         }
@@ -942,11 +1100,13 @@ object MkvRepairEngine {
             inspectionBefore = before,
             inspectionAfter = lastAfter,
             verification = lastVerification,
+            appliedOptions = options,
             errorMessage = lastError ?: "Container remux could not repair the MKV SeekHead structure."
         )
     }
 
     private fun executeFfmpegRemux(
+        context: Context?,
         cmd: List<String>,
         durationSeconds: Double?,
         sourceSizeBytes: Long,
@@ -957,15 +1117,17 @@ object MkvRepairEngine {
         val tracker = RemuxProgressTracker(durationSeconds, sourceSizeBytes)
         var lastEmittedPct = Int.MIN_VALUE
         var lastEmitTimeMs = 0L
+        var proc: Process? = null
         return try {
             val pb = ProcessBuilder(cmd)
-            pb.environment()["LD_LIBRARY_PATH"] = buildLibraryPathEnv()
-            val proc = pb.start()
-            activeProcess.set(proc)
+            applyRuntimeEnv(pb, context)
+            val started = pb.start()
+            proc = started
+            activeProcess.set(started)
 
             val errThread = Thread {
                 try {
-                    BufferedReader(InputStreamReader(proc.errorStream)).use { br ->
+                    BufferedReader(InputStreamReader(started.errorStream)).use { br ->
                         var line: String?
                         while (br.readLine().also { line = it } != null) {
                             if (stderrBuf.length < 24_576) stderrBuf.append(line).append('\n')
@@ -974,7 +1136,7 @@ object MkvRepairEngine {
                 } catch (_: Throwable) {}
             }.apply { isDaemon = true; start() }
 
-            BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
+            BufferedReader(InputStreamReader(started.inputStream)).use { br ->
                 var line: String?
                 while (br.readLine().also { line = it } != null) {
                     if (isCancelled()) break
@@ -1000,37 +1162,48 @@ object MkvRepairEngine {
 
             if (isCancelled()) {
                 cancelActiveOperation()
+                activeProcess.compareAndSet(started, null)
                 return false to "Cancelled by user."
             }
 
-            val finished = waitForCompat(proc, MAX_REPAIR_DURATION_MINUTES * 60_000L)
+            val finished = waitForCompat(started, MAX_REPAIR_DURATION_MINUTES * 60_000L)
             if (!finished) {
-                destroyForciblyCompat(proc)
-                activeProcess.compareAndSet(proc, null)
+                destroyForciblyCompat(started)
+                activeProcess.compareAndSet(started, null)
                 return false to mapFfErrorToFriendlyMessage(-1, stderrBuf.toString(), timedOut = true)
             }
             errThread.join(2000L)
-            activeProcess.compareAndSet(proc, null)
-            val exitCode = proc.exitValue()
+            activeProcess.compareAndSet(started, null)
+            val exitCode = started.exitValue()
             if (exitCode == 0) {
                 true to ""
             } else {
                 false to mapFfErrorToFriendlyMessage(exitCode, stderrBuf.toString(), timedOut = false)
             }
         } catch (t: Throwable) {
-            activeProcess.set(null)
+            if (proc != null) activeProcess.compareAndSet(proc, null)
             false to mapFfErrorToFriendlyMessage(-1, t.message ?: "", timedOut = false)
         }
     }
 
     @JvmStatic
+    @JvmOverloads
     fun verifyRepair(
         before: MkvInspectionReport,
         after: MkvInspectionReport,
-        outputFile: File
+        outputFile: File,
+        options: MkvRepairOptions = MkvRepairOptions()
     ): MkvRepairVerification {
         val discrepancies = ArrayList<String>()
         val warnings = ArrayList<String>()
+
+        val expectedVideos = if (options.selectedStreamIndices != null)
+            before.videoStreams.filter { it.index in options.selectedStreamIndices } else before.videoStreams
+        val expectedAudios = if (options.selectedStreamIndices != null)
+            before.audioStreams.filter { it.index in options.selectedStreamIndices } else before.audioStreams
+        val expectedSubs = if (options.selectedStreamIndices != null)
+            before.subtitleStreams.filter { it.index in options.selectedStreamIndices } else before.subtitleStreams
+        val expectedAttachments = before.attachmentStreams
 
         if (!outputFile.exists() || outputFile.length() <= 0L) {
             return MkvRepairVerification(
@@ -1072,31 +1245,44 @@ object MkvRepairEngine {
             )
         }
 
-        if (before.videoStreams.size != after.videoStreams.size) {
-            discrepancies.add("Video stream count changed (${before.videoStreams.size} -> ${after.videoStreams.size}).")
+        if (expectedVideos.size != after.videoStreams.size) {
+            discrepancies.add("Video stream count changed (${expectedVideos.size} expected -> ${after.videoStreams.size}).")
         } else {
-            val origV = before.videoStreams.map { it.codec.lowercase(Locale.ROOT) }
+            val origV = expectedVideos.map { it.codec.lowercase(Locale.ROOT) }
             val newV = after.videoStreams.map { it.codec.lowercase(Locale.ROOT) }
             if (origV != newV) {
                 discrepancies.add("Video codec changed ($origV -> $newV).")
             }
+            for (i in expectedVideos.indices) {
+                val origTr = expectedVideos[i].colorTransfer
+                val newTr = after.videoStreams[i].colorTransfer
+                if (origTr != null && !origTr.equals(newTr, ignoreCase = true)) {
+                    warnings.add("Video HDR transfer changed ($origTr -> ${newTr ?: "none"}).")
+                }
+            }
         }
 
-        if (before.audioStreams.size != after.audioStreams.size) {
-            discrepancies.add("Audio stream count changed (${before.audioStreams.size} -> ${after.audioStreams.size}).")
+        if (expectedAudios.size != after.audioStreams.size) {
+            discrepancies.add("Audio stream count changed (${expectedAudios.size} expected -> ${after.audioStreams.size}).")
         } else {
-            val origA = before.audioStreams.map { it.codec.lowercase(Locale.ROOT) }
+            val origA = expectedAudios.map { it.codec.lowercase(Locale.ROOT) }
             val newA = after.audioStreams.map { it.codec.lowercase(Locale.ROOT) }
             if (origA != newA) {
                 discrepancies.add("Audio codec changed ($origA -> $newA).")
             }
         }
 
-        if (before.subtitleStreams.size != after.subtitleStreams.size) {
-            discrepancies.add("Subtitle stream count changed (${before.subtitleStreams.size} -> ${after.subtitleStreams.size}).")
+        if (expectedSubs.size != after.subtitleStreams.size) {
+            discrepancies.add("Subtitle stream count changed (${expectedSubs.size} expected -> ${after.subtitleStreams.size}).")
         }
-        if (before.attachmentStreams.size != after.attachmentStreams.size) {
-            discrepancies.add("Attachment count changed (${before.attachmentStreams.size} -> ${after.attachmentStreams.size}).")
+        if (expectedAttachments.size != after.attachmentStreams.size) {
+            discrepancies.add("Attachment count changed (${expectedAttachments.size} expected -> ${after.attachmentStreams.size}).")
+        }
+        if (options.containerTitle != null && options.containerTitle.isNotBlank()) {
+            val actualTitle = after.metadata["title"] ?: after.metadata["TITLE"]
+            if (!options.containerTitle.trim().equals(actualTitle?.trim(), ignoreCase = false)) {
+                warnings.add("Container title tag did not match requested value.")
+            }
         }
 
         val durationDelta = if (before.durationSeconds != null && after.durationSeconds != null) {
@@ -1104,7 +1290,8 @@ object MkvRepairEngine {
         } else {
             null
         }
-        if (durationDelta != null && durationDelta > 2.5) {
+        val driftThreshold = if (options.audioDelayMs != 0) maxOf(2.5, (kotlin.math.abs(options.audioDelayMs) / 1000.0) + 1.5) else 2.5
+        if (durationDelta != null && durationDelta > driftThreshold) {
             warnings.add(String.format(Locale.US, "Duration shifted by %.1fs after remux.", durationDelta))
         }
 
@@ -1244,16 +1431,25 @@ object MkvRepairEngine {
                     return Result.failure(IllegalStateException("Unable to back up original file before replacing."))
                 }
                 if (!stagedDest.renameTo(orig)) {
-                    backup.renameTo(orig)
+                    val restored = backup.renameTo(orig)
                     safeDelete(stagedDest)
-                    return Result.failure(IllegalStateException("Unable to swap repaired file into place; original restored."))
+                    val msg = if (restored) {
+                        "Unable to swap repaired file into place; original restored safely."
+                    } else {
+                        "Swap failed; original backup remains at ${backup.absolutePath}"
+                    }
+                    return Result.failure(IllegalStateException(msg))
                 }
                 safeDelete(backup)
                 MediaScannerConnection.scanFile(context, arrayOf(orig.absolutePath), arrayOf("video/x-matroska"), null)
                 Result.success(Unit)
             } catch (t: Throwable) {
                 if (backup.exists() && !orig.exists()) {
-                    backup.renameTo(orig)
+                    val restored = backup.renameTo(orig)
+                    if (!restored) {
+                        safeDelete(stagedDest)
+                        return Result.failure(IllegalStateException("Replace failed; backup kept at ${backup.absolutePath}"))
+                    }
                 }
                 safeDelete(stagedDest)
                 Result.failure(IllegalStateException("Replace failed; original kept intact: ${t.message ?: t.javaClass.simpleName}"))

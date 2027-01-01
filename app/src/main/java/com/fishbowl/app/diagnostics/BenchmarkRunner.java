@@ -192,6 +192,66 @@ public final class BenchmarkRunner {
         return value;
     }
 
+    /** Parses FFmpeg `-benchmark` summary line (`bench: utime=Xs stime=Ys rtime=Zs`). */
+    static void applyBenchCpuMetrics(JSONObject item, String output) {
+        Double utime = lastNumber(output, "utime");
+        Double stime = lastNumber(output, "stime");
+        Double rtime = lastNumber(output, "rtime");
+        if (utime != null) DiagnosticHistory.put(item, "cpuUserSec", utime);
+        if (stime != null) DiagnosticHistory.put(item, "cpuSysSec", stime);
+        if (utime != null || stime != null) {
+            double totalCpu = (utime != null ? utime : 0.0) + (stime != null ? stime : 0.0);
+            DiagnosticHistory.put(item, "cpuTotalSec", totalCpu);
+            if (rtime != null && rtime > 0.0) {
+                DiagnosticHistory.put(item, "cpuPercentSingleCore", (totalCpu / rtime) * 100.0);
+            }
+        }
+    }
+
+    /** Turns internal benchmark block/failure codes into understandable user-facing text. */
+    public static String explainBlockReason(String rawStatus) {
+        if (rawStatus == null || rawStatus.trim().isEmpty()) return "Unknown error.";
+        String key = rawStatus.trim().toLowerCase(java.util.Locale.ROOT);
+        switch (key) {
+            case "server_active":
+                return "Stop Jellyfin first so benchmarks have full CPU, RAM, and MediaCodec access.";
+            case "thermal_severe":
+                return "Phone is too warm (Thermal Status >= 3). Let it cool down before running benchmarks.";
+            case "low_memory":
+                return "Less than 384 MiB RAM is free. Close background apps and try again.";
+            case "previous_child_still_running":
+                return "A previous benchmark process is still exiting. Wait a moment and retry.";
+            case "cancelled":
+                return "Cancelled before finishing. Earlier completed records were kept.";
+            case "timeout":
+                return "Test exceeded the 30-second limit and was stopped safely.";
+            case "cleanup_failed":
+                return "Could not confirm the FFmpeg test process exited cleanly.";
+            case "launch_failed":
+                return "Could not start the bundled FFmpeg binary.";
+            case "incomplete_output":
+                return "Test finished without producing all expected frames.";
+            case "encoder_not_built":
+                return "This FFmpeg build does not include that encoder.";
+            case "decoder_not_built":
+                return "This FFmpeg build does not include that decoder.";
+            case "encoder_initialization_failed":
+                return "Hardware encoder could not be initialized on this device.";
+            case "decoder_initialization_failed":
+                return "Hardware decoder could not be initialized for this test clip.";
+            case "no_compatible_hardware_decoder":
+                return "No compatible hardware decoder was advertised for this codec.";
+            case "no_compatible_hardware_encoder":
+                return "No compatible hardware encoder was advertised for this codec.";
+            case "permission_denied":
+                return "Android denied permission to run the test binary.";
+            case "linker_failure":
+                return "Native library linking failed for the bundled binary.";
+            default:
+                return rawStatus.replace('_', ' ');
+        }
+    }
+
     static String failureCategory(String output) {
         String lower = output.toLowerCase(java.util.Locale.ROOT);
         if (lower.contains("permission denied")) return "permission_denied";
@@ -216,6 +276,9 @@ public final class BenchmarkRunner {
             DiagnosticHistory.put(item, "chipset", DiagnosticHistory.chipsetLabel());
             DiagnosticHistory.put(item, "ffmpegVersion", ffmpegVersion);
             DiagnosticHistory.put(item, "encoder", encoder);
+            DiagnosticHistory.put(item, "decoder", "lavfi_testsrc2");
+            DiagnosticHistory.put(item, "codec", "h264");
+            DiagnosticHistory.put(item, "processingPath", "libx264".equals(encoder) ? "full_sw" : "hybrid_encode");
             DiagnosticHistory.put(item, "input", "testsrc2");
             DiagnosticHistory.put(item, "width", 1280);
             DiagnosticHistory.put(item, "height", 720);
@@ -252,6 +315,7 @@ public final class BenchmarkRunner {
             DiagnosticHistory.put(item, "reportedFps", lastNumber(result.output, "fps"));
             DiagnosticHistory.put(item, "speedX", lastNumber(result.output, "speed"));
             DiagnosticHistory.put(item, "peakRssKiB", lastNumber(result.output, "maxrss"));
+            applyBenchCpuMetrics(item, result.output);
             DiagnosticHistory.put(item, "deviceAfter", PerformanceSampler.deviceState(app));
             if ("failed".equals(result.status) || "launch_failed".equals(result.status))
                 DiagnosticHistory.put(item, "failureCategory", failureCategory(result.output));
@@ -271,6 +335,8 @@ public final class BenchmarkRunner {
                 DiagnosticHistory.put(item, "chipset", DiagnosticHistory.chipsetLabel());
                 DiagnosticHistory.put(item, "backend", "android_mediacodec_encoder");
                 DiagnosticHistory.put(item, "codec", codec);
+                DiagnosticHistory.put(item, "decoder", "synthetic_buffer");
+                DiagnosticHistory.put(item, "processingPath", "full_hw");
                 DiagnosticHistory.put(item, "width", 1280);
                 DiagnosticHistory.put(item, "height", 720);
                 DiagnosticHistory.put(item, "inputFps", DECODE_FPS);
@@ -529,8 +595,10 @@ public final class BenchmarkRunner {
                     JSONObject item = decodeEntry(runId, codec, "ffmpeg_decode", app);
                     DiagnosticHistory.put(item, "chipset", DiagnosticHistory.chipsetLabel());
                     DiagnosticHistory.put(item, "decoder", decoder);
+                    DiagnosticHistory.put(item, "codec", codec);
                     DiagnosticHistory.put(item, "backend", decoder.equals(swDecoder) ? "software"
                             : decoder.endsWith("_mediacodec") ? "ffmpeg_mediacodec" : "ffmpeg_v4l2m2m");
+                    DiagnosticHistory.put(item, "processingPath", decoder.equals(swDecoder) ? "full_sw" : "full_hw");
                     DiagnosticHistory.put(item, "ffmpegVersion", ffmpegVersion);
                     Result decoded = execute(app, decoderArguments(decoder, fixture), 30_000);
                     Double frames = lastNumber(decoded.output, "frame");
@@ -544,6 +612,7 @@ public final class BenchmarkRunner {
                     DiagnosticHistory.put(item, "fps", frames != null && wall != null && wall > 0 ? frames / wall : null);
                     DiagnosticHistory.put(item, "speedX", lastNumber(decoded.output, "speed"));
                     DiagnosticHistory.put(item, "peakRssKiB", lastNumber(decoded.output, "maxrss"));
+                    applyBenchCpuMetrics(item, decoded.output);
                     if ("failed".equals(decoded.status) || "launch_failed".equals(decoded.status))
                         DiagnosticHistory.put(item, "failureCategory", failureCategory(decoded.output));
                     recordDecode(app, item, decoded.status);

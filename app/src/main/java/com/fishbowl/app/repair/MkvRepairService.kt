@@ -35,6 +35,7 @@ class MkvRepairService : Service() {
         INSPECT_URI,
         INSPECT_FILE,
         REPAIR,
+        BATCH_REPAIR,
         REVERIFY,
         SAVE_COPY,
         SAVE_URI,
@@ -49,6 +50,7 @@ class MkvRepairService : Service() {
         val inspectionReport: MkvInspectionReport? = null,
         val repairResult: MkvRepairResult? = null,
         val healthReport: LibraryHealthReport? = null,
+        val batchSummary: BatchRepairSummary? = null,
         val resultNotes: List<String> = emptyList(),
         val isBusy: Boolean = false,
         val activeJob: JobType = JobType.NONE,
@@ -76,6 +78,7 @@ class MkvRepairService : Service() {
         const val ACTION_INSPECT_URI = "com.fishbowl.app.repair.INSPECT_URI"
         const val ACTION_INSPECT_FILE = "com.fishbowl.app.repair.INSPECT_FILE"
         const val ACTION_REPAIR = "com.fishbowl.app.repair.REPAIR"
+        const val ACTION_BATCH_REPAIR = "com.fishbowl.app.repair.BATCH_REPAIR"
         const val ACTION_REVERIFY = "com.fishbowl.app.repair.REVERIFY"
         const val ACTION_SAVE_COPY = "com.fishbowl.app.repair.SAVE_COPY"
         const val ACTION_SAVE_URI = "com.fishbowl.app.repair.SAVE_URI"
@@ -100,6 +103,18 @@ class MkvRepairService : Service() {
 
         @Volatile
         private var pendingPreloadedReport: MkvInspectionReport? = null
+
+        @Volatile
+        private var pendingRepairOptions: MkvRepairOptions = MkvRepairOptions()
+
+        @Volatile
+        private var pendingBatchFiles: List<File> = emptyList()
+
+        @Volatile
+        private var pendingBatchUris: List<Uri> = emptyList()
+
+        @Volatile
+        private var pendingBatchTreeUri: Uri? = null
 
         @Volatile
         private var activeServiceRef: MkvRepairService? = null
@@ -203,10 +218,12 @@ class MkvRepairService : Service() {
         }
 
         @JvmStatic
-        fun startRepair(context: Context) {
+        @JvmOverloads
+        fun startRepair(context: Context, options: MkvRepairOptions = MkvRepairOptions()) {
             if (currentState.isBusy) return
             val src = currentState.stagedSource ?: return
-            val before = currentState.inspectionReport ?: return
+            currentState.inspectionReport ?: return
+            pendingRepairOptions = options
             MkvRepairEngine.safeDelete(currentState.repairResult?.tempOutputFile)
             publishState(
                 currentState.copy(
@@ -216,11 +233,55 @@ class MkvRepairService : Service() {
                     activeJob = JobType.REPAIR,
                     progressPercent = 0,
                     progressTitle = "Repairing ${src.displayName}",
-                    progressMessage = "Starting stream-copy container remux...",
+                    progressMessage = if (options.hasCustomEdits) "Starting lossless custom remux..." else "Starting stream-copy container remux...",
                     cancelRequested = false
                 )
             )
             dispatchService(context, Intent(context, MkvRepairService::class.java).setAction(ACTION_REPAIR))
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        fun startBatchRepairFiles(context: Context, files: List<File>, options: MkvRepairOptions = MkvRepairOptions()) {
+            if (currentState.isBusy || files.isEmpty()) return
+            pendingBatchFiles = ArrayList(files)
+            pendingBatchUris = emptyList()
+            pendingBatchTreeUri = null
+            pendingRepairOptions = options
+            publishState(
+                currentState.copy(
+                    batchSummary = null,
+                    isBusy = true,
+                    activeJob = JobType.BATCH_REPAIR,
+                    progressPercent = 0,
+                    progressTitle = "Batch Repair (${files.size} files)",
+                    progressMessage = "Preparing batch queue...",
+                    cancelRequested = false
+                )
+            )
+            dispatchService(context, Intent(context, MkvRepairService::class.java).setAction(ACTION_BATCH_REPAIR))
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        fun startBatchRepairUris(context: Context, uris: List<Uri>, outputTreeUri: Uri? = null, options: MkvRepairOptions = MkvRepairOptions()) {
+            if (currentState.isBusy || uris.isEmpty()) return
+            pendingBatchFiles = emptyList()
+            pendingBatchUris = ArrayList(uris)
+            pendingBatchTreeUri = outputTreeUri
+            pendingRepairOptions = options
+            publishState(
+                currentState.copy(
+                    batchSummary = null,
+                    isBusy = true,
+                    activeJob = JobType.BATCH_REPAIR,
+                    progressPercent = 0,
+                    progressTitle = "Batch Repair (${uris.size} files)",
+                    progressMessage = "Preparing batch queue...",
+                    cancelRequested = false
+                )
+            )
+            dispatchService(context, Intent(context, MkvRepairService::class.java).setAction(ACTION_BATCH_REPAIR))
         }
 
         @JvmStatic
@@ -409,6 +470,17 @@ class MkvRepairService : Service() {
 
         executor.execute {
             try {
+                // Opportunistically clear stale temp leftovers (>30 min) before starting new work.
+                if (action == ACTION_INSPECT_URI || action == ACTION_INSPECT_FILE || action == ACTION_REPAIR || action == ACTION_BATCH_REPAIR) {
+                    try {
+                        com.fishbowl.app.core.HostMaintenance.pruneStaleMkvRepairTemp(
+                            applicationContext.getExternalFilesDir(null),
+                            applicationContext.cacheDir,
+                            repairBusy = false,
+                            now = System.currentTimeMillis()
+                        )
+                    } catch (_: Throwable) {}
+                }
                 when (action) {
                     ACTION_INSPECT_URI -> {
                         val uriStr = intent.getStringExtra(EXTRA_URI) ?: return@execute
@@ -421,6 +493,7 @@ class MkvRepairService : Service() {
                         runInspectFileJob(File(path), autoRepair)
                     }
                     ACTION_REPAIR -> runRepairJob()
+                    ACTION_BATCH_REPAIR -> runBatchRepairJob()
                     ACTION_REVERIFY -> runReverifyJob()
                     ACTION_SAVE_COPY -> runSaveCopyJob()
                     ACTION_SAVE_URI -> {
@@ -479,7 +552,7 @@ class MkvRepairService : Service() {
         }
         val src = stagedRes.getOrThrow()
         updateProgress(-1, "Inspecting ${src.displayName}", "Inspecting container with FFprobe and SeekHead analyzer...")
-        val report = MkvRepairEngine.inspectFile(src.file, src.displayName)
+        val report = MkvRepairEngine.inspectFile(src.file, src.displayName, context = applicationContext)
         val done = currentState.copy(
             stagedSource = src,
             inspectionReport = report,
@@ -507,7 +580,7 @@ class MkvRepairService : Service() {
             preloaded
         } else {
             updateProgress(-1, "Inspecting ${file.name}", "Inspecting container with FFprobe and SeekHead analyzer...")
-            MkvRepairEngine.inspectFile(file, file.name)
+            MkvRepairEngine.inspectFile(file, file.name, context = applicationContext)
         }
 
         if (MkvRepairEngine.isCancelled()) {
@@ -547,16 +620,21 @@ class MkvRepairService : Service() {
     private fun runRepairJob() {
         val src = currentState.stagedSource ?: return
         val before = currentState.inspectionReport ?: return
-        runRepairInternal(src, before)
+        runRepairInternal(src, before, pendingRepairOptions)
     }
 
-    private fun runRepairInternal(src: MkvRepairEngine.StagedSource, before: MkvInspectionReport) {
+    private fun runRepairInternal(
+        src: MkvRepairEngine.StagedSource,
+        before: MkvInspectionReport,
+        options: MkvRepairOptions = MkvRepairOptions()
+    ) {
         updateProgress(0, "Repairing ${src.displayName}", "Starting stream-copy container remux...")
         val res = MkvRepairEngine.repairFile(
             applicationContext,
             src,
             before,
-            progressBridge("Repairing ${src.displayName}")
+            progressBridge("Repairing ${src.displayName}"),
+            options
         )
         val done = currentState.copy(
             repairResult = res,
@@ -571,12 +649,129 @@ class MkvRepairService : Service() {
         finishForeground(done, title, body)
     }
 
+    private fun runBatchRepairJob() {
+        MkvRepairEngine.resetCancelFlag()
+        val files = pendingBatchFiles
+        val uris = pendingBatchUris
+        val treeUri = pendingBatchTreeUri
+        val options = pendingRepairOptions
+        val total = if (files.isNotEmpty()) files.size else uris.size
+        val results = ArrayList<BatchRepairItemResult>(total)
+        var succeeded = 0
+        var failed = 0
+        val outTree = treeUri?.let {
+            try { androidx.documentfile.provider.DocumentFile.fromTreeUri(applicationContext, it) } catch (_: Throwable) { null }
+        }
+
+        for (idx in 0 until total) {
+            if (MkvRepairEngine.isCancelled()) break
+            val label = if (files.isNotEmpty()) files[idx].name else (uris[idx].lastPathSegment ?: "file_${idx + 1}.mkv")
+            val basePct = (idx * 100) / total
+            updateProgress(basePct, "Batch Repair (${idx + 1}/$total)", "Inspecting $label...")
+
+            val stagedRes = if (files.isNotEmpty()) {
+                Result.success(MkvRepairEngine.buildStagedSourceFromFile(files[idx]))
+            } else {
+                MkvRepairEngine.resolveOrStageUri(applicationContext, uris[idx], object : MkvRepairEngine.ProgressCallback {
+                    override fun onStage(message: String) = updateProgress(basePct, "Batch Repair (${idx + 1}/$total)", "$label: $message")
+                    override fun onProgress(percent: Int, message: String) {
+                        val overall = if (percent >= 0) ((idx * 100 + percent / 3) / total).coerceIn(0, 99) else basePct
+                        updateProgress(overall, "Batch Repair (${idx + 1}/$total)", "$label: $message")
+                    }
+                })
+            }
+
+            if (stagedRes.isFailure) {
+                failed++
+                results.add(BatchRepairItemResult(label, label, false, null, stagedRes.exceptionOrNull()?.message ?: "Could not open file."))
+                continue
+            }
+
+            val src = stagedRes.getOrThrow()
+            try {
+                val insp = MkvRepairEngine.inspectFile(src.file, src.displayName, context = applicationContext)
+                if (!insp.isValid) {
+                    failed++
+                    results.add(BatchRepairItemResult(src.displayName, src.file.absolutePath, false, null, insp.errorMessage ?: "Invalid MKV container."))
+                    continue
+                }
+                val rep = MkvRepairEngine.repairFile(
+                    applicationContext,
+                    src,
+                    insp,
+                    object : MkvRepairEngine.ProgressCallback {
+                        override fun onStage(message: String) = updateProgress(basePct, "Batch Repair (${idx + 1}/$total)", "${src.displayName}: $message")
+                        override fun onProgress(percent: Int, message: String) {
+                            val overall = if (percent >= 0) ((idx * 100 + percent) / total).coerceIn(0, 99) else basePct
+                            updateProgress(overall, "Batch Repair (${idx + 1}/$total)", "${src.displayName}: $message")
+                        }
+                    },
+                    options
+                )
+                if (!rep.success || rep.tempOutputFile == null) {
+                    failed++
+                    results.add(BatchRepairItemResult(src.displayName, src.file.absolutePath, false, null, rep.errorMessage ?: "Repair failed."))
+                    continue
+                }
+                val tempOut = rep.tempOutputFile
+                try {
+                    val saveOutcome = if (outTree != null) {
+                        val suggested = MkvRepairEngine.buildUniqueRepairedFile(applicationContext.cacheDir, src.displayName).name
+                        val doc = outTree.createFile("video/x-matroska", suggested)
+                        if (doc != null) {
+                            val saved = MkvRepairEngine.saveRepairedCopyToUri(applicationContext, doc.uri, tempOut)
+                            if (saved.isSuccess) Triple(true, doc.uri.toString(), "Saved ${doc.name ?: suggested} (original kept intact)")
+                            else Triple(false, null, saved.exceptionOrNull()?.message ?: "Failed to write SAF copy.")
+                        } else {
+                            Triple(false, null, "Could not create output document in selected folder.")
+                        }
+                    } else if (src.isDirectPosix) {
+                        val saved = MkvRepairEngine.saveRepairedCopyAlongside(applicationContext, src, tempOut)
+                        if (saved.isSuccess) {
+                            val f = saved.getOrThrow()
+                            Triple(true, f.absolutePath, "Saved ${f.name} (original kept intact)")
+                        } else {
+                            Triple(false, null, saved.exceptionOrNull()?.message ?: "Failed to save copy alongside original.")
+                        }
+                    } else {
+                        Triple(false, null, "Select an output folder for SAF batch saves.")
+                    }
+                    if (saveOutcome.first) succeeded++ else failed++
+                    results.add(BatchRepairItemResult(src.displayName, src.file.absolutePath, saveOutcome.first, saveOutcome.second, saveOutcome.third))
+                } finally {
+                    MkvRepairEngine.safeDelete(tempOut)
+                }
+            } finally {
+                if (src.isTemporaryStaging) MkvRepairEngine.safeDelete(src.file)
+            }
+        }
+
+        val cancelled = MkvRepairEngine.isCancelled()
+        val summary = BatchRepairSummary(total, succeeded, failed, cancelled, results)
+        pendingBatchFiles = emptyList()
+        pendingBatchUris = emptyList()
+        pendingBatchTreeUri = null
+        val doneMsg = "Batch: $succeeded ok, $failed failed" + if (cancelled) " (cancelled)" else ""
+        val done = withToast(
+            currentState.copy(
+                batchSummary = summary,
+                isBusy = false,
+                activeJob = JobType.NONE,
+                progressPercent = if (cancelled) 0 else 100,
+                progressMessage = ""
+            ),
+            doneMsg
+        )
+        publishState(done)
+        finishForeground(done, if (cancelled) "Batch Repair Cancelled" else "Batch Repair Complete", doneMsg)
+    }
+
     private fun runReverifyJob() {
         val before = currentState.inspectionReport ?: return
         val current = currentState.repairResult ?: return
         val tempFile = current.tempOutputFile ?: return
-        val after = MkvRepairEngine.inspectFile(tempFile, before.displayName)
-        val ver = MkvRepairEngine.verifyRepair(before, after, tempFile)
+        val after = MkvRepairEngine.inspectFile(tempFile, before.displayName, context = applicationContext)
+        val ver = MkvRepairEngine.verifyRepair(before, after, tempFile, current.appliedOptions)
         val updated = current.copy(
             inspectionAfter = after,
             verification = ver,

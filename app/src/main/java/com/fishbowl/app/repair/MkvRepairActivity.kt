@@ -6,10 +6,13 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -38,9 +41,11 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
     private var lastRenderedResult: MkvRepairResult? = null
     private var lastRenderedNotesCount = -1
     private var lastRenderedHealth: LibraryHealthReport? = null
+    private var lastRenderedBatch: BatchRepairSummary? = null
 
     private lateinit var tvSelectedFile: TextView
     private lateinit var btnSelect: Button
+    private lateinit var btnBatchSelect: Button
     private lateinit var btnInspect: Button
     private lateinit var btnRepair: Button
     private lateinit var btnCancel: Button
@@ -57,14 +62,46 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
     private lateinit var progressBar: ProgressBar
     private lateinit var progressPctTv: TextView
 
+    private lateinit var optionsContainer: LinearLayout
+    private lateinit var batchResultContainer: LinearLayout
     private lateinit var inspectContainer: LinearLayout
     private lateinit var verifyContainer: LinearLayout
     private lateinit var actionsAfterContainer: LinearLayout
+
+    // Editable repair options (lossless defaults preserve everything untouched)
+    private var optRebuildIndex = true
+    private var optRepairTimestamps = false
+    private var optCuesToFront = false
+    private var optAudioDelayMs = 0
+    private var optContainerTitle: String? = null
+    private val optSelectedStreams = LinkedHashSet<Int>()
+    private var optTrackSelectionActive = false
+    private var optDefaultAudioIndex: Int? = null
+    private var optDefaultSubIndex: Int? = null
+    private val optStreamTitles = LinkedHashMap<Int, String>()
+    private val optStreamLangs = LinkedHashMap<Int, String>()
+    private var pendingBatchUrisForFolder: List<Uri> = emptyList()
 
     private val openMkvLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             onMkvSelected(uri)
         }
+    }
+
+    private val openBatchMkvLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNullOrEmpty()) return@registerForActivityResult
+        uris.forEach { tryTakePersistablePermissions(it) }
+        pendingBatchUrisForFolder = uris
+        Toast.makeText(this, "Pick a destination folder for repaired copies (originals stay untouched).", Toast.LENGTH_LONG).show()
+        pickBatchOutputTreeLauncher.launch(null)
+    }
+
+    private val pickBatchOutputTreeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        val uris = pendingBatchUrisForFolder
+        pendingBatchUrisForFolder = emptyList()
+        if (treeUri == null || uris.isEmpty()) return@registerForActivityResult
+        tryTakePersistablePermissions(treeUri)
+        MkvRepairService.startBatchRepairUris(this, uris, treeUri, MkvRepairOptions())
     }
 
     private val saveAsLauncher = registerForActivityResult(
@@ -101,18 +138,20 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
     }
 
     private fun configureSystemBars() {
-        window.statusBarColor = UiStyle.COLOR_BG
-        window.navigationBarColor = UiStyle.COLOR_BG
+        val bg = UiStyle.bg(this)
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        val light = !UiStyle.isDark(this)
         WindowCompat.getInsetsController(window, window.decorView)?.apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
         }
     }
 
     private fun buildRootView(): View {
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiStyle.COLOR_BG)
+            setBackgroundColor(UiStyle.bg(this@MkvRepairActivity))
         }
         ViewCompat.setOnApplyWindowInsetsListener(outer) { v, insets ->
             val sb = insets.getInsets(WindowInsetsCompat.Type.statusBars())
@@ -121,13 +160,13 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
             insets
         }
 
-        outer.addView(buildHeaderBar())
+        outer.addView(UiStyle.buildScreenHeader(this, "MKV REPAIR", "REPAIR • HEALTH", Runnable { finish() }))
 
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             setFillViewport(true)
-            setBackgroundColor(UiStyle.COLOR_BG)
+            setBackgroundColor(UiStyle.bg(this@MkvRepairActivity))
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -153,9 +192,9 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
-            progressTintList = ColorStateList.valueOf(Color.WHITE)
-            progressBackgroundTintList = ColorStateList.valueOf(0xFF27272A.toInt())
-            indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
+            progressTintList = ColorStateList.valueOf(UiStyle.primaryBtnBg(this@MkvRepairActivity))
+            progressBackgroundTintList = ColorStateList.valueOf(UiStyle.controlStrongBg(this@MkvRepairActivity))
+            indeterminateTintList = ColorStateList.valueOf(UiStyle.primaryBtnBg(this@MkvRepairActivity))
         }
         progressContainer.addView(progressBar, LinearLayout.LayoutParams(-1, dp(6)).apply { topMargin = dp(10) })
 
@@ -180,7 +219,8 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
         })
         progressFooter.addView(pctCol, LinearLayout.LayoutParams(0, -2, 1.0f))
 
-        btnCancel = UiStyle.createActionButton(this, "CANCEL", 0xFF3F1D24.toInt(), 0xFFF43F5E.toInt()).apply {
+        btnCancel = UiStyle.createActionButton(this, "CANCEL", UiStyle.destructiveBg(this), UiStyle.destructiveFg(this)).apply {
+            contentDescription = "Cancel active MKV repair operation"
             setOnClickListener {
                 MkvRepairService.cancel(this@MkvRepairActivity)
             }
@@ -189,7 +229,23 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
         progressContainer.addView(progressFooter)
         content.addView(progressContainer)
 
+        batchResultContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = createCardBg()
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) }
+        }
+        content.addView(batchResultContainer)
+
         content.addView(buildLibraryHealthCard())
+
+        optionsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) }
+        }
+        content.addView(optionsContainer)
 
         inspectContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -214,17 +270,17 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
         }
-        btnVerify = createSecondaryButton("VERIFY RESULT", 0xFF18181B.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
+        btnVerify = createSecondaryButton("VERIFY RESULT", UiStyle.controlBg(this), UiStyle.primaryText(this)).apply {
             setOnClickListener { MkvRepairService.startReverify(this@MkvRepairActivity) }
         }
         actionsAfterContainer.addView(btnVerify, LinearLayout.LayoutParams(-1, dp(42)))
 
-        btnKeepCopy = UiStyle.createActionButton(this, "KEEP REPAIRED FILE", Color.WHITE, Color.BLACK).apply {
+        btnKeepCopy = UiStyle.createActionButton(this, "KEEP REPAIRED FILE", UiStyle.primaryBtnBg(this), UiStyle.primaryBtnFg(this)).apply {
             setOnClickListener { onKeepRepairedCopy() }
         }
         actionsAfterContainer.addView(btnKeepCopy, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) })
 
-        btnReplaceOriginal = UiStyle.createActionButton(this, "REPLACE ORIGINAL", 0xFF3F1D24.toInt(), 0xFFF43F5E.toInt()).apply {
+        btnReplaceOriginal = UiStyle.createActionButton(this, "REPLACE ORIGINAL", UiStyle.destructiveBg(this), UiStyle.destructiveFg(this)).apply {
             setOnClickListener { confirmReplaceOriginal() }
         }
         actionsAfterContainer.addView(btnReplaceOriginal, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(8) })
@@ -233,57 +289,6 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
         scroll.addView(content)
         outer.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1.0f))
         return outer
-    }
-
-    private fun buildHeaderBar(): View {
-        val wrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiStyle.COLOR_BG)
-            setPadding(dp(20), dp(10), dp(20), dp(10))
-        }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val btnBack = ImageView(this).apply {
-            setImageResource(R.drawable.ic_back)
-            setColorFilter(UiStyle.COLOR_PRIMARY_TEXT)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(7), dp(7), dp(7), dp(7))
-            isClickable = true
-            isFocusable = true
-            background = UiStyle.borderedRoundedDrawable(UiStyle.COLOR_SURFACE_ELEVATED, UiStyle.borderColor(), dp(1), dp(10))
-            setOnClickListener { finish() }
-        }
-        row.addView(btnBack, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(10) })
-
-        val logo = ImageView(this).apply {
-            setImageResource(R.drawable.ic_fishbowl_logo)
-            setColorFilter(Color.WHITE)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }
-        row.addView(logo, LinearLayout.LayoutParams(dp(24), dp(24)).apply { rightMargin = dp(10) })
-
-        row.addView(TextView(this).apply {
-            text = "MKV REPAIR"
-            textSize = 13.5f
-            letterSpacing = 0.12f
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            setTextColor(Color.WHITE)
-        }, LinearLayout.LayoutParams(0, -2, 1.0f))
-
-        row.addView(TextView(this).apply {
-            text = "REPAIR • HEALTH"
-            textSize = 10f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(UiStyle.COLOR_MUTED_TEXT)
-        })
-        wrap.addView(row)
-        wrap.addView(UiStyle.createHairlineDivider(this).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(10) }
-        })
-        return wrap
     }
 
     private fun buildControlsCard(): View {
@@ -306,28 +311,37 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
             setPadding(0, dp(5), 0, dp(12))
         })
 
-        btnSelect = UiStyle.createActionButton(this, "SELECT MKV", Color.WHITE, Color.BLACK).apply {
+        btnSelect = UiStyle.createActionButton(this, "SELECT MKV", UiStyle.primaryBtnBg(this), UiStyle.primaryBtnFg(this)).apply {
             setOnClickListener {
                 openMkvLauncher.launch(arrayOf("video/x-matroska", "video/*", "application/octet-stream"))
             }
         }
         card.addView(btnSelect, LinearLayout.LayoutParams(-1, dp(44)))
 
+        btnBatchSelect = createSecondaryButton("BATCH REPAIR (MULTI-SELECT)", UiStyle.controlStrongBg(this), UiStyle.primaryText(this)).apply {
+            setOnClickListener {
+                openBatchMkvLauncher.launch(arrayOf("video/x-matroska", "video/*", "application/octet-stream"))
+            }
+        }
+        card.addView(btnBatchSelect, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
+
         tvSelectedFile = TextView(this).apply {
             text = "No file selected."
             textSize = 11f
             typeface = Typeface.MONOSPACE
-            setTextColor(UiStyle.COLOR_MUTED_TEXT)
+            setTextColor(UiStyle.mutedText(this@MkvRepairActivity))
             setPadding(0, dp(8), 0, dp(10))
         }
         card.addView(tvSelectedFile)
 
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnInspect = createSecondaryButton("INSPECT", 0xFF27272A.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
+        btnInspect = createSecondaryButton("INSPECT", UiStyle.controlStrongBg(this), UiStyle.primaryText(this)).apply {
             setOnClickListener { onInspectPressed() }
         }
-        btnRepair = createSecondaryButton("REPAIR", 0xFF18181B.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
-            setOnClickListener { MkvRepairService.startRepair(this@MkvRepairActivity) }
+        btnRepair = createSecondaryButton("REPAIR", UiStyle.controlBg(this), UiStyle.primaryText(this)).apply {
+            setOnClickListener {
+                MkvRepairService.startRepair(this@MkvRepairActivity, currentRepairOptions(MkvRepairService.getState().inspectionReport))
+            }
         }
         btnRow.addView(btnInspect, LinearLayout.LayoutParams(0, dp(42), 1.0f).apply { rightMargin = dp(8) })
         btnRow.addView(btnRepair, LinearLayout.LayoutParams(0, dp(42), 1.0f))
@@ -373,7 +387,7 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
             setPadding(0, dp(5), 0, dp(12))
         })
 
-        btnScanHealth = createSecondaryButton("SCAN LIBRARY FILES", 0xFF27272A.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
+        btnScanHealth = createSecondaryButton("SCAN LIBRARY FILES", UiStyle.controlStrongBg(this), UiStyle.primaryText(this)).apply {
             setOnClickListener { MkvRepairService.startLibraryHealthScan(this@MkvRepairActivity) }
         }
         card.addView(btnScanHealth, LinearLayout.LayoutParams(-1, dp(42)))
@@ -517,10 +531,18 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
         if (forceFullRender || insp !== lastRenderedInspection) {
             lastRenderedInspection = insp
             if (insp != null) {
+                resetOptionsForReport(insp)
+                renderRepairOptionsCard(insp)
                 renderInspectionReport(insp)
             } else {
+                optionsContainer.visibility = View.GONE
                 inspectContainer.visibility = View.GONE
             }
+        }
+
+        if (forceFullRender || state.batchSummary !== lastRenderedBatch) {
+            lastRenderedBatch = state.batchSummary
+            renderBatchSummary(state.batchSummary)
         }
 
         if (forceFullRender || state.repairResult !== lastRenderedResult || state.resultNotes.size != lastRenderedNotesCount) {
@@ -587,8 +609,27 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
 
         healthListContainer.visibility = View.VISIBLE
         if (report.items.isEmpty()) {
-            healthListContainer.addView(detailLine("No media files found in Movies, TV Series, or saved folders.", UiStyle.COLOR_MUTED_TEXT))
+            healthListContainer.addView(detailLine("No media files found in Movies, TV Series, or saved folders.", UiStyle.mutedText(this)))
             return
+        }
+
+        val repairableMkv = report.items.filter { it.canRepairContainer && it.extension == "mkv" }
+        if (repairableMkv.size >= 2) {
+            val btnRepairAll = UiStyle.createActionButton(
+                this,
+                "REPAIR ALL FLAGGED (${repairableMkv.size})",
+                UiStyle.primaryBtnBg(this),
+                UiStyle.primaryBtnFg(this)
+            ).apply {
+                tag = "health_action_btn"
+                textSize = 10.5f
+                isEnabled = !isBusy
+                alpha = if (!isBusy) 1.0f else 0.45f
+                setOnClickListener {
+                    MkvRepairService.startBatchRepairFiles(this@MkvRepairActivity, repairableMkv.map { it.file })
+                }
+            }
+            healthListContainer.addView(btnRepairAll, LinearLayout.LayoutParams(-1, dp(38)).apply { bottomMargin = dp(8) })
         }
 
         for ((idx, item) in report.items.withIndex()) {
@@ -603,7 +644,7 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = UiStyle.borderedRoundedDrawable(0xFF18181B.toInt(), UiStyle.borderColor(), dp(1), dp(8))
+            background = UiStyle.borderedRoundedDrawable(UiStyle.controlBg(this@MkvRepairActivity), UiStyle.borderColor(this@MkvRepairActivity), dp(1), dp(8))
             setPadding(dp(8), dp(8), dp(8), dp(8))
             addView(TextView(this@MkvRepairActivity).apply {
                 text = value
@@ -680,7 +721,7 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(8), 0, 0)
             }
-            val btnInspectItem = createSecondaryButton("INSPECT", 0xFF18181B.toInt(), UiStyle.COLOR_PRIMARY_TEXT).apply {
+            val btnInspectItem = createSecondaryButton("INSPECT", UiStyle.controlBg(this@MkvRepairActivity), UiStyle.primaryText(this@MkvRepairActivity)).apply {
                 tag = "health_action_btn"
                 textSize = 10f
                 isEnabled = enabled
@@ -764,8 +805,8 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
             report.videoStreams.forEach { s ->
                 val res = if (s.width != null && s.height != null) "${s.width}x${s.height}" else null
                 val bits = s.bitDepth?.let { "${it}-bit" }
-                val line = listOfNotNull(s.codec.uppercase(Locale.ROOT), s.profile, res, bits).joinToString(" · ")
-                inspectContainer.addView(detailLine(line, UiStyle.COLOR_PRIMARY_TEXT))
+                val line = listOfNotNull(s.codec.uppercase(Locale.ROOT), s.profile, res, bits, s.hdrFormat).joinToString(" · ")
+                inspectContainer.addView(detailLine(line, UiStyle.primaryText(this)))
             }
         }
 
@@ -865,6 +906,7 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
         val validReport = state.inspectionReport?.isValid == true
         val hasVerifiedTemp = state.repairResult?.success == true && state.repairResult.tempOutputFile?.exists() == true
         btnSelect.isEnabled = !state.isBusy
+        btnBatchSelect.isEnabled = !state.isBusy
         btnScanHealth.isEnabled = !state.isBusy
         btnInspect.isEnabled = !state.isBusy && hasSource
         btnRepair.isEnabled = !state.isBusy && validReport
@@ -872,6 +914,7 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
         btnKeepCopy.isEnabled = !state.isBusy && hasVerifiedTemp
         btnReplaceOriginal.isEnabled = !state.isBusy && hasVerifiedTemp && ((state.stagedSource?.isDirectPosix == true) || state.hasWritePermission)
         btnSelect.alpha = if (btnSelect.isEnabled) 1.0f else 0.45f
+        btnBatchSelect.alpha = if (btnBatchSelect.isEnabled) 1.0f else 0.45f
         btnScanHealth.alpha = if (btnScanHealth.isEnabled) 1.0f else 0.45f
         btnInspect.alpha = if (btnInspect.isEnabled) 1.0f else 0.45f
         btnRepair.alpha = if (btnRepair.isEnabled) 1.0f else 0.45f
@@ -879,9 +922,283 @@ class MkvRepairActivity : AppCompatActivity(), MkvRepairService.Listener {
         btnReplaceOriginal.alpha = if (btnReplaceOriginal.isEnabled) 1.0f else 0.45f
     }
 
+    private fun resetOptionsForReport(report: MkvInspectionReport) {
+        optRebuildIndex = true
+        optRepairTimestamps = report.hasTimestampWarning
+        optCuesToFront = false
+        optAudioDelayMs = 0
+        optContainerTitle = null
+        optTrackSelectionActive = false
+        optSelectedStreams.clear()
+        report.videoStreams.forEach { optSelectedStreams.add(it.index) }
+        report.audioStreams.forEach { optSelectedStreams.add(it.index) }
+        report.subtitleStreams.forEach { optSelectedStreams.add(it.index) }
+        optDefaultAudioIndex = null
+        optDefaultSubIndex = null
+        optStreamTitles.clear()
+        optStreamLangs.clear()
+    }
+
+    private fun currentRepairOptions(report: MkvInspectionReport?): MkvRepairOptions {
+        val selected = if (optTrackSelectionActive && report != null) HashSet(optSelectedStreams) else null
+        return MkvRepairOptions(
+            rebuildIndex = optRebuildIndex,
+            repairTimestamps = optRepairTimestamps,
+            cuesToFront = optCuesToFront,
+            audioDelayMs = optAudioDelayMs,
+            selectedStreamIndices = selected,
+            defaultAudioStreamIndex = optDefaultAudioIndex,
+            defaultSubtitleStreamIndex = optDefaultSubIndex,
+            containerTitle = optContainerTitle,
+            streamTitles = HashMap(optStreamTitles),
+            streamLanguages = HashMap(optStreamLangs)
+        )
+    }
+
+    private fun renderRepairOptionsCard(report: MkvInspectionReport) {
+        optionsContainer.removeAllViews()
+        if (!report.isValid) {
+            optionsContainer.visibility = View.GONE
+            return
+        }
+        optionsContainer.visibility = View.VISIBLE
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        body.addView(CheckBox(this).apply {
+            text = "Rebuild SeekHead & Cues index (lossless)"
+            textSize = 11.5f
+            isChecked = optRebuildIndex
+            setTextColor(UiStyle.primaryText(this@MkvRepairActivity))
+            buttonTintList = ColorStateList.valueOf(UiStyle.primaryBtnBg(this@MkvRepairActivity))
+            setOnCheckedChangeListener { _, checked -> optRebuildIndex = checked }
+        })
+        body.addView(CheckBox(this).apply {
+            text = "Repair timestamps & seeking (+genpts / make_zero)"
+            textSize = 11.5f
+            isChecked = optRepairTimestamps
+            setTextColor(UiStyle.primaryText(this@MkvRepairActivity))
+            buttonTintList = ColorStateList.valueOf(UiStyle.primaryBtnBg(this@MkvRepairActivity))
+            setOnCheckedChangeListener { _, checked -> optRepairTimestamps = checked }
+        })
+        body.addView(CheckBox(this).apply {
+            text = "Move Cues index to front for faster seeking"
+            textSize = 11.5f
+            isChecked = optCuesToFront
+            setTextColor(UiStyle.primaryText(this@MkvRepairActivity))
+            buttonTintList = ColorStateList.valueOf(UiStyle.primaryBtnBg(this@MkvRepairActivity))
+            setOnCheckedChangeListener { _, checked -> optCuesToFront = checked }
+        })
+
+        body.addView(UiStyle.createDivider(this, 8))
+        body.addView(sectionHeader("AUDIO SYNC & CONTAINER METADATA"))
+        val syncRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        syncRow.addView(TextView(this).apply {
+            text = "Audio Delay (ms)"
+            textSize = 11.5f
+            setTextColor(UiStyle.secondaryText(this@MkvRepairActivity))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val delayEt = EditText(this).apply {
+            hint = "0"
+            setText(if (optAudioDelayMs == 0) "" else optAudioDelayMs.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(UiStyle.primaryText(this@MkvRepairActivity))
+            setHintTextColor(UiStyle.mutedText(this@MkvRepairActivity))
+            background = UiStyle.borderedRoundedDrawable(UiStyle.controlBg(this@MkvRepairActivity), UiStyle.borderColor(this@MkvRepairActivity), dp(1), dp(8))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnFocusChangeListener { _, hasFocus ->
+                if (!hasFocus) optAudioDelayMs = text?.toString()?.trim()?.toIntOrNull()?.coerceIn(-60_000, 60_000) ?: 0
+            }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    optAudioDelayMs = s?.toString()?.trim()?.toIntOrNull()?.coerceIn(-60_000, 60_000) ?: 0
+                }
+            })
+        }
+        syncRow.addView(delayEt, LinearLayout.LayoutParams(dp(100), -2))
+        body.addView(syncRow)
+
+        val titleEt = EditText(this).apply {
+            hint = report.metadata["title"] ?: "Keep existing container title"
+            setText(optContainerTitle.orEmpty())
+            isSingleLine = true
+            textSize = 11.5f
+            setTextColor(UiStyle.primaryText(this@MkvRepairActivity))
+            setHintTextColor(UiStyle.mutedText(this@MkvRepairActivity))
+            background = UiStyle.borderedRoundedDrawable(UiStyle.controlBg(this@MkvRepairActivity), UiStyle.borderColor(this@MkvRepairActivity), dp(1), dp(8))
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    val v = s?.toString()
+                    optContainerTitle = if (v.isNullOrBlank()) null else v
+                }
+            })
+        }
+        body.addView(TextView(this).apply {
+            text = "Container Title (optional)"
+            textSize = 11f
+            setTextColor(UiStyle.secondaryText(this@MkvRepairActivity))
+            setPadding(0, dp(8), 0, dp(4))
+        })
+        body.addView(titleEt, LinearLayout.LayoutParams(-1, -2))
+
+        val editableTracks = report.audioStreams + report.subtitleStreams
+        if (editableTracks.isNotEmpty()) {
+            body.addView(UiStyle.createDivider(this, 8))
+            body.addView(sectionHeader("TRACK SELECTION, DEFAULT & TAGS"))
+            editableTracks.forEach { s ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(2), 0, dp(2))
+                }
+                val cb = CheckBox(this).apply {
+                    text = formatTrackOptionLabel(s)
+                    textSize = 11f
+                    isChecked = s.index in optSelectedStreams
+                    setTextColor(UiStyle.primaryText(this@MkvRepairActivity))
+                    buttonTintList = ColorStateList.valueOf(UiStyle.primaryBtnBg(this@MkvRepairActivity))
+                    setOnCheckedChangeListener { _, checked ->
+                        optTrackSelectionActive = true
+                        if (checked) optSelectedStreams.add(s.index) else optSelectedStreams.remove(s.index)
+                    }
+                }
+                row.addView(cb, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(createSecondaryButton("EDIT", UiStyle.controlBg(this), UiStyle.secondaryText(this)).apply {
+                    textSize = 9.5f
+                    setPadding(dp(10), 0, dp(10), 0)
+                    setOnClickListener { showTrackEditDialog(s, cb) }
+                }, LinearLayout.LayoutParams(-2, dp(30)))
+                body.addView(row)
+            }
+        }
+
+        val handle = UiStyle.createCollapsibleCardHandle(
+            this,
+            "REPAIR OPTIONS (OPTIONAL)",
+            "Tracks, defaults, A/V sync, timestamps & metadata (lossless copy)",
+            body,
+            initiallyExpanded = false,
+            compact = true
+        )
+        optionsContainer.addView(handle.card)
+    }
+
+    private fun formatTrackOptionLabel(s: MkvStreamSummary): String {
+        val lang = optStreamLangs[s.index] ?: s.language
+        val isDef = when (s.type) {
+            "audio" -> optDefaultAudioIndex == s.index || (optDefaultAudioIndex == null && s.isDefault)
+            "subtitle" -> optDefaultSubIndex == s.index || (optDefaultSubIndex == null && s.isDefault)
+            else -> s.isDefault
+        }
+        return listOfNotNull(
+            s.type.uppercase(Locale.ROOT).take(3),
+            s.codec.uppercase(Locale.ROOT),
+            lang?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() },
+            if (isDef) "DEF" else null
+        ).joinToString(" · ")
+    }
+
+    private fun showTrackEditDialog(s: MkvStreamSummary, targetCheckBox: CheckBox? = null) {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val langEt = EditText(this).apply {
+            hint = "Language (e.g. eng, hin, jpn)"
+            setText(optStreamLangs[s.index] ?: s.language.orEmpty())
+            isSingleLine = true
+            textSize = 12f
+            setTextColor(UiStyle.primaryText(this@MkvRepairActivity))
+            setHintTextColor(UiStyle.mutedText(this@MkvRepairActivity))
+            background = UiStyle.borderedRoundedDrawable(UiStyle.controlBg(this@MkvRepairActivity), UiStyle.borderColor(this@MkvRepairActivity), dp(1), dp(8))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val titleEt = EditText(this).apply {
+            hint = "Track title (optional)"
+            setText(optStreamTitles[s.index] ?: s.title.orEmpty())
+            isSingleLine = true
+            textSize = 12f
+            setTextColor(UiStyle.primaryText(this@MkvRepairActivity))
+            setHintTextColor(UiStyle.mutedText(this@MkvRepairActivity))
+            background = UiStyle.borderedRoundedDrawable(UiStyle.controlBg(this@MkvRepairActivity), UiStyle.borderColor(this@MkvRepairActivity), dp(1), dp(8))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val defaultCb = CheckBox(this).apply {
+            text = "Set as default ${s.type} track"
+            textSize = 11.5f
+            isChecked = when (s.type) {
+                "audio" -> optDefaultAudioIndex == s.index || (optDefaultAudioIndex == null && s.isDefault)
+                "subtitle" -> optDefaultSubIndex == s.index || (optDefaultSubIndex == null && s.isDefault)
+                else -> s.isDefault
+            }
+            setTextColor(UiStyle.primaryText(this@MkvRepairActivity))
+            buttonTintList = ColorStateList.valueOf(UiStyle.primaryBtnBg(this@MkvRepairActivity))
+        }
+        panel.addView(langEt, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        panel.addView(titleEt, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        panel.addView(defaultCb)
+
+        UiStyle.showOledDialog(
+            this,
+            "Edit Track #${s.index}",
+            "${s.type.uppercase(Locale.ROOT)} · ${s.codec.uppercase(Locale.ROOT)}",
+            panel,
+            "APPLY",
+            UiStyle.primaryBtnBg(this),
+            Runnable {
+                val l = langEt.text?.toString()?.trim().orEmpty()
+                val t = titleEt.text?.toString()?.trim().orEmpty()
+                if (l.isNotEmpty()) optStreamLangs[s.index] = l else optStreamLangs.remove(s.index)
+                if (t.isNotEmpty()) optStreamTitles[s.index] = t else optStreamTitles.remove(s.index)
+                if (s.type == "audio" && defaultCb.isChecked) optDefaultAudioIndex = s.index
+                if (s.type == "subtitle") {
+                    optDefaultSubIndex = if (defaultCb.isChecked) s.index
+                    else if (optDefaultSubIndex == s.index || (optDefaultSubIndex == null && s.isDefault)) -1
+                    else optDefaultSubIndex
+                }
+                targetCheckBox?.text = formatTrackOptionLabel(s)
+            },
+            "CANCEL",
+            null
+        )
+    }
+
+    private fun renderBatchSummary(summary: BatchRepairSummary?) {
+        batchResultContainer.removeAllViews()
+        if (summary == null) {
+            batchResultContainer.visibility = View.GONE
+            return
+        }
+        batchResultContainer.visibility = View.VISIBLE
+        batchResultContainer.addView(sectionHeader("BATCH REPAIR RESULT"))
+        val badgeTone = when {
+            summary.cancelled -> 0
+            summary.failed > 0 -> 2
+            else -> 1
+        }
+        batchResultContainer.addView(
+            statusRow(
+                "Summary",
+                "${summary.succeeded} / ${summary.total} saved" + if (summary.cancelled) " (cancelled)" else "",
+                UiStyle.toneColor(this, badgeTone)
+            )
+        )
+        summary.items.forEachIndexed { idx, item ->
+            if (idx > 0) batchResultContainer.addView(UiStyle.createHairlineDivider(this))
+            batchResultContainer.addView(detailLine(item.displayName, UiStyle.primaryText(this)))
+            batchResultContainer.addView(detailLine(item.message, UiStyle.toneColor(this, if (item.success) 1 else 3)))
+        }
+    }
+
     private fun createCardBg() = UiStyle.borderedRoundedDrawable(
-        UiStyle.COLOR_SURFACE_ELEVATED,
-        UiStyle.borderColor(),
+        UiStyle.card(this),
+        UiStyle.borderColor(this),
         dp(1),
         dp(12)
     )

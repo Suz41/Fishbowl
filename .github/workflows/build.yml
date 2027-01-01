@@ -145,7 +145,7 @@ jobs:
           if [ -n "$RELEASE_APK" ] && [ -s "$RELEASE_APK" ]; then
             RELEASE_SIZE=$(stat -c%s "$RELEASE_APK" 2>/dev/null || stat -f%z "$RELEASE_APK")
             RELEASE_SHA=$(sha256sum "$RELEASE_APK" | cut -d ' ' -f 1)
-            echo "| Release Validation APK | \`$(basename "$RELEASE_APK")\` | ${RELEASE_SIZE} bytes | \`${RELEASE_SHA}\` |" >> $GITHUB_STEP_SUMMARY
+            echo "| Release Validation APK (not uploaded) | \`$(basename "$RELEASE_APK")\` | ${RELEASE_SIZE} bytes | \`${RELEASE_SHA}\` |" >> $GITHUB_STEP_SUMMARY
           else
             echo "Error: Release validation APK was not generated or is empty!" >&2
             exit 1
@@ -174,11 +174,3 @@ jobs:
           name: debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 7
-
-      - name: Upload Release Validation Artifact
-        uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: release-validation-apk
-          path: app/build/outputs/apk/release/*.apk
-          retention-days: 3

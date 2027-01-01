@@ -11,6 +11,7 @@ import com.fishbowl.app.repair.LibraryHealthStatus;
 import com.fishbowl.app.repair.MatroskaSeekHeadInspector;
 import com.fishbowl.app.repair.MkvInspectionReport;
 import com.fishbowl.app.repair.MkvRepairEngine;
+import com.fishbowl.app.repair.MkvRepairOptions;
 import com.fishbowl.app.repair.MkvRepairVerification;
 import com.fishbowl.app.repair.RemuxMode;
 import com.fishbowl.app.repair.StorageCheckResult;
@@ -26,7 +27,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 
 @RunWith(RobolectricTestRunner.class)
@@ -456,5 +459,66 @@ public class MkvRepairTest {
         );
         assertEquals(LibraryHealthStatus.BROKEN, brokenItem.getStatus());
         assertFalse(brokenItem.getCanRepairContainer());
+    }
+
+    @Test
+    public void options_buildLosslessSyncTrackMetadataAndScaledReserveSpace() throws Exception {
+        assertEquals("200k", MkvRepairEngine.recommendedReserveIndexSpace(100L * 1024 * 1024));
+        assertEquals("512k", MkvRepairEngine.recommendedReserveIndexSpace(3L * 1024 * 1024 * 1024));
+        assertEquals("1024k", MkvRepairEngine.recommendedReserveIndexSpace(8L * 1024 * 1024 * 1024));
+        assertEquals("2048k", MkvRepairEngine.recommendedReserveIndexSpace(20L * 1024 * 1024 * 1024));
+
+        assertEquals("HDR10", MkvRepairEngine.detectHdrFormat("smpte2084", "bt2020", Collections.emptyList()));
+        assertEquals("HLG", MkvRepairEngine.detectHdrFormat("arib-std-b67", "bt2020", Collections.emptyList()));
+        assertEquals("DV/HDR10", MkvRepairEngine.detectHdrFormat("smpte2084", "bt2020",
+                Collections.singletonList("DOVI configuration record")));
+        assertEquals("Dolby Vision", MkvRepairEngine.detectHdrFormat("bt709", "bt709",
+                Collections.singletonList("DOVI configuration record")));
+        assertNull(MkvRepairEngine.detectHdrFormat("bt709", "bt709", Collections.emptyList()));
+
+        File mkv = writeSyntheticMkv("opts.mkv", true, true, false, false);
+        MatroskaSeekHeadInspector.SeekHeadReport sh = MatroskaSeekHeadInspector.inspect(mkv);
+        String json = "{\"format\":{\"format_name\":\"matroska\",\"duration\":\"120.0\"},\"streams\":["
+                + "{\"index\":0,\"codec_type\":\"video\",\"codec_name\":\"hevc\",\"color_transfer\":\"smpte2084\",\"color_primaries\":\"bt2020\"},"
+                + "{\"index\":1,\"codec_type\":\"audio\",\"codec_name\":\"eac3\",\"tags\":{\"language\":\"eng\"},\"disposition\":{\"default\":1}},"
+                + "{\"index\":2,\"codec_type\":\"audio\",\"codec_name\":\"aac\",\"tags\":{\"language\":\"hin\"}},"
+                + "{\"index\":3,\"codec_type\":\"subtitle\",\"codec_name\":\"srt\",\"tags\":{\"language\":\"eng\"},\"disposition\":{\"forced\":1}}"
+                + "]}";
+        MkvInspectionReport before = MkvRepairEngine.parseFfprobeJson(json, "opts.mkv", mkv.getAbsolutePath(), 4L * 1024 * 1024 * 1024, sh, Collections.emptyList());
+        assertEquals("HDR10", before.getVideoStreams().get(0).getHdrFormat());
+
+        MkvRepairOptions opts = new MkvRepairOptions(
+                true, true, false, 250,
+                new HashSet<>(Arrays.asList(0, 2, 3)),
+                2, -1, "Edited Title",
+                Collections.singletonMap(2, "Hindi Stereo"),
+                Collections.singletonMap(2, "hin")
+        );
+        List<String> cmd = MkvRepairEngine.buildRemuxCommand("/bin/ffmpeg", "/in.mkv", "/out.mkv", before, RemuxMode.BASELINE, opts);
+        assertTrue(cmd.contains("-itsoffset"));
+        assertTrue(cmd.contains("0.250"));
+        assertTrue(cmd.contains("1:2"));
+        assertTrue(cmd.contains("-avoid_negative_ts"));
+        assertTrue(cmd.contains("make_zero"));
+        assertTrue(cmd.contains("-disposition:a:0"));
+        assertTrue(cmd.contains("default"));
+        assertTrue(cmd.contains("-disposition:s:0"));
+        assertTrue(cmd.contains("forced"));
+        assertTrue(cmd.contains("title=Edited Title"));
+        assertTrue(cmd.contains("title=Hindi Stereo"));
+        assertTrue(cmd.contains("language=hin"));
+        assertTrue(cmd.contains("512k"));
+        assertTrue(cmd.contains("copy"));
+
+        // Verify intentional track selection passes and warns if HDR transfer drops.
+        String afterJson = "{\"format\":{\"format_name\":\"matroska\",\"duration\":\"120.2\",\"tags\":{\"title\":\"Edited Title\"}},\"streams\":["
+                + "{\"index\":0,\"codec_type\":\"video\",\"codec_name\":\"hevc\",\"color_transfer\":\"bt709\"},"
+                + "{\"index\":1,\"codec_type\":\"audio\",\"codec_name\":\"aac\"},"
+                + "{\"index\":2,\"codec_type\":\"subtitle\",\"codec_name\":\"srt\"}"
+                + "]}";
+        MkvInspectionReport after = MkvRepairEngine.parseFfprobeJson(afterJson, "opts.mkv", mkv.getAbsolutePath(), mkv.length(), sh, Collections.emptyList());
+        MkvRepairVerification ver = MkvRepairEngine.verifyRepair(before, after, mkv, opts);
+        assertTrue(ver.getPassed());
+        assertTrue(ver.getWarnings().stream().anyMatch(w -> w.contains("HDR")));
     }
 }

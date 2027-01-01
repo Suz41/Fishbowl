@@ -73,10 +73,10 @@ class BackupScreen @JvmOverloads constructor(
         val statusCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = UiStyle.borderedRoundedDrawable(
-                0xFF14151A.toInt(),
-                0xFF27272A.toInt(),
+                UiStyle.card(activity),
+                UiStyle.borderColor(activity),
                 UiStyle.dp(activity, 1),
-                UiStyle.dp(activity, 8)
+                UiStyle.dp(activity, 12)
             )
             setPadding(UiStyle.dp(activity, 14), UiStyle.dp(activity, 12), UiStyle.dp(activity, 14), UiStyle.dp(activity, 12))
         }

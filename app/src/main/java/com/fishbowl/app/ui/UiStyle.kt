@@ -47,6 +47,81 @@ object UiStyle {
     const val COLOR_DANGER = 0xFFFF1744.toInt()
     const val COLOR_TEAL = 0xFF55A9A0.toInt()
 
+    // Canonical surface / control / destructive / status-tone tokens matching Home & Import
+    const val COLOR_CONTROL = 0xFF18181B.toInt()
+    const val COLOR_CONTROL_STRONG = 0xFF27272A.toInt()
+    const val COLOR_CONTROL_BORDER = 0xFF3F3F46.toInt()
+    const val COLOR_DESTRUCTIVE_BG = 0xFF231317.toInt()
+    const val COLOR_DESTRUCTIVE_BORDER = 0xFF4C1D24.toInt()
+    const val COLOR_DESTRUCTIVE_TEXT = 0xFFF43F5E.toInt()
+    const val COLOR_TONE_GOOD = 0xFF86EFAC.toInt()
+    const val COLOR_TONE_WARN = 0xFFFDE68A.toInt()
+    const val COLOR_TONE_BAD = 0xFFFCA5A5.toInt()
+
+    // Light-mode equivalents for DayNight accessibility
+    private const val COLOR_LIGHT_BG = 0xFFFFFFFF.toInt()
+    private const val COLOR_LIGHT_SURFACE_ELEVATED = 0xFFF4F4F5.toInt()
+    private const val COLOR_LIGHT_CARD = 0xFFFAFAFA.toInt()
+    private const val COLOR_LIGHT_CONTROL = 0xFFE4E4E7.toInt()
+    private const val COLOR_LIGHT_CONTROL_STRONG = 0xFFD4D4D8.toInt()
+    private const val COLOR_LIGHT_PRIMARY_TEXT = 0xFF09090B.toInt()
+    private const val COLOR_LIGHT_SECONDARY_TEXT = 0xFF3F3F46.toInt()
+    private const val COLOR_LIGHT_MUTED_TEXT = 0xFF52525B.toInt()
+    private const val COLOR_LIGHT_DESTRUCTIVE_BG = 0xFFFEE2E2.toInt()
+    private const val COLOR_LIGHT_DESTRUCTIVE_BORDER = 0xFFFECACA.toInt()
+    private const val COLOR_LIGHT_DESTRUCTIVE_TEXT = 0xFFB91C1C.toInt()
+
+    @JvmStatic
+    fun isDark(context: Context?): Boolean {
+        val mode = context?.resources?.configuration?.uiMode
+            ?.and(android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            ?: android.content.res.Configuration.UI_MODE_NIGHT_YES
+        return mode != android.content.res.Configuration.UI_MODE_NIGHT_NO
+    }
+
+    @JvmStatic fun bg(context: Context?): Int = if (isDark(context)) COLOR_BG else COLOR_LIGHT_BG
+    @JvmStatic fun card(context: Context?): Int = if (isDark(context)) COLOR_CARD else COLOR_LIGHT_CARD
+    @JvmStatic fun surfaceElevated(context: Context?): Int = if (isDark(context)) COLOR_SURFACE_ELEVATED else COLOR_LIGHT_SURFACE_ELEVATED
+    @JvmStatic fun controlBg(context: Context?): Int = if (isDark(context)) COLOR_CONTROL else COLOR_LIGHT_CONTROL
+    @JvmStatic fun controlStrongBg(context: Context?): Int = if (isDark(context)) COLOR_CONTROL_STRONG else COLOR_LIGHT_CONTROL_STRONG
+    @JvmStatic fun primaryText(context: Context?): Int = if (isDark(context)) COLOR_PRIMARY_TEXT else COLOR_LIGHT_PRIMARY_TEXT
+    @JvmStatic fun secondaryText(context: Context?): Int = if (isDark(context)) COLOR_SECONDARY_TEXT else COLOR_LIGHT_SECONDARY_TEXT
+    @JvmStatic fun mutedText(context: Context?): Int = if (isDark(context)) COLOR_MUTED_TEXT else COLOR_LIGHT_MUTED_TEXT
+    @JvmStatic fun primaryBtnBg(context: Context?): Int = if (isDark(context)) Color.WHITE else COLOR_LIGHT_PRIMARY_TEXT
+    @JvmStatic fun primaryBtnFg(context: Context?): Int = if (isDark(context)) Color.BLACK else Color.WHITE
+    @JvmStatic fun destructiveBg(context: Context?): Int = if (isDark(context)) COLOR_DESTRUCTIVE_BG else COLOR_LIGHT_DESTRUCTIVE_BG
+    @JvmStatic fun destructiveBorder(context: Context?): Int = if (isDark(context)) COLOR_DESTRUCTIVE_BORDER else COLOR_LIGHT_DESTRUCTIVE_BORDER
+    @JvmStatic fun destructiveFg(context: Context?): Int = if (isDark(context)) COLOR_DESTRUCTIVE_TEXT else COLOR_LIGHT_DESTRUCTIVE_TEXT
+
+    @JvmStatic
+    fun borderColor(context: Context?): Int =
+        if (isDark(context)) borderColor() else colorWithAlpha(0x000000, 24)
+
+    @JvmStatic
+    fun dividerColor(context: Context?): Int =
+        if (isDark(context)) dividerColor() else colorWithAlpha(0x000000, 18)
+
+    @JvmStatic
+    fun hairlineColor(context: Context?): Int =
+        if (isDark(context)) hairlineColor() else colorWithAlpha(0x000000, 14)
+
+    @JvmStatic
+    fun toneColor(context: Context?, tone: Int): Int = if (isDark(context)) {
+        when (tone) {
+            1 -> COLOR_TONE_GOOD
+            2 -> COLOR_TONE_WARN
+            3 -> COLOR_TONE_BAD
+            else -> COLOR_PRIMARY_TEXT
+        }
+    } else {
+        when (tone) {
+            1 -> 0xFF15803D.toInt()
+            2 -> 0xFFB45309.toInt()
+            3 -> 0xFFB91C1C.toInt()
+            else -> COLOR_LIGHT_PRIMARY_TEXT
+        }
+    }
+
     @JvmStatic
     fun borderColor(): Int = colorWithAlpha(0xFFFFFF, 20)
 
@@ -423,7 +498,7 @@ object UiStyle {
         btn.letterSpacing = 0.05f
         btn.typeface = Typeface.create("sans-serif", Typeface.BOLD)
         btn.isAllCaps = true
-        btn.setTextColor(COLOR_PRIMARY_TEXT)
+        btn.setTextColor(primaryText(context))
         btn.minHeight = 0
         btn.minimumHeight = 0
         btn.minWidth = 0
@@ -432,9 +507,10 @@ object UiStyle {
         btn.gravity = Gravity.CENTER
         btn.includeFontPadding = false
         btn.stateListAnimator = null
-        val shape = borderedRoundedDrawable(0xFF18181B.toInt(), borderColor(), dp(context, 1), dp(context, 10))
+        val shape = borderedRoundedDrawable(controlBg(context), borderColor(context), dp(context, 1), dp(context, 10))
         btn.background = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            RippleDrawable(ColorStateList.valueOf(Color.argb(32, 255, 255, 255)), shape, null)
+            val rip = if (isDark(context)) Color.argb(32, 255, 255, 255) else Color.argb(24, 0, 0, 0)
+            RippleDrawable(ColorStateList.valueOf(rip), shape, null)
         } else {
             shape
         }
@@ -447,7 +523,7 @@ object UiStyle {
         btn.letterSpacing = 0.05f
         btn.typeface = Typeface.create("sans-serif", Typeface.BOLD)
         btn.isAllCaps = true
-        btn.setTextColor(0xFFF43F5E.toInt())
+        btn.setTextColor(destructiveFg(context))
         btn.minHeight = 0
         btn.minimumHeight = 0
         btn.minWidth = 0
@@ -456,7 +532,7 @@ object UiStyle {
         btn.gravity = Gravity.CENTER
         btn.includeFontPadding = false
         btn.stateListAnimator = null
-        val shape = borderedRoundedDrawable(0xFF231317.toInt(), 0xFF4C1D24.toInt(), dp(context, 1), dp(context, 10))
+        val shape = borderedRoundedDrawable(destructiveBg(context), destructiveBorder(context), dp(context, 1), dp(context, 10))
         btn.background = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             RippleDrawable(ColorStateList.valueOf(Color.argb(32, 244, 63, 94)), shape, null)
         } else {
@@ -479,11 +555,11 @@ object UiStyle {
         btn.includeFontPadding = false
         btn.stateListAnimator = null
         if (active) {
-            btn.setTextColor(Color.BLACK)
-            btn.background = borderedRoundedDrawable(Color.WHITE, Color.WHITE, dp(context, 1), dp(context, 8))
+            btn.setTextColor(primaryBtnFg(context))
+            btn.background = borderedRoundedDrawable(primaryBtnBg(context), primaryBtnBg(context), dp(context, 1), dp(context, 8))
         } else {
-            btn.setTextColor(COLOR_MUTED_TEXT)
-            btn.background = borderedRoundedDrawable(0xFF18181B.toInt(), borderColor(), dp(context, 1), dp(context, 8))
+            btn.setTextColor(mutedText(context))
+            btn.background = borderedRoundedDrawable(controlBg(context), borderColor(context), dp(context, 1), dp(context, 8))
         }
     }
 
@@ -608,7 +684,7 @@ object UiStyle {
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(context, 18), dp(context, 18), dp(context, 18), dp(context, 18))
-            background = borderedRoundedDrawable(Color.BLACK, 0xFF27272A.toInt(), dp(context, 1), dp(context, 14))
+            background = borderedRoundedDrawable(bg(context), if (isDark(context)) COLOR_CONTROL_STRONG else borderColor(context), dp(context, 1), dp(context, 14))
         }
 
         root.addView(TextView(context).apply {
@@ -616,7 +692,7 @@ object UiStyle {
             textSize = 14f
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(primaryText(context))
         })
 
         if (!subtitle.isNullOrEmpty()) {
@@ -624,13 +700,13 @@ object UiStyle {
                 text = subtitle
                 textSize = 10.5f
                 typeface = Typeface.MONOSPACE
-                setTextColor(COLOR_SECONDARY_TEXT)
+                setTextColor(secondaryText(context))
                 setPadding(0, dp(context, 2), 0, 0)
             })
         }
 
         root.addView(createDivider(context, 10).apply {
-            setBackgroundColor(0xFF27272A.toInt())
+            setBackgroundColor(if (isDark(context)) COLOR_CONTROL_STRONG else dividerColor(context))
         })
 
         if (contentView.parent is ViewGroup) {
@@ -648,7 +724,7 @@ object UiStyle {
             }
 
             if (!negText.isNullOrEmpty()) {
-                val negBtn = createActionButton(context, negText, 0xFF18181B.toInt(), COLOR_SECONDARY_TEXT)
+                val negBtn = createActionButton(context, negText, controlBg(context), secondaryText(context))
                 negBtn.setOnClickListener {
                     d.dismiss()
                     onNeg?.run()
@@ -809,6 +885,200 @@ object UiStyle {
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText(label, text))
             Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * Handle returned by [createCollapsibleCardHandle] so screens can wire Expand All / Collapse All.
+     */
+    class CollapsibleSection(
+        val card: LinearLayout,
+        private val contentContainer: View,
+        private val divider: View,
+        private val arrow: ImageView,
+        private val onExpand: Runnable?
+    ) {
+        var onToggle: ((Boolean) -> Unit)? = null
+
+        fun isExpanded(): Boolean = contentContainer.visibility == View.VISIBLE
+
+        fun setExpanded(expanded: Boolean, animate: Boolean = true) {
+            val currently = isExpanded()
+            if (expanded == currently) return
+            contentContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+            divider.visibility = if (expanded) View.VISIBLE else View.GONE
+            val targetRot = if (expanded) 180f else 0f
+            if (animate) arrow.animate().rotation(targetRot).setDuration(180).start()
+            else arrow.rotation = targetRot
+            onToggle?.invoke(expanded)
+            if (expanded) onExpand?.run()
+        }
+
+        fun toggle() = setExpanded(!isExpanded(), animate = true)
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun createCollapsibleCardHandle(
+        context: Context,
+        titleText: String,
+        subtitleText: String,
+        contentContainer: View,
+        initiallyExpanded: Boolean,
+        compact: Boolean = false,
+        onExpand: Runnable? = null
+    ): CollapsibleSection {
+        val vPad = dp(context, if (compact) 11 else 14)
+        val hPad = dp(context, if (compact) 14 else 16)
+        val cardView = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = borderedRoundedDrawable(card(context), borderColor(context), dp(context, 1), dp(context, 12))
+            setPadding(hPad, vPad, hPad, vPad)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(context, if (compact) 8 else 14)
+            }
+        }
+
+        val arrow = ImageView(context).apply {
+            setImageResource(R.drawable.ic_chevron_down)
+            setColorFilter(secondaryText(context))
+            rotation = if (initiallyExpanded) 180f else 0f
+            contentDescription = if (initiallyExpanded) "Collapse section" else "Expand section"
+        }
+
+        lateinit var section: CollapsibleSection
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            minimumHeight = dp(context, 36)
+            contentDescription = titleText
+
+            val titleCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(context).apply {
+                    text = titleText
+                    textSize = if (compact) 12.5f else 13.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(primaryText(context))
+                })
+                if (subtitleText.isNotEmpty()) {
+                    addView(TextView(context).apply {
+                        text = subtitleText
+                        textSize = 10.5f
+                        setTextColor(mutedText(context))
+                        setPadding(0, dp(context, 2), 0, 0)
+                    })
+                }
+            }
+            addView(titleCol, LinearLayout.LayoutParams(0, -2, 1.0f).apply { rightMargin = dp(context, 8) })
+
+            val arrowSlot = FrameLayout(context).apply {
+                background = roundedDrawable(controlBg(context), dp(context, 6))
+                addView(arrow, FrameLayout.LayoutParams(dp(context, 16), dp(context, 16)).apply {
+                    gravity = Gravity.CENTER
+                })
+            }
+            addView(arrowSlot, LinearLayout.LayoutParams(dp(context, 26), dp(context, 26)))
+        }
+        cardView.addView(header)
+
+        val divider = createDivider(context, if (compact) 8 else 12).apply {
+            setBackgroundColor(dividerColor(context))
+            visibility = if (initiallyExpanded) View.VISIBLE else View.GONE
+        }
+        cardView.addView(divider)
+
+        contentContainer.visibility = if (initiallyExpanded) View.VISIBLE else View.GONE
+        cardView.addView(contentContainer)
+
+        section = CollapsibleSection(cardView, contentContainer, divider, arrow, onExpand)
+        header.setOnClickListener {
+            section.toggle()
+            arrow.contentDescription = if (section.isExpanded()) "Collapse section" else "Expand section"
+        }
+        return section
+    }
+
+    /**
+     * Canonical screen header bar matching Home & Media Importer (back button, logo, title, monospace tag).
+     */
+    @JvmStatic
+    fun buildScreenHeader(
+        context: Context,
+        titleText: String,
+        tagText: String,
+        onBack: Runnable
+    ): LinearLayout {
+        val wrap = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg(context))
+            setPadding(dp(context, 20), dp(context, 10), dp(context, 20), dp(context, 10))
+        }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val btnBack = ImageView(context).apply {
+            setImageResource(R.drawable.ic_back)
+            setColorFilter(primaryText(context))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(context, 7), dp(context, 7), dp(context, 7), dp(context, 7))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Navigate back"
+            background = borderedRoundedDrawable(surfaceElevated(context), borderColor(context), dp(context, 1), dp(context, 10))
+            setOnClickListener { onBack.run() }
+        }
+        row.addView(btnBack, LinearLayout.LayoutParams(dp(context, 36), dp(context, 36)).apply { rightMargin = dp(context, 10) })
+
+        val logo = ImageView(context).apply {
+            setImageResource(R.drawable.ic_fishbowl_logo)
+            setColorFilter(primaryText(context))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Fishbowl"
+        }
+        row.addView(logo, LinearLayout.LayoutParams(dp(context, 24), dp(context, 24)).apply { rightMargin = dp(context, 10) })
+
+        row.addView(TextView(context).apply {
+            text = titleText
+            textSize = 13.5f
+            letterSpacing = 0.12f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            setTextColor(primaryText(context))
+        }, LinearLayout.LayoutParams(0, -2, 1.0f))
+
+        if (tagText.isNotEmpty()) {
+            row.addView(TextView(context).apply {
+                text = tagText
+                textSize = 10f
+                typeface = Typeface.MONOSPACE
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(mutedText(context))
+            })
+        }
+        wrap.addView(row)
+        wrap.addView(View(context).apply {
+            setBackgroundColor(hairlineColor(context))
+            layoutParams = LinearLayout.LayoutParams(-1, dp(context, 1)).apply { topMargin = dp(context, 10) }
+        })
+        return wrap
+    }
+
+    @JvmStatic
+    fun createStatusPill(context: Context, text: String, tone: Int): TextView {
+        val fg = toneColor(context, tone)
+        val bgCol = if (tone == 0) controlBg(context) else colorWithAlpha(fg, if (isDark(context)) 26 else 22)
+        val strokeCol = if (tone == 0) borderColor(context) else colorWithAlpha(fg, 120)
+        return TextView(context).apply {
+            this.text = text
+            textSize = 9.5f
+            letterSpacing = 0.05f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(fg)
+            background = borderedRoundedDrawable(bgCol, strokeCol, dp(context, 1), dp(context, 6))
+            setPadding(dp(context, 7), dp(context, 3), dp(context, 7), dp(context, 3))
         }
     }
 

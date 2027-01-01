@@ -62,7 +62,7 @@ class AboutScreen(
                 textSize = 10.5f
                 typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
                 setTextColor(UiStyle.COLOR_SECONDARY_TEXT)
-                background = UiStyle.roundedDrawable(0xFF18181B.toInt(), UiStyle.dp(activity, 4))
+                background = UiStyle.roundedDrawable(UiStyle.controlBg(activity), UiStyle.dp(activity, 4))
                 setPadding(UiStyle.dp(activity, 6), UiStyle.dp(activity, 2), UiStyle.dp(activity, 6), UiStyle.dp(activity, 2))
             })
         }

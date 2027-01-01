@@ -891,6 +891,408 @@ public final class DiagnosticHistory {
         }
     }
 
+    public static final class MethodMetric {
+        public final String methodLabel;
+        public final String backend;
+        public final String decoder;
+        public final String encoder;
+        public final String codec;
+        public final String processingPath;
+        public final String resolution;
+        public final String fpsText;
+        public final String speedText;
+        public final String cpuText;
+        public final String ramText;
+        public final String swapText;
+        public final String thermalText;
+        public final String batteryText;
+        public final String whenLabel;
+
+        public MethodMetric(String methodLabel, String backend, String decoder, String encoder,
+                            String codec, String processingPath, String resolution,
+                            String fpsText, String speedText, String cpuText, String ramText,
+                            String swapText, String thermalText, String batteryText, String whenLabel) {
+            this.methodLabel = methodLabel;
+            this.backend = backend;
+            this.decoder = decoder;
+            this.encoder = encoder;
+            this.codec = codec;
+            this.processingPath = processingPath;
+            this.resolution = resolution;
+            this.fpsText = fpsText;
+            this.speedText = speedText;
+            this.cpuText = cpuText;
+            this.ramText = ramText;
+            this.swapText = swapText;
+            this.thermalText = thermalText;
+            this.batteryText = batteryText;
+            this.whenLabel = whenLabel;
+        }
+    }
+
+    public static final class HwSwComparisonCard {
+        public final String title;
+        public final String operation;
+        public final String codec;
+        public final String resolution;
+        public final boolean comparable;
+        public final MethodMetric hw;
+        public final MethodMetric sw;
+        public final java.util.List<MetricRow> verdicts;
+
+        public HwSwComparisonCard(String title, String operation, String codec, String resolution,
+                                  boolean comparable, MethodMetric hw, MethodMetric sw,
+                                  java.util.List<MetricRow> verdicts) {
+            this.title = title;
+            this.operation = operation;
+            this.codec = codec;
+            this.resolution = resolution;
+            this.comparable = comparable;
+            this.hw = hw;
+            this.sw = sw;
+            this.verdicts = verdicts;
+        }
+    }
+
+    public static final class PlaybackPathStat {
+        public final String path;
+        public final int sessions;
+        public final double avgStalls;
+        public final Double avgPeakPssMb;
+        public final Double avgPeakTempC;
+        public final long totalDurationMs;
+        public final int tone;
+
+        public PlaybackPathStat(String path, int sessions, double avgStalls, Double avgPeakPssMb,
+                                Double avgPeakTempC, long totalDurationMs, int tone) {
+            this.path = path;
+            this.sessions = sessions;
+            this.avgStalls = avgStalls;
+            this.avgPeakPssMb = avgPeakPssMb;
+            this.avgPeakTempC = avgPeakTempC;
+            this.totalDurationMs = totalDurationMs;
+            this.tone = tone;
+        }
+    }
+
+    /** Classifies a playback session strictly from recorded telemetry into the 6 canonical paths. */
+    public static String classifyPlaybackPath(JSONObject r) {
+        if (r == null) return "Unknown";
+        String mode = nonEmpty(r, "overallMode");
+        String conv = (nonEmpty(r, "conversionSummary") + " " + nonEmpty(r, "peakConversionSummary")).toLowerCase(java.util.Locale.US);
+        boolean hadHw = r.optBoolean("hadHwVideoTranscode", false) || r.optLong("hwVideoTranscodeMs", 0L) > 0L;
+        boolean hadSw = r.optBoolean("hadSwVideoTranscode", false) || r.optLong("swVideoTranscodeMs", 0L) > 0L;
+        boolean hadAudio = r.optBoolean("hadAudioOnlyTranscode", false) || r.optLong("audioOnlyTranscodeMs", 0L) > 0L;
+        long dpMs = r.optLong("directPlayMs", 0L);
+        long dsMs = r.optLong("directStreamMs", 0L);
+        boolean convMixed = (conv.contains("mediacodec") && (conv.contains("libx264") || conv.contains("libx265") || conv.contains("tonemap") || conv.contains("sw")))
+                || (conv.contains("sw decode") && conv.contains("hw encode"))
+                || (conv.contains("hw decode") && conv.contains("sw encode"));
+        if ((hadHw && hadSw) || (hadHw && convMixed)) return "Hybrid";
+        if (hadHw) return "Full HW";
+        if (hadSw) return "Full SW";
+        if (hadAudio || mode.toLowerCase(java.util.Locale.US).contains("audio")) return "Audio-Only";
+        if ("Direct Stream".equalsIgnoreCase(mode) || (dsMs > 0L && dpMs == 0L)) return "Remux";
+        if ("Direct Play".equalsIgnoreCase(mode) || dpMs > 0L) return "Direct Play";
+        return mode.isEmpty() ? "Unknown" : mode;
+    }
+
+    private static MethodMetric buildMethodMetric(JSONObject b, String methodLabel, java.text.SimpleDateFormat df) {
+        if (b == null) return null;
+        String backend = nonEmpty(b, "backend", "type");
+        String codec = nonEmpty(b, "codec", "sourceCodec").toUpperCase(java.util.Locale.US);
+        String encoder = nonEmpty(b, "encoder");
+        String decoder = nonEmpty(b, "decoder");
+        if (encoder.isEmpty()) encoder = "synthetic_encode".equals(b.optString("type")) ? "unknown" : "none (decode only)";
+        if (decoder.isEmpty()) decoder = "android_encode".equals(b.optString("type")) ? "synthetic_buffer"
+                : ("synthetic_encode".equals(b.optString("type")) ? "lavfi_testsrc2" : "unknown");
+        String path = nonEmpty(b, "processingPath");
+        if (path.isEmpty()) {
+            path = "libx264".equals(encoder) || "software".equals(backend) ? "full_sw"
+                    : ("ffmpeg_mediacodec".equals(backend) || "android_mediacodec".equals(backend) || "android_mediacodec_encoder".equals(backend)
+                    ? ("synthetic_encode".equals(b.optString("type")) ? "hybrid_encode" : "full_hw")
+                    : ("ffmpeg_v4l2m2m".equals(backend) ? "v4l2" : "unknown"));
+        }
+        String res = (b.optInt("width", 0) > 0 && b.optInt("height", 0) > 0)
+                ? (b.optInt("width") + "x" + b.optInt("height")) : "n/a";
+        String fpsText = (b.has("fps") && !b.isNull("fps"))
+                ? String.format(java.util.Locale.US, "%.1f fps", b.optDouble("fps")) : "n/a";
+        String speedText = (b.has("speedX") && !b.isNull("speedX"))
+                ? String.format(java.util.Locale.US, "%.2fx", b.optDouble("speedX")) : "n/a";
+        String cpuText = "n/a";
+        if (b.has("cpuTotalSec") && !b.isNull("cpuTotalSec")) {
+            cpuText = String.format(java.util.Locale.US, "%.2fs", b.optDouble("cpuTotalSec"));
+            if (b.has("cpuPercentSingleCore") && !b.isNull("cpuPercentSingleCore")) {
+                cpuText += String.format(java.util.Locale.US, " (%.0f%%)", b.optDouble("cpuPercentSingleCore"));
+            }
+        }
+        String ramText = (b.has("peakRssKiB") && !b.isNull("peakRssKiB"))
+                ? String.format(java.util.Locale.US, "%.0f MB", b.optDouble("peakRssKiB") / 1024.0) : "n/a";
+        JSONObject before = b.optJSONObject("deviceBefore");
+        JSONObject after = b.optJSONObject("deviceAfter");
+        String swapText = "n/a";
+        if (before != null && after != null && before.has("swapFreeKiB") && after.has("swapFreeKiB")
+                && !before.isNull("swapFreeKiB") && !after.isNull("swapFreeKiB")) {
+            double usedDeltaMb = (before.optDouble("swapFreeKiB") - after.optDouble("swapFreeKiB")) / 1024.0;
+            swapText = String.format(java.util.Locale.US, "%+.0f MB", usedDeltaMb);
+        } else if (after != null && after.has("swapFreeKiB") && !after.isNull("swapFreeKiB")) {
+            swapText = String.format(java.util.Locale.US, "%.0f MB free", after.optDouble("swapFreeKiB") / 1024.0);
+        }
+        String thermalText = "n/a";
+        if (before != null && after != null && before.has("thermalStatus") && after.has("thermalStatus")) {
+            int tb = before.optInt("thermalStatus", -1);
+            int ta = after.optInt("thermalStatus", -1);
+            if (tb >= 0 || ta >= 0) thermalText = tb + " -> " + ta;
+        }
+        String batText = "n/a";
+        if (before != null && after != null && before.has("batteryPercent") && after.has("batteryPercent")
+                && !before.isNull("batteryPercent") && !after.isNull("batteryPercent")) {
+            batText = String.format(java.util.Locale.US, "%.0f%% -> %.0f%%",
+                    before.optDouble("batteryPercent"), after.optDouble("batteryPercent"));
+            if (before.has("batteryTempC") && after.has("batteryTempC")
+                    && !before.isNull("batteryTempC") && !after.isNull("batteryTempC")) {
+                batText += String.format(java.util.Locale.US, " (%.1f -> %.1f C)",
+                        before.optDouble("batteryTempC"), after.optDouble("batteryTempC"));
+            }
+        } else if (after != null && after.has("batteryTempC") && !after.isNull("batteryTempC")) {
+            batText = String.format(java.util.Locale.US, "%.1f C", after.optDouble("batteryTempC"));
+        }
+        return new MethodMetric(methodLabel, backend, decoder, encoder, codec, path, res,
+                fpsText, speedText, cpuText, ramText, swapText, thermalText, batText,
+                shortTime(df, b.optLong("timeMs")));
+    }
+
+    private static MetricRow compareNumericMetric(String label, Double hwVal, Double swVal,
+                                                  boolean higherIsBetter, double tieEpsilon,
+                                                  String fmt, String hwTag, String swTag) {
+        if (hwVal == null || swVal == null || Double.isNaN(hwVal) || Double.isNaN(swVal)) {
+            String v = (hwVal != null ? String.format(java.util.Locale.US, fmt, hwVal) : "n/a")
+                    + " vs "
+                    + (swVal != null ? String.format(java.util.Locale.US, fmt, swVal) : "n/a");
+            return new MetricRow(label, v, "Not comparable (missing metric)", 0);
+        }
+        String pair = String.format(java.util.Locale.US, fmt, hwVal) + " vs " + String.format(java.util.Locale.US, fmt, swVal);
+        double diff = hwVal - swVal;
+        if (Math.abs(diff) <= tieEpsilon) {
+            return new MetricRow(label, pair, "Tie", 0);
+        }
+        boolean hwWins = higherIsBetter ? diff > 0 : diff < 0;
+        String note = hwWins
+                ? (hwTag + " better")
+                : (swTag + " better");
+        if (higherIsBetter && swVal > 0 && hwVal > 0) {
+            double ratio = hwWins ? hwVal / swVal : swVal / hwVal;
+            note += String.format(java.util.Locale.US, " (%.2fx)", ratio);
+        } else if (!higherIsBetter) {
+            note += String.format(java.util.Locale.US, " (delta %s)", String.format(java.util.Locale.US, fmt, Math.abs(diff)));
+        }
+        return new MetricRow(label, pair, note, hwWins ? 1 : 2);
+    }
+
+    static java.util.List<HwSwComparisonCard> buildHwSwComparisons(JSONArray benchmarks) {
+        java.util.List<HwSwComparisonCard> cards = new java.util.ArrayList<>();
+        if (benchmarks == null || benchmarks.length() == 0) return cards;
+        java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.US);
+
+        java.util.Map<String, JSONObject> latestSwDec = new java.util.LinkedHashMap<>();
+        java.util.Map<String, JSONObject> latestFfHwDec = new java.util.LinkedHashMap<>();
+        java.util.Map<String, JSONObject> latestNativeHwDec = new java.util.LinkedHashMap<>();
+        JSONObject latestEncHw = null, latestEncSw = null;
+
+        for (int i = benchmarks.length() - 1; i >= 0; i--) {
+            JSONObject b = benchmarks.optJSONObject(i);
+            if (b == null || !"completed".equals(b.optString("status"))) continue;
+            String type = b.optString("type", "");
+            if ("synthetic_encode".equals(type)) {
+                String enc = b.optString("encoder", "");
+                if ("h264_mediacodec".equals(enc) && latestEncHw == null) latestEncHw = b;
+                else if ("libx264".equals(enc) && latestEncSw == null) latestEncSw = b;
+            } else if ("ffmpeg_decode".equals(type)) {
+                String sc = b.optString("sourceCodec", "");
+                String be = b.optString("backend", "");
+                if (!sc.isEmpty()) {
+                    if ("software".equals(be) && !latestSwDec.containsKey(sc)) latestSwDec.put(sc, b);
+                    else if ("ffmpeg_mediacodec".equals(be) && !latestFfHwDec.containsKey(sc)) latestFfHwDec.put(sc, b);
+                }
+            } else if ("android_decode".equals(type)) {
+                String sc = b.optString("sourceCodec", "");
+                if (!sc.isEmpty() && !latestNativeHwDec.containsKey(sc)) latestNativeHwDec.put(sc, b);
+            }
+        }
+
+        if (latestEncHw != null && latestEncSw != null) {
+            cards.add(buildSingleComparisonCard("H.264 Encode (FFmpeg HW vs libx264)", "Encode", "H264",
+                    latestEncHw, latestEncSw, "HW", "SW", df));
+        }
+        for (java.util.Map.Entry<String, JSONObject> e : latestFfHwDec.entrySet()) {
+            JSONObject sw = latestSwDec.get(e.getKey());
+            if (sw == null) continue;
+            String codecUpper = e.getKey().toUpperCase(java.util.Locale.US);
+            cards.add(buildSingleComparisonCard(codecUpper + " Decode (FFmpeg HW vs SW)", "Decode", codecUpper,
+                    e.getValue(), sw, "HW", "SW", df));
+        }
+        for (java.util.Map.Entry<String, JSONObject> e : latestNativeHwDec.entrySet()) {
+            JSONObject sw = latestSwDec.get(e.getKey());
+            if (sw == null) continue;
+            String codecUpper = e.getKey().toUpperCase(java.util.Locale.US);
+            cards.add(buildSingleComparisonCard(codecUpper + " Decode (Android MediaCodec vs FFmpeg SW)", "Decode", codecUpper,
+                    e.getValue(), sw, "Android HW", "FFmpeg SW", df));
+        }
+        return cards;
+    }
+
+    private static HwSwComparisonCard buildSingleComparisonCard(
+            String title, String op, String codec, JSONObject hwObj, JSONObject swObj,
+            String hwTag, String swTag, java.text.SimpleDateFormat df) {
+        MethodMetric hw = buildMethodMetric(hwObj, hwTag, df);
+        MethodMetric sw = buildMethodMetric(swObj, swTag, df);
+        boolean sameRes = hw.resolution.equals(sw.resolution) && !"n/a".equals(hw.resolution);
+        java.util.List<MetricRow> verdicts = new java.util.ArrayList<>();
+        if (sameRes) {
+            verdicts.add(compareNumericMetric("Speed (x)",
+                    optDoubleOrNull(hwObj, "speedX"), optDoubleOrNull(swObj, "speedX"),
+                    true, 0.02, "%.2fx", hwTag, swTag));
+            verdicts.add(compareNumericMetric("FPS",
+                    optDoubleOrNull(hwObj, "fps"), optDoubleOrNull(swObj, "fps"),
+                    true, 0.5, "%.1f", hwTag, swTag));
+            verdicts.add(compareNumericMetric("CPU Time",
+                    optDoubleOrNull(hwObj, "cpuTotalSec"), optDoubleOrNull(swObj, "cpuTotalSec"),
+                    false, 0.05, "%.2fs", hwTag, swTag));
+            Double hwRssMb = optDoubleOrNull(hwObj, "peakRssKiB");
+            Double swRssMb = optDoubleOrNull(swObj, "peakRssKiB");
+            verdicts.add(compareNumericMetric("Peak RAM",
+                    hwRssMb != null ? hwRssMb / 1024.0 : null,
+                    swRssMb != null ? swRssMb / 1024.0 : null,
+                    false, 2.0, "%.0f MB", hwTag, swTag));
+            Double hwTherm = optTempAfter(hwObj, "thermalStatus");
+            Double swTherm = optTempAfter(swObj, "thermalStatus");
+            if (hwTherm != null || swTherm != null) {
+                verdicts.add(compareNumericMetric("Thermal Status (after)",
+                        hwTherm, swTherm, false, 0.0, "%.0f", hwTag, swTag));
+            }
+            Double hwTemp = optTempAfter(hwObj, "batteryTempC");
+            Double swTemp = optTempAfter(swObj, "batteryTempC");
+            if (hwTemp != null || swTemp != null) {
+                verdicts.add(compareNumericMetric("Battery Temp (after)",
+                        hwTemp, swTemp, false, 0.2, "%.1f C", hwTag, swTag));
+            }
+        } else {
+            verdicts.add(new MetricRow("Comparability", hw.resolution + " vs " + sw.resolution,
+                    "Skipped winner: resolutions do not match", 0));
+        }
+        return new HwSwComparisonCard(title, op, codec, sameRes ? hw.resolution : (hw.resolution + " vs " + sw.resolution),
+                sameRes, hw, sw, verdicts);
+    }
+
+    private static Double optDoubleOrNull(JSONObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null;
+        double v = obj.optDouble(key, Double.NaN);
+        return (Double.isNaN(v) || Double.isInfinite(v)) ? null : v;
+    }
+
+    private static Double optTempAfter(JSONObject b, String field) {
+        if (b == null) return null;
+        JSONObject after = b.optJSONObject("deviceAfter");
+        if (after == null || !after.has(field) || after.isNull(field)) return null;
+        double v = after.optDouble(field, -1.0);
+        return v >= 0.0 ? v : null;
+    }
+
+    static java.util.List<PlaybackPathStat> buildPlaybackPathBreakdown(JSONArray reports) {
+        String[] order = new String[]{"Direct Play", "Remux", "Audio-Only", "Hybrid", "Full HW", "Full SW"};
+        java.util.Map<String, int[]> counts = new java.util.LinkedHashMap<>();
+        java.util.Map<String, double[]> sums = new java.util.LinkedHashMap<>();
+        java.util.Map<String, long[]> durs = new java.util.LinkedHashMap<>();
+        for (String p : order) {
+            counts.put(p, new int[3]); // sessions, pssN, tempN
+            sums.put(p, new double[3]); // stalls, pssMb, tempC
+            durs.put(p, new long[1]);
+        }
+        if (reports != null) {
+            for (int i = 0; i < reports.length(); i++) {
+                JSONObject r = reports.optJSONObject(i);
+                if (r == null) continue;
+                String p = classifyPlaybackPath(r);
+                if (!counts.containsKey(p)) {
+                    counts.put(p, new int[3]);
+                    sums.put(p, new double[3]);
+                    durs.put(p, new long[1]);
+                }
+                int[] c = counts.get(p);
+                double[] s = sums.get(p);
+                long[] d = durs.get(p);
+                c[0]++;
+                s[0] += r.optInt("stallEvents", 0);
+                d[0] += r.optLong("durationMs", 0L);
+                if (r.has("combinedPssPeakKiB") && !r.isNull("combinedPssPeakKiB")) {
+                    s[1] += r.optDouble("combinedPssPeakKiB") / 1024.0;
+                    c[1]++;
+                }
+                if (r.has("batteryTempPeakC") && !r.isNull("batteryTempPeakC")) {
+                    s[2] += r.optDouble("batteryTempPeakC");
+                    c[2]++;
+                }
+            }
+        }
+        java.util.List<PlaybackPathStat> out = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<String, int[]> e : counts.entrySet()) {
+            int[] c = e.getValue();
+            if (c[0] == 0) continue;
+            double[] s = sums.get(e.getKey());
+            double avgStalls = s[0] / c[0];
+            int tone = avgStalls <= 0.2 ? 1 : (avgStalls <= 1.0 ? 0 : 2);
+            out.add(new PlaybackPathStat(
+                    e.getKey(), c[0], avgStalls,
+                    c[1] > 0 ? s[1] / c[1] : null,
+                    c[2] > 0 ? s[2] / c[2] : null,
+                    durs.get(e.getKey())[0], tone));
+        }
+        return out;
+    }
+
+    static java.util.List<String> buildPerformanceConclusions(
+            java.util.List<HwSwComparisonCard> comparisons,
+            java.util.List<PlaybackPathStat> pathStats,
+            int crashes, int lmk) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (comparisons != null && !comparisons.isEmpty()) {
+            for (HwSwComparisonCard card : comparisons) {
+                if (!card.comparable) continue;
+                MetricRow speed = null, ram = null, cpu = null;
+                for (MetricRow v : card.verdicts) {
+                    if ("Speed (x)".equals(v.label)) speed = v;
+                    else if ("Peak RAM".equals(v.label)) ram = v;
+                    else if ("CPU Time".equals(v.label)) cpu = v;
+                }
+                StringBuilder line = new StringBuilder(card.codec).append(" ").append(card.operation.toLowerCase(java.util.Locale.US)).append(": ");
+                java.util.List<String> parts = new java.util.ArrayList<>();
+                if (speed != null && !speed.note.startsWith("Not comparable")) parts.add(speed.note);
+                if (ram != null && !ram.note.startsWith("Not comparable")) parts.add(ram.note + " RAM");
+                if (cpu != null && !cpu.note.startsWith("Not comparable")) parts.add(cpu.note + " CPU");
+                if (!parts.isEmpty()) {
+                    line.append(android.text.TextUtils.join(" · ", parts));
+                    out.add(line.toString());
+                }
+            }
+        } else {
+            out.add("No comparable HW vs SW benchmark pairs yet. Stop Jellyfin and tap RUN ALL.");
+        }
+        if (pathStats != null && !pathStats.isEmpty()) {
+            PlaybackPathStat best = null;
+            for (PlaybackPathStat ps : pathStats) {
+                if (best == null || ps.avgStalls < best.avgStalls) best = ps;
+            }
+            if (best != null) {
+                out.add(String.format(java.util.Locale.US, "Most reliable measured playback path: %s (%.1f avg stalls across %d session%s).",
+                        best.path, best.avgStalls, best.sessions, best.sessions == 1 ? "" : "s"));
+            }
+        }
+        if (crashes > 0) out.add(crashes + " crash(es) recorded. Check Server Health & Speed in Details.");
+        else if (lmk > 0) out.add("0 crashes, " + lmk + " Android low-memory kill(s) recorded under heavy load.");
+        else out.add("0 crashes and 0 server low-memory kills in the rolling window.");
+        return out;
+    }
+
     public static final class BenchViewData {
         public final String deviceLabel;
         public final String countsLine;
@@ -905,6 +1307,10 @@ public final class DiagnosticHistory {
         public final java.util.List<ComparisonRow> otherComparisons;
         public final java.util.List<StartEntry> starts;
         public final java.util.List<MetricRow> speedTests;
+        public final java.util.List<String> conclusions;
+        public final java.util.List<HwSwComparisonCard> hwSwComparisons;
+        public final java.util.List<PlaybackPathStat> pathBreakdown;
+        public final java.util.List<MetricRow> codecCapabilities;
         public BenchViewData(String deviceLabel, String countsLine, int totalMovies, int totalStarts,
                              java.util.List<String> activeNow,
                              java.util.List<MetricRow> healthRows,
@@ -915,12 +1321,34 @@ public final class DiagnosticHistory {
                              java.util.List<ComparisonRow> otherComparisons,
                              java.util.List<StartEntry> starts,
                              java.util.List<MetricRow> speedTests) {
+            this(deviceLabel, countsLine, totalMovies, totalStarts, activeNow, healthRows,
+                    memoryPowerRows, libraryTranscodeRows, movies, firstVsLatest, otherComparisons,
+                    starts, speedTests, java.util.Collections.emptyList(),
+                    java.util.Collections.emptyList(), java.util.Collections.emptyList(),
+                    java.util.Collections.emptyList());
+        }
+        public BenchViewData(String deviceLabel, String countsLine, int totalMovies, int totalStarts,
+                             java.util.List<String> activeNow,
+                             java.util.List<MetricRow> healthRows,
+                             java.util.List<MetricRow> memoryPowerRows,
+                             java.util.List<MetricRow> libraryTranscodeRows,
+                             java.util.List<MovieCard> movies,
+                             java.util.List<ComparisonRow> firstVsLatest,
+                             java.util.List<ComparisonRow> otherComparisons,
+                             java.util.List<StartEntry> starts,
+                             java.util.List<MetricRow> speedTests,
+                             java.util.List<String> conclusions,
+                             java.util.List<HwSwComparisonCard> hwSwComparisons,
+                             java.util.List<PlaybackPathStat> pathBreakdown,
+                             java.util.List<MetricRow> codecCapabilities) {
             this.deviceLabel = deviceLabel; this.countsLine = countsLine;
             this.totalMovies = totalMovies; this.totalStarts = totalStarts;
             this.activeNow = activeNow; this.healthRows = healthRows;
             this.memoryPowerRows = memoryPowerRows; this.libraryTranscodeRows = libraryTranscodeRows;
             this.movies = movies; this.firstVsLatest = firstVsLatest;
             this.otherComparisons = otherComparisons; this.starts = starts; this.speedTests = speedTests;
+            this.conclusions = conclusions; this.hwSwComparisons = hwSwComparisons;
+            this.pathBreakdown = pathBreakdown; this.codecCapabilities = codecCapabilities;
         }
     }
 
@@ -1265,8 +1693,9 @@ public final class DiagnosticHistory {
                 if (r.has("batteryTempPeakC") && !r.isNull("batteryTempPeakC")) {
                     devLine.append(String.format(java.util.Locale.US, " · Peak %.1f C", r.optDouble("batteryTempPeakC")));
                 }
+                String pathBadge = classifyPlaybackPath(r);
                 movieCards.add(new MovieCard(title, shortTime(df, r.optLong("startedAtMs")),
-                        mode + " · " + verdict, fmt, st.toString(), devLine.toString(), tone));
+                        pathBadge + " · " + verdict, fmt, st.toString(), devLine.toString(), tone));
             }
             if (dpN > 0 && trN > 0) {
                 otherComparisons.add(new ComparisonRow(
@@ -1350,6 +1779,43 @@ public final class DiagnosticHistory {
             }
 
             java.util.List<ComparisonRow> firstVsLatest = buildFirstVsLatestRows(baselines, events, samples, benchmarks, reports);
+            java.util.List<HwSwComparisonCard> hwSwCards = buildHwSwComparisons(benchmarks);
+            java.util.List<PlaybackPathStat> pathStats = buildPlaybackPathBreakdown(reports);
+            java.util.List<String> conclusions = buildPerformanceConclusions(hwSwCards, pathStats, crashes, lmk);
+            java.util.List<MetricRow> capRows = new java.util.ArrayList<>();
+            JSONObject latestInv = null;
+            for (int i = benchmarks.length() - 1; i >= 0; i--) {
+                JSONObject b = benchmarks.optJSONObject(i);
+                if (b != null && "codec_inventory".equals(b.optString("type"))) {
+                    latestInv = b;
+                    break;
+                }
+            }
+            JSONArray capArr = latestInv != null ? latestInv.optJSONArray("androidHardwareCodecs") : null;
+            if (capArr == null || capArr.length() == 0) {
+                try {
+                    capArr = NativeDecodeProbe.probeCodecInventory(
+                            new String[]{"video/avc", "video/hevc", "video/x-vnd.on2.vp9", "video/av01"});
+                } catch (Throwable ignored) {}
+            }
+            if (capArr != null) {
+                for (int i = 0; i < Math.min(20, capArr.length()); i++) {
+                    JSONObject c = capArr.optJSONObject(i);
+                    if (c == null) continue;
+                    String role = c.optBoolean("encoder") ? "ENC" : "DEC";
+                    int mw = c.optInt("maxWidth");
+                    int mh = c.optInt("maxHeight");
+                    String val = (mw > 0 && mh > 0) ? (mw + "x" + mh) : "Advertised";
+                    if (c.has("maxFrameRate") && !c.isNull("maxFrameRate")) {
+                        val += " @" + c.optInt("maxFrameRate") + "fps";
+                    }
+                    capRows.add(new MetricRow(
+                            role + " · " + c.optString("name"),
+                            val,
+                            c.optString("mime") + " (advertised capability, not measured speed)",
+                            0));
+                }
+            }
             String deviceLabel = Build.MODEL + " · " + chipsetLabel() + " · Android " + Build.VERSION.RELEASE;
             int uniqueTitles = countUniqueMediaTitles(reports);
             String countsLine = reports.length() + " sessions (" + uniqueTitles + " unique) · "
@@ -1360,7 +1826,8 @@ public final class DiagnosticHistory {
 
             return new BenchViewData(deviceLabel, countsLine, reports.length(), startEvents.size(),
                     safeActive, healthRows, memoryPowerRows, libraryRows, movieCards,
-                    firstVsLatest, otherComparisons, startEntries, speedRows);
+                    firstVsLatest, otherComparisons, startEntries, speedRows,
+                    conclusions, hwSwCards, pathStats, capRows);
         }
     }
 
@@ -2669,6 +3136,52 @@ public final class DiagnosticHistory {
                 String comparisons = buildComparisons(events, samples, benchmarks, reports);
                 if (!comparisons.isEmpty()) {
                     out.append("\nCOMPARISON REPORT\n").append(comparisons);
+                }
+
+                java.util.List<HwSwComparisonCard> expHwSw = buildHwSwComparisons(benchmarks);
+                if (!expHwSw.isEmpty()) {
+                    out.append("\nHW vs SW METHOD COMPARISONS (measured comparable pairs)\n");
+                    for (HwSwComparisonCard card : expHwSw) {
+                        out.append(card.title).append(" [").append(card.resolution).append("]\n");
+                        out.append("  ").append(card.hw.methodLabel)
+                                .append(": dec=").append(card.hw.decoder)
+                                .append(", enc=").append(card.hw.encoder)
+                                .append(", path=").append(card.hw.processingPath)
+                                .append(", fps=").append(card.hw.fpsText)
+                                .append(", speed=").append(card.hw.speedText)
+                                .append(", cpu=").append(card.hw.cpuText)
+                                .append(", ram=").append(card.hw.ramText)
+                                .append(", swap=").append(card.hw.swapText)
+                                .append(", therm=").append(card.hw.thermalText)
+                                .append(", bat=").append(card.hw.batteryText).append('\n');
+                        out.append("  ").append(card.sw.methodLabel)
+                                .append(": dec=").append(card.sw.decoder)
+                                .append(", enc=").append(card.sw.encoder)
+                                .append(", path=").append(card.sw.processingPath)
+                                .append(", fps=").append(card.sw.fpsText)
+                                .append(", speed=").append(card.sw.speedText)
+                                .append(", cpu=").append(card.sw.cpuText)
+                                .append(", ram=").append(card.sw.ramText)
+                                .append(", swap=").append(card.sw.swapText)
+                                .append(", therm=").append(card.sw.thermalText)
+                                .append(", bat=").append(card.sw.batteryText).append('\n');
+                        for (MetricRow v : card.verdicts) {
+                            out.append("  ").append(v.label).append(": ").append(v.value)
+                                    .append(" (").append(v.note).append(")\n");
+                        }
+                    }
+                }
+                java.util.List<PlaybackPathStat> expPaths = buildPlaybackPathBreakdown(reports);
+                if (!expPaths.isEmpty()) {
+                    out.append("\nPLAYBACK PATH BREAKDOWN\n");
+                    for (PlaybackPathStat ps : expPaths) {
+                        out.append(ps.path).append(": ").append(ps.sessions).append(" session(s)")
+                                .append(String.format(java.util.Locale.US, " · avg stalls %.1f", ps.avgStalls))
+                                .append(" · dur ").append(formatDurationShort(ps.totalDurationMs));
+                        if (ps.avgPeakPssMb != null) out.append(String.format(java.util.Locale.US, " · PSS %.0f MB", ps.avgPeakPssMb));
+                        if (ps.avgPeakTempC != null) out.append(String.format(java.util.Locale.US, " · %.1f C", ps.avgPeakTempC));
+                        out.append('\n');
+                    }
                 }
 
                 int speedTotal = 0;
