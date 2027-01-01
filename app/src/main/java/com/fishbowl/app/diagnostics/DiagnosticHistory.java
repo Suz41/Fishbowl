@@ -498,21 +498,52 @@ public final class DiagnosticHistory {
         EVENTS.execute(() -> event(app, item));
     }
 
+    private static final long IDLE_APP_START_THROTTLE_MS = 60_000L;
+
+    public static boolean shouldThrottleIdleProcessStart(boolean previousStackActive,
+                                                         long lastRecordedStartMs, long nowMs) {
+        if (previousStackActive) return false;
+        if (lastRecordedStartMs <= 0L) return false;
+        long delta = nowMs - lastRecordedStartMs;
+        return delta >= 0L && delta < IDLE_APP_START_THROTTLE_MS;
+    }
+
+    public static boolean shouldAppendExitToEventRing(String processName, int exitReasonCode,
+                                                      int importance, boolean previousStackActive) {
+        if (processName != null && processName.contains(":sandboxed_process")) {
+            return false;
+        }
+        if (exitReasonCode == 3 && !previousStackActive && importance >= 300) {
+            return false;
+        }
+        return true;
+    }
+
     public static void recordProcessStart(Context context) {
         Context app = context.getApplicationContext();
         EVENTS.execute(() -> {
-            JSONObject started = entry("app_started");
-            put(started, "androidSdk", Build.VERSION.SDK_INT);
-            put(started, "previousStackActivePreference",
-                    app.getSharedPreferences("fishbowl_service", Context.MODE_PRIVATE).getBoolean("stack_active", false));
-            event(app, started);
+            boolean prevStackActive = app.getSharedPreferences("fishbowl_service", Context.MODE_PRIVATE)
+                    .getBoolean("stack_active", false);
+            long nowMs = System.currentTimeMillis();
+            android.content.SharedPreferences lifePrefs =
+                    app.getSharedPreferences(PREF_LIFETIME_COUNTERS, Context.MODE_PRIVATE);
+            long lastStartMs = lifePrefs.getLong("lastAppStartedEventMs", 0L);
+            if (!shouldThrottleIdleProcessStart(prevStackActive, lastStartMs, nowMs)) {
+                JSONObject started = entry("app_started");
+                put(started, "androidSdk", Build.VERSION.SDK_INT);
+                put(started, "previousStackActivePreference", prevStackActive);
+                event(app, started);
+                lifePrefs.edit().putLong("lastAppStartedEventMs", nowMs).apply();
+            } else {
+                bumpLifetimeCounter(app, "idleThrottledStarts");
+            }
             if (Build.VERSION.SDK_INT < 30) return;
-            importAndroidExits(app);
+            importAndroidExits(app, prevStackActive);
         });
     }
 
     @android.annotation.TargetApi(30)
-    private static void importAndroidExits(Context app) {
+    private static void importAndroidExits(Context app, boolean prevStackActive) {
         try {
             ActivityManager manager = (ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
             if (manager == null) return;
@@ -547,13 +578,18 @@ public final class DiagnosticHistory {
                 put(item, "rssKiB", exit.getRss() > 0 ? exit.getRss() : null);
                 // Version/PID in entry describe the importer, not necessarily the old process.
                 put(item, "historicalRecord", true);
-                if (!append(app, "events", LIMIT_EVENTS, item)) return;
                 String procName = exit.getProcessName() != null ? exit.getProcessName() : "";
                 int exitReasonCode = exit.getReason();
+                int exitImportance = exit.getImportance();
+                // Keep idle cached evictions (e.g. QS tile respawns) and WebView exits out of the
+                // 500-event ring buffer when the server was stopped so real server starts survive.
+                if (shouldAppendExitToEventRing(procName, exitReasonCode, exitImportance, prevStackActive)) {
+                    if (!append(app, "events", LIMIT_EVENTS, item)) return;
+                }
                 if (procName.contains(":sandboxed_process")) {
                     bumpLifetimeCounter(app, "webviewSandboxedExits");
                 } else if (exitReasonCode == ApplicationExitInfo.REASON_LOW_MEMORY) {
-                    if (exit.getImportance() <= 0 || isServerForegroundImportance(exit.getImportance())) {
+                    if (exitImportance <= 0 || isServerForegroundImportance(exitImportance)) {
                         bumpLifetimeCounter(app, "serverLmk");
                     } else {
                         bumpLifetimeCounter(app, "cachedEvictions");
@@ -652,8 +688,7 @@ public final class DiagnosticHistory {
                 StringBuilder note = new StringBuilder();
                 note.append(df.format(new java.util.Date(e.getTimestamp())))
                         .append(" · pid=").append(e.getPid())
-                        .append(" · imp=").append(imp)
-                        .append(" · ").append(role);
+                        .append(" · imp=").append(imp);
                 if (e.getPss() > 0 || e.getRss() > 0) {
                     note.append(" · ");
                     if (e.getPss() > 0) note.append(e.getPss() / 1024L).append("MB pss ");

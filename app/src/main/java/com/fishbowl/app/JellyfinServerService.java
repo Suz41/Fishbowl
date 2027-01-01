@@ -672,7 +672,7 @@ public class JellyfinServerService extends Service implements JellyfinController
     @Override
     public void onServerChanged(final JellyfinController.State state) {
         updateNotificationState();
-        FishbowlQuickSettingsTileService.requestTileUpdate(this);
+        FishbowlQuickSettingsTileService.requestTileUpdate(this, state);
     }
 
     @Override

@@ -44,6 +44,7 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
 
     public static final long CLICK_DEBOUNCE_MS = 1000L;
     private static volatile long sLastClickTime = 0L;
+    private static volatile JellyfinController.State sLastRequestedState = null;
 
     public enum DesiredAction {
         START,
@@ -76,8 +77,11 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
         Log.i(TAG, "Quick Settings tile added to panel");
         JellyfinController controller = JellyfinController.getInstance();
         if (controller != null) {
-            updateTileForState(controller.getState());
+            JellyfinController.State st = controller.getState();
+            sLastRequestedState = st;
+            updateTileForState(st);
         } else {
+            sLastRequestedState = JellyfinController.State.STOPPED;
             updateTileForState(JellyfinController.State.STOPPED);
         }
     }
@@ -87,6 +91,7 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
         super.onTileRemoved();
         Log.i(TAG, "Quick Settings tile removed from panel");
         mIsListening = false;
+        sLastRequestedState = null;
         JellyfinController controller = JellyfinController.getInstance();
         if (controller != null) {
             controller.removeListener(this);
@@ -288,14 +293,28 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
         return (now - lastClickTime) >= CLICK_DEBOUNCE_MS;
     }
 
+    public static boolean shouldRequestTileUpdate(@Nullable JellyfinController.State lastState,
+                                                  @Nullable JellyfinController.State nextState) {
+        if (nextState == null) return false;
+        return lastState != nextState;
+    }
+
     // -- Static Invocation Helpers ---------------------------------------------
 
     /**
-     * Broadcasts a tile update request to the Android System UI.
-     * When the tile is visible in Quick Settings, System UI will invoke onStartListening().
+     * Broadcasts a tile update request only when Jellyfin state changed so ACTIVE_TILE
+     * does not wake SystemUI or respawn the app process on redundant UI refreshes.
      */
     public static void requestTileUpdate(@Nullable Context context) {
+        JellyfinController controller = JellyfinController.getInstance();
+        requestTileUpdate(context, controller != null ? controller.getState() : null);
+    }
+
+    public static void requestTileUpdate(@Nullable Context context,
+                                         @Nullable JellyfinController.State nextState) {
         if (context == null) return;
+        if (!shouldRequestTileUpdate(sLastRequestedState, nextState)) return;
+        sLastRequestedState = nextState;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
                 requestListeningState(context.getApplicationContext(),

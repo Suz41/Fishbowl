@@ -806,7 +806,7 @@ class HomeScreen(
         }
 
         FishbowlWidgetProvider.updateAllWidgets(activity)
-        FishbowlQuickSettingsTileService.requestTileUpdate(activity)
+        FishbowlQuickSettingsTileService.requestTileUpdate(activity, state)
     }
 
     private fun renderStartupProgressCard(state: JellyfinController.State, stage: JellyfinController.StartupStage) {

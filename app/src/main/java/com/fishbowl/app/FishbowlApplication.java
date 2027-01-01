@@ -27,18 +27,25 @@ public class FishbowlApplication extends Application {
         super.onCreate();
         Context context = getApplicationContext();
         AppPaths.init(context);
-        // Keep opt/jellyfin/bin/{ffmpeg,ffprobe} aligned with this APK's randomized
-        // nativeLibraryDir immediately after upgrades, before Jellyfin starts.
-        Thread linkThread = new Thread(() -> {
-            try {
-                com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(
-                        context, AppPaths.getPrefixDir());
-            } catch (Throwable t) {
-                Log.w(TAG, "Deferred native link sync failed: " + t.getMessage());
-            }
-        }, "fishbowl-native-links");
-        linkThread.setDaemon(true);
-        linkThread.start();
+        // Only spawn native-link sync when the APK/nativeLibraryDir changed so idle
+        // QS tile or widget cold starts stay lightweight (Jellyfin start also syncs links).
+        String nativeDir = context.getApplicationInfo() != null ? context.getApplicationInfo().nativeLibraryDir : "";
+        String linkSig = BuildConfig.VERSION_CODE + ":" + (nativeDir != null ? nativeDir : "");
+        android.content.SharedPreferences startupPrefs =
+                context.getSharedPreferences("fishbowl_startup_cache", Context.MODE_PRIVATE);
+        if (!linkSig.equals(startupPrefs.getString("last_synced_native_sig", ""))) {
+            Thread linkThread = new Thread(() -> {
+                try {
+                    com.fishbowl.app.core.NativeExecutables.syncNativeExecutableLinks(
+                            context, AppPaths.getPrefixDir());
+                    startupPrefs.edit().putString("last_synced_native_sig", linkSig).apply();
+                } catch (Throwable t) {
+                    Log.w(TAG, "Deferred native link sync failed: " + t.getMessage());
+                }
+            }, "fishbowl-native-links");
+            linkThread.setDaemon(true);
+            linkThread.start();
+        }
         com.fishbowl.app.diagnostics.DiagnosticHistory.recordProcessStart(context);
         Log.i(TAG, "Fishbowl standalone application ready");
     }

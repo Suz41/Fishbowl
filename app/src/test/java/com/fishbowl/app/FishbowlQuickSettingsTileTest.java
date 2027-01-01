@@ -212,4 +212,19 @@ public class FishbowlQuickSettingsTileTest {
         listener.onServerChanged(JellyfinController.State.STOPPED);
         assertEquals(FishbowlQuickSettingsTileService.STATE_INACTIVE, currentTile.get().state);
     }
+
+    @Test
+    public void testShouldRequestTileUpdateDeduplicatesSameState() {
+        assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(null, null));
+        assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(JellyfinController.State.STOPPED, null));
+        assertTrue(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(null, JellyfinController.State.STOPPED));
+        assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
+                JellyfinController.State.STOPPED, JellyfinController.State.STOPPED));
+        assertTrue(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
+                JellyfinController.State.STOPPED, JellyfinController.State.STARTING));
+        assertTrue(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
+                JellyfinController.State.STARTING, JellyfinController.State.RUNNING));
+        assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
+                JellyfinController.State.RUNNING, JellyfinController.State.RUNNING));
+    }
 }

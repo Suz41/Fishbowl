@@ -128,4 +128,24 @@ public class CrashLoopGuardTest {
         assertEquals("app_crash", com.fishbowl.app.diagnostics.DiagnosticHistory.classifyExitRole("com.fishbowl.app", 4, 100));
         assertEquals("apk_update", com.fishbowl.app.diagnostics.DiagnosticHistory.classifyExitRole("com.fishbowl.app", 16, 400));
     }
+
+    @Test
+    public void eventRingProtectionFiltersIdleCachedEvictionsWithoutHidingServerEvents() {
+        // Idle cached QS/tile kills and WebView exits stay out of events.jsonl when server stopped.
+        assertFalse(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldAppendExitToEventRing("com.fishbowl.app", 3, 400, false));
+        assertFalse(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldAppendExitToEventRing(
+                "com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0", 3, 400, true));
+        // Real server LMKs, crashes, ANRs, updates and exits while stack_active=true stay recorded.
+        assertTrue(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldAppendExitToEventRing("com.fishbowl.app", 3, 200, false));
+        assertTrue(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldAppendExitToEventRing("com.fishbowl.app", 3, 400, true));
+        assertTrue(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldAppendExitToEventRing("com.fishbowl.app", 4, 400, false));
+        assertTrue(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldAppendExitToEventRing("com.fishbowl.app", 6, 125, false));
+        assertTrue(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldAppendExitToEventRing("com.fishbowl.app", 16, 400, false));
+
+        // Idle app_started events throttle inside 60s when server was stopped, never when active.
+        assertFalse(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldThrottleIdleProcessStart(false, 0L, 10_000L));
+        assertTrue(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldThrottleIdleProcessStart(false, 10_000L, 40_000L));
+        assertFalse(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldThrottleIdleProcessStart(false, 10_000L, 75_000L));
+        assertFalse(com.fishbowl.app.diagnostics.DiagnosticHistory.shouldThrottleIdleProcessStart(true, 10_000L, 20_000L));
+    }
 }
