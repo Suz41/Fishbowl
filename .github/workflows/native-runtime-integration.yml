@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   managed:
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.component != 'native'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.component != 'native' && github.event.inputs.component != 'ffmpeg-overlay'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -157,21 +157,34 @@ jobs:
         run: |
           bash -n scripts/build-android-integration.sh
           bash -n scripts/build-ffmpeg-mediacodec.sh
+          bash -n scripts/build-ffmpeg-overlay.sh
           python3 scripts/test_verify_android_elf.py
           python3 scripts/test_prune_system_shadow_links.py
-      - name: Build full Android runtime candidate
+      - name: Build FFmpeg 8.1.4-1 overlay (or full Android runtime candidate)
         env:
           INTEGRATION_DIR: ${{ runner.temp }}/android-integration
-        run: bash scripts/build-android-integration.sh
+        run: |
+          if [[ "${{ github.event.inputs.component }}" == "ffmpeg-overlay" || "${{ github.ref }}" == "refs/heads/feature/native-runtime-integration" ]]; then
+            bash scripts/build-ffmpeg-overlay.sh
+          else
+            bash scripts/build-android-integration.sh
+          fi
       - name: Package isolated candidate
         run: |
           cd "$RUNNER_TEMP/android-integration"
-          tar -czf native-integration-candidate.tar.gz -C artifact .
-          sha256sum native-integration-candidate.tar.gz > native-integration-candidate.tar.gz.sha256
+          if [[ -f artifact/runtime-native.tar.xz ]]; then
+            mkdir -p "$RUNNER_TEMP/ffmpeg-overlay-out"
+            cp artifact/runtime-native.tar.xz artifact/native-overlay-meta.json "$RUNNER_TEMP/ffmpeg-overlay-out/"
+            cp -a artifact/evidence "$RUNNER_TEMP/ffmpeg-overlay-out/evidence"
+          else
+            tar -czf native-integration-candidate.tar.gz -C artifact .
+            sha256sum native-integration-candidate.tar.gz > native-integration-candidate.tar.gz.sha256
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: android-native-integration-arm64
           path: |
+            ${{ runner.temp }}/ffmpeg-overlay-out/
             ${{ runner.temp }}/android-integration/native-integration-candidate.tar.gz
             ${{ runner.temp }}/android-integration/native-integration-candidate.tar.gz.sha256
           if-no-files-found: error
