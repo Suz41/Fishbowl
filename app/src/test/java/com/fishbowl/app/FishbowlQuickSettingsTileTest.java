@@ -217,14 +217,28 @@ public class FishbowlQuickSettingsTileTest {
     public void testShouldRequestTileUpdateDeduplicatesSameState() {
         assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(null, null));
         assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(JellyfinController.State.STOPPED, null));
+        // Transitional / uninitialized states skip requestListeningState().
+        assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(null, JellyfinController.State.UNINITIALIZED));
+        assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
+                JellyfinController.State.STOPPED, JellyfinController.State.INITIALIZING));
+        assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
+                JellyfinController.State.STOPPED, JellyfinController.State.STARTING));
+        assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
+                JellyfinController.State.RUNNING, JellyfinController.State.STOPPING));
+        // Settled state transitions fire once when not already listening.
         assertTrue(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(null, JellyfinController.State.STOPPED));
         assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
                 JellyfinController.State.STOPPED, JellyfinController.State.STOPPED));
         assertTrue(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
-                JellyfinController.State.STOPPED, JellyfinController.State.STARTING));
+                JellyfinController.State.STOPPED, JellyfinController.State.RUNNING));
         assertTrue(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
-                JellyfinController.State.STARTING, JellyfinController.State.RUNNING));
+                JellyfinController.State.RUNNING, JellyfinController.State.CRASHED));
         assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
                 JellyfinController.State.RUNNING, JellyfinController.State.RUNNING));
+        // When a tile instance is already listening, listener updates directly with zero requestListeningState().
+        assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
+                JellyfinController.State.STOPPED, JellyfinController.State.RUNNING, true));
+        assertFalse(FishbowlQuickSettingsTileService.shouldRequestTileUpdate(
+                JellyfinController.State.RUNNING, JellyfinController.State.STOPPED, true));
     }
 }

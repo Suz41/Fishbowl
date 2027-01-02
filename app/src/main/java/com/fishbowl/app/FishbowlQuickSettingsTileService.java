@@ -45,6 +45,8 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
     public static final long CLICK_DEBOUNCE_MS = 1000L;
     private static volatile long sLastClickTime = 0L;
     private static volatile JellyfinController.State sLastRequestedState = null;
+    private static final java.util.concurrent.atomic.AtomicInteger sListeningCount =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     public enum DesiredAction {
         START,
@@ -90,7 +92,10 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
     public void onTileRemoved() {
         super.onTileRemoved();
         Log.i(TAG, "Quick Settings tile removed from panel");
-        mIsListening = false;
+        if (mIsListening) {
+            mIsListening = false;
+            decrementListeningCount();
+        }
         sLastRequestedState = null;
         JellyfinController controller = JellyfinController.getInstance();
         if (controller != null) {
@@ -101,7 +106,10 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
     @Override
     public void onStartListening() {
         super.onStartListening();
-        mIsListening = true;
+        if (!mIsListening) {
+            mIsListening = true;
+            sListeningCount.incrementAndGet();
+        }
         Log.d(TAG, "Tile became visible in Quick Settings panel");
 
         JellyfinController controller = JellyfinController.getInstance();
@@ -116,13 +124,34 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
     @Override
     public void onStopListening() {
         super.onStopListening();
-        mIsListening = false;
+        if (mIsListening) {
+            mIsListening = false;
+            decrementListeningCount();
+        }
         Log.d(TAG, "Tile no longer visible in Quick Settings panel");
 
         JellyfinController controller = JellyfinController.getInstance();
         if (controller != null) {
             controller.removeListener(this);
         }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (mIsListening) {
+            mIsListening = false;
+            decrementListeningCount();
+        }
+        JellyfinController controller = JellyfinController.getInstance();
+        if (controller != null) {
+            controller.removeListener(this);
+        }
+        super.onDestroy();
+    }
+
+    private static void decrementListeningCount() {
+        int val = sListeningCount.decrementAndGet();
+        if (val < 0) sListeningCount.set(0);
     }
 
     // -- Interaction -----------------------------------------------------------
@@ -212,6 +241,9 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
         }
 
         TilePresentation presentation = computePresentation(state);
+        if (state != null) {
+            sLastRequestedState = state;
+        }
 
         tile.setState(presentation.state);
         tile.setLabel(presentation.label);
@@ -293,17 +325,42 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
         return (now - lastClickTime) >= CLICK_DEBOUNCE_MS;
     }
 
+    public static boolean isSettledTileState(@Nullable JellyfinController.State state) {
+        if (state == null) return false;
+        switch (state) {
+            case RUNNING:
+            case STOPPED:
+            case FAILED:
+            case CRASHED:
+            case CRASH_LOOP:
+                return true;
+            case UNINITIALIZED:
+            case INITIALIZING:
+            case STARTING:
+            case STOPPING:
+            default:
+                return false;
+        }
+    }
+
     public static boolean shouldRequestTileUpdate(@Nullable JellyfinController.State lastState,
                                                   @Nullable JellyfinController.State nextState) {
-        if (nextState == null) return false;
+        return shouldRequestTileUpdate(lastState, nextState, false);
+    }
+
+    public static boolean shouldRequestTileUpdate(@Nullable JellyfinController.State lastState,
+                                                  @Nullable JellyfinController.State nextState,
+                                                  boolean isTileListening) {
+        if (!isSettledTileState(nextState)) return false;
+        if (isTileListening) return false;
         return lastState != nextState;
     }
 
     // -- Static Invocation Helpers ---------------------------------------------
 
     /**
-     * Broadcasts a tile update request only when Jellyfin state changed so ACTIVE_TILE
-     * does not wake SystemUI or respawn the app process on redundant UI refreshes.
+     * Broadcasts a tile update request only for settled state transitions when no tile
+     * instance is actively listening, avoiding redundant SystemUI binds on vivo Android 16.
      */
     public static void requestTileUpdate(@Nullable Context context) {
         JellyfinController controller = JellyfinController.getInstance();
@@ -313,7 +370,8 @@ public class FishbowlQuickSettingsTileService extends TileService implements Jel
     public static void requestTileUpdate(@Nullable Context context,
                                          @Nullable JellyfinController.State nextState) {
         if (context == null) return;
-        if (!shouldRequestTileUpdate(sLastRequestedState, nextState)) return;
+        boolean listening = sListeningCount.get() > 0;
+        if (!shouldRequestTileUpdate(sLastRequestedState, nextState, listening)) return;
         sLastRequestedState = nextState;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
