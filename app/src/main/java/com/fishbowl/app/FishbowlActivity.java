@@ -70,7 +70,7 @@ public final class FishbowlActivity extends AppCompatActivity
         implements JellyfinController.Listener, JellyfinController.LogListener {
 
     private static final String TAG = "FishbowlActivity";
-    private static final long HEALTH_POLL_INTERVAL_MS = 4000L;
+    private static final long HEALTH_POLL_INTERVAL_MS = 8000L;
     private static final long LOG_THROTTLE_MS = 150L;
 
     private JellyfinController controller;
@@ -601,15 +601,17 @@ public final class FishbowlActivity extends AppCompatActivity
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setBackgroundColor(UiStyle.COLOR_BG);
         nav.setPadding(UiStyle.dp(this, 16), UiStyle.dp(this, 4), UiStyle.dp(this, 16), UiStyle.dp(this, 4));
-        addNavTab(nav, 0, R.drawable.ic_home);
-        addNavTab(nav, 2, R.drawable.ic_activity);
-        addNavTab(nav, 3, R.drawable.ic_settings);
+        addNavTab(nav, 0, R.drawable.ic_home, "Home");
+        addNavTab(nav, 2, R.drawable.ic_activity, "Logs, Terminal & Benchmarks");
+        addNavTab(nav, 3, R.drawable.ic_settings, "Settings");
         return nav;
     }
 
-    private void addNavTab(LinearLayout parent, int tabIndex, int iconRes) {
+    private void addNavTab(LinearLayout parent, int tabIndex, int iconRes, String label) {
         FrameLayout tab = new FrameLayout(this);
         tab.setTag(tabIndex);
+        tab.setContentDescription(label);
+        tab.setFocusable(true);
         tab.setPadding(0, UiStyle.dp(this, 4), 0, UiStyle.dp(this, 4));
         tab.setOnClickListener(v -> {
             if (activeTab != tabIndex) {
@@ -622,6 +624,7 @@ public final class FishbowlActivity extends AppCompatActivity
         ImageView icon = new ImageView(this);
         icon.setTag("icon");
         icon.setImageResource(iconRes);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(UiStyle.dp(this, 22), UiStyle.dp(this, 22));
         iconParams.gravity = Gravity.CENTER;
         tab.addView(icon, iconParams);
@@ -639,6 +642,7 @@ public final class FishbowlActivity extends AppCompatActivity
             Object tagVal = tab.getTag();
             int tabIndex = (tagVal instanceof Integer) ? (Integer) tagVal : i;
             boolean selected = (tabIndex == activeTab);
+            tab.setSelected(selected);
             if (icon != null) {
                 icon.setColorFilter(selected ? Color.WHITE : UiStyle.COLOR_MUTED_TEXT);
                 icon.setScaleX(selected ? 1.05f : 1.0f);

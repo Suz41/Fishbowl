@@ -84,8 +84,9 @@ public class Phase81And83ReliabilityTest {
 
     @Test
     public void testDecodingCodecListAndLiveRestorePatch() throws Exception {
-        List<String> decs = JellyfinEncodingConfig.decodingCodecListFromVerified("h264_mediacodec,hevc_mediacodec");
+        List<String> decs = JellyfinEncodingConfig.decodingCodecListFromVerified("h264_mediacodec,hevc_mediacodec,vp9_mediacodec,av1_mediacodec");
         assertEquals(Arrays.asList("h264", "hevc"), decs);
+        assertTrue(JellyfinEncodingConfig.decodingCodecListFromVerified("vp9_mediacodec,av1_mediacodec").isEmpty());
         assertTrue(JellyfinEncodingConfig.decodingCodecListFromVerified("").isEmpty());
 
         JSONObject live = new JSONObject();

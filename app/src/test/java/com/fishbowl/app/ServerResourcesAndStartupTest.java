@@ -64,8 +64,9 @@ public class ServerResourcesAndStartupTest {
         assertEquals(5000L, ServerResources.pollDelayMs(true, false, false, 300_000L));
         assertEquals(15000L, ServerResources.pollDelayMs(false, false));
         assertEquals(15000L, ServerResources.pollDelayMs(false, false, false, 30_000L));
-        assertEquals(30000L, ServerResources.pollDelayMs(false, false, false, 60_000L));
-        assertEquals(15000L, ServerResources.pollDelayMs(false, false, true, 300_000L));
+        assertEquals(45000L, ServerResources.pollDelayMs(false, false, false, 60_000L));
+        assertEquals(15000L, ServerResources.pollDelayMs(false, false, true, 299_999L));
+        assertEquals(30000L, ServerResources.pollDelayMs(false, false, true, 300_000L));
         assertEquals(30000L, ServerResources.pollDelayMs(false, true));
     }
 

@@ -608,12 +608,11 @@ public final class JellyfinEncodingConfig {
     /** Maps verified `*_mediacodec` decoder names to Jellyfin `HardwareDecodingCodecs` ids. */
     public static List<String> decodingCodecListFromVerified(String verifiedDecCsv) {
         List<String> out = new ArrayList<>();
-        if (verifiedDecCsv == null || verifiedDecCsv.trim().isEmpty()) return out;
-        String lower = verifiedDecCsv.toLowerCase(Locale.US);
+        String sanitized = com.fishbowl.app.core.NativeRuntimeCandidate.sanitizeOptInAllowlist(verifiedDecCsv);
+        if (sanitized.isEmpty()) return out;
+        String lower = sanitized.toLowerCase(Locale.US);
         if (lower.contains("h264")) out.add("h264");
         if (lower.contains("hevc")) out.add("hevc");
-        if (lower.contains("vp9")) out.add("vp9");
-        if (lower.contains("av1")) out.add("av1");
         return out;
     }
 
@@ -994,7 +993,8 @@ public final class JellyfinEncodingConfig {
         public boolean enableDecodingColorDepth10Hevc = true;
         public boolean enableDecodingColorDepth10Vp9 = true;
         public boolean enableDecodingColorDepth10HevcRemux = true;
-        public List<String> hardwareDecodingCodecs = new ArrayList<>(Arrays.asList("h264", "hevc", "vp9", "av1"));
+        // Default only to codecs qualified for hardware MediaCodec on mobile SoCs (VP9/AV1 stay SW).
+        public List<String> hardwareDecodingCodecs = new ArrayList<>(Arrays.asList("h264", "hevc"));
         public boolean hardwareDecodingCodecsExplicit = false;
         public boolean allowHevcEncoding = false;
         public boolean allowAv1Encoding = false;

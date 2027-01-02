@@ -1056,6 +1056,56 @@ public final class DiagnosticHistory {
         }
     }
 
+    public static final class ModeDurationTotals {
+        public final long directPlayMs;
+        public final long directStreamMs;
+        public final long audioOnlyMs;
+        public final long hwVideoMs;
+        public final long swVideoMs;
+        public final long unbucketedMs;
+
+        public ModeDurationTotals(long directPlayMs, long directStreamMs, long audioOnlyMs,
+                                  long hwVideoMs, long swVideoMs, long unbucketedMs) {
+            this.directPlayMs = Math.max(0L, directPlayMs);
+            this.directStreamMs = Math.max(0L, directStreamMs);
+            this.audioOnlyMs = Math.max(0L, audioOnlyMs);
+            this.hwVideoMs = Math.max(0L, hwVideoMs);
+            this.swVideoMs = Math.max(0L, swVideoMs);
+            this.unbucketedMs = Math.max(0L, unbucketedMs);
+        }
+
+        public boolean hasAny() {
+            return directPlayMs > 0L || directStreamMs > 0L || audioOnlyMs > 0L
+                    || hwVideoMs > 0L || swVideoMs > 0L || unbucketedMs > 0L;
+        }
+    }
+
+    static ModeDurationTotals buildModeDurationTotals(JSONArray reports) {
+        long dp = 0L, ds = 0L, ao = 0L, hw = 0L, sw = 0L, unbucketed = 0L;
+        if (reports != null) {
+            for (int i = 0; i < reports.length(); i++) {
+                JSONObject r = reports.optJSONObject(i);
+                if (r == null) continue;
+                long rdp = Math.max(0L, r.optLong("directPlayMs", 0L));
+                long rds = Math.max(0L, r.optLong("directStreamMs", 0L));
+                long rao = Math.max(0L, r.optLong("audioOnlyTranscodeMs", 0L));
+                long rhw = Math.max(0L, r.optLong("hwVideoTranscodeMs", 0L));
+                long rsw = Math.max(0L, r.optLong("swVideoTranscodeMs", 0L));
+                dp += rdp;
+                ds += rds;
+                ao += rao;
+                hw += rhw;
+                sw += rsw;
+                long bucketSum = rdp + rds + rao + rhw + rsw;
+                long totalDur = Math.max(0L, r.optLong("durationMs", 0L));
+                if (totalDur > bucketSum + 2_000L) {
+                    unbucketed += (totalDur - bucketSum);
+                }
+            }
+        }
+        return new ModeDurationTotals(dp, ds, ao, hw, sw, unbucketed);
+    }
+
     public static final class PlaybackPathStat {
         public final String path;
         public final int sessions;
@@ -1413,6 +1463,7 @@ public final class DiagnosticHistory {
         public final java.util.List<HwSwComparisonCard> hwSwComparisons;
         public final java.util.List<PlaybackPathStat> pathBreakdown;
         public final java.util.List<MetricRow> codecCapabilities;
+        public final ModeDurationTotals modeDurationTotals;
         public BenchViewData(String deviceLabel, String countsLine, int totalMovies, int totalStarts,
                              java.util.List<String> activeNow,
                              java.util.List<MetricRow> healthRows,
@@ -1427,7 +1478,8 @@ public final class DiagnosticHistory {
                     memoryPowerRows, libraryTranscodeRows, movies, firstVsLatest, otherComparisons,
                     starts, speedTests, java.util.Collections.emptyList(),
                     java.util.Collections.emptyList(), java.util.Collections.emptyList(),
-                    java.util.Collections.emptyList());
+                    java.util.Collections.emptyList(),
+                    new ModeDurationTotals(0L, 0L, 0L, 0L, 0L, 0L));
         }
         public BenchViewData(String deviceLabel, String countsLine, int totalMovies, int totalStarts,
                              java.util.List<String> activeNow,
@@ -1443,6 +1495,26 @@ public final class DiagnosticHistory {
                              java.util.List<HwSwComparisonCard> hwSwComparisons,
                              java.util.List<PlaybackPathStat> pathBreakdown,
                              java.util.List<MetricRow> codecCapabilities) {
+            this(deviceLabel, countsLine, totalMovies, totalStarts, activeNow, healthRows,
+                    memoryPowerRows, libraryTranscodeRows, movies, firstVsLatest, otherComparisons,
+                    starts, speedTests, conclusions, hwSwComparisons, pathBreakdown, codecCapabilities,
+                    new ModeDurationTotals(0L, 0L, 0L, 0L, 0L, 0L));
+        }
+        public BenchViewData(String deviceLabel, String countsLine, int totalMovies, int totalStarts,
+                             java.util.List<String> activeNow,
+                             java.util.List<MetricRow> healthRows,
+                             java.util.List<MetricRow> memoryPowerRows,
+                             java.util.List<MetricRow> libraryTranscodeRows,
+                             java.util.List<MovieCard> movies,
+                             java.util.List<ComparisonRow> firstVsLatest,
+                             java.util.List<ComparisonRow> otherComparisons,
+                             java.util.List<StartEntry> starts,
+                             java.util.List<MetricRow> speedTests,
+                             java.util.List<String> conclusions,
+                             java.util.List<HwSwComparisonCard> hwSwComparisons,
+                             java.util.List<PlaybackPathStat> pathBreakdown,
+                             java.util.List<MetricRow> codecCapabilities,
+                             ModeDurationTotals modeDurationTotals) {
             this.deviceLabel = deviceLabel; this.countsLine = countsLine;
             this.totalMovies = totalMovies; this.totalStarts = totalStarts;
             this.activeNow = activeNow; this.healthRows = healthRows;
@@ -1451,6 +1523,7 @@ public final class DiagnosticHistory {
             this.otherComparisons = otherComparisons; this.starts = starts; this.speedTests = speedTests;
             this.conclusions = conclusions; this.hwSwComparisons = hwSwComparisons;
             this.pathBreakdown = pathBreakdown; this.codecCapabilities = codecCapabilities;
+            this.modeDurationTotals = modeDurationTotals;
         }
     }
 
@@ -1751,11 +1824,12 @@ public final class DiagnosticHistory {
             if (ffmpegJobCount > 0 || logCounts.scannedAtMs > 0L) {
                 String val = ffmpegJobCount + " FFmpeg job" + (ffmpegJobCount == 1 ? "" : "s")
                         + (logCounts.trakt422Count > 0 ? " · " + logCounts.trakt422Count + " Trakt.dll 422s" : "");
-                String note = logCounts.fontDirWarnCount > 0
-                        ? "Font path warnings: " + logCounts.fontDirWarnCount + " (fallback active)"
-                        : "Short jobs do not prove client playback";
-                libraryRows.add(new MetricRow("Runtime Log Notes", val, note,
-                        logCounts.trakt422Count > 0 ? 2 : 0));
+                String note = logCounts.trakt422Count > 0
+                        ? "Third-party Trakt.dll rejection (not a Fishbowl server fault)"
+                        : (logCounts.fontDirWarnCount > 0
+                                ? "Font path warnings: " + logCounts.fontDirWarnCount + " (fallback active)"
+                                : "Short jobs do not prove client playback");
+                libraryRows.add(new MetricRow("Runtime Log Notes", val, note, 0));
             }
 
             // All movies (newest first, up to 120)
@@ -1883,6 +1957,7 @@ public final class DiagnosticHistory {
             java.util.List<ComparisonRow> firstVsLatest = buildFirstVsLatestRows(baselines, events, samples, benchmarks, reports);
             java.util.List<HwSwComparisonCard> hwSwCards = buildHwSwComparisons(benchmarks);
             java.util.List<PlaybackPathStat> pathStats = buildPlaybackPathBreakdown(reports);
+            ModeDurationTotals modeTotals = buildModeDurationTotals(reports);
             java.util.List<String> conclusions = buildPerformanceConclusions(hwSwCards, pathStats, crashes, lmk);
             java.util.List<MetricRow> capRows = new java.util.ArrayList<>();
             JSONObject latestInv = null;
@@ -1929,7 +2004,7 @@ public final class DiagnosticHistory {
             return new BenchViewData(deviceLabel, countsLine, reports.length(), startEvents.size(),
                     safeActive, healthRows, memoryPowerRows, libraryRows, movieCards,
                     firstVsLatest, otherComparisons, startEntries, speedRows,
-                    conclusions, hwSwCards, pathStats, capRows);
+                    conclusions, hwSwCards, pathStats, capRows, modeTotals);
         }
     }
 
@@ -2579,7 +2654,7 @@ public final class DiagnosticHistory {
         return value + unit;
     }
 
-    private static String formatDurationShort(long ms) {
+    public static String formatDurationShort(long ms) {
         long totalSec = Math.max(0L, ms / 1000L);
         long h = totalSec / 3600L;
         long m = (totalSec % 3600L) / 60L;
@@ -3272,6 +3347,16 @@ public final class DiagnosticHistory {
                                     .append(" (").append(v.note).append(")\n");
                         }
                     }
+                }
+                ModeDurationTotals expModeTotals = buildModeDurationTotals(reports);
+                if (expModeTotals.hasAny()) {
+                    out.append("\nACTUAL DURATION BY MODE\n");
+                    if (expModeTotals.directPlayMs > 0L) out.append("Direct Play: ").append(formatDurationShort(expModeTotals.directPlayMs)).append('\n');
+                    if (expModeTotals.directStreamMs > 0L) out.append("Remux: ").append(formatDurationShort(expModeTotals.directStreamMs)).append('\n');
+                    if (expModeTotals.audioOnlyMs > 0L) out.append("Audio-Only: ").append(formatDurationShort(expModeTotals.audioOnlyMs)).append('\n');
+                    if (expModeTotals.hwVideoMs > 0L) out.append("HW Video Transcode: ").append(formatDurationShort(expModeTotals.hwVideoMs)).append('\n');
+                    if (expModeTotals.swVideoMs > 0L) out.append("SW Video Transcode: ").append(formatDurationShort(expModeTotals.swVideoMs)).append('\n');
+                    if (expModeTotals.unbucketedMs > 0L) out.append("Legacy/Unbucketed: ").append(formatDurationShort(expModeTotals.unbucketedMs)).append('\n');
                 }
                 java.util.List<PlaybackPathStat> expPaths = buildPlaybackPathBreakdown(reports);
                 if (!expPaths.isEmpty()) {

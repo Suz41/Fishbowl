@@ -1951,6 +1951,7 @@ public class JellyfinController {
         process.destroy();
 
         boolean exited = false;
+        long sigtermBeginNs = System.nanoTime();
         try {
             exited = com.fishbowl.app.core.AndroidCompat.waitFor(process, STOP_TIMEOUT_S, TimeUnit.SECONDS);
             if (!exited) {
@@ -1961,6 +1962,7 @@ public class JellyfinController {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        long sigtermWaitMs = Math.max(0L, (System.nanoTime() - sigtermBeginNs) / 1_000_000L);
 
         boolean portStillBound;
         synchronized (this) {
@@ -1974,19 +1976,16 @@ public class JellyfinController {
         JSONObject stopEvent = DiagnosticHistory.entry("jellyfin_stop_requested");
         Integer observedExit = null;
         try { observedExit = process.exitValue(); } catch (IllegalThreadStateException ignored) {}
-        long stopDurationMs = Math.max(0L, (System.nanoTime() - stopBeginNs) / 1_000_000L);
-        DiagnosticHistory.put(stopEvent, "exitCode", observedExit);
-        DiagnosticHistory.put(stopEvent, "durationMs", stopDurationMs);
-        DiagnosticHistory.put(stopEvent, "portReleased", !portStillBound);
-        DiagnosticHistory.put(stopEvent, "appInForeground", com.fishbowl.app.diagnostics.PerformanceSampler.isAppForeground());
-        DiagnosticHistory.put(stopEvent, "forceKillRequested", !exited);
-        DiagnosticHistory.eventAsync(appContext, stopEvent);
         BackupRestoreManager.autoBackupJellyfinDatabase(appContext);
+        long orphanBeginNs = System.nanoTime();
         try {
             int orphans = com.fishbowl.app.process.ProcessPortHelper.cleanupOrphanJellyfinFfmpeg();
             if (orphans > 0) Log.i(TAG, "Cleaned up " + orphans + " orphan FFmpeg process(es) after stop");
         } catch (Throwable ignored) {}
+        long orphanCleanupMs = Math.max(0L, (System.nanoTime() - orphanBeginNs) / 1_000_000L);
+        long pruneMs = 0L;
         if (!portStillBound) {
+            long pruneBeginNs = System.nanoTime();
             try {
                 long freeBytes = getAvailableInternalStorageMb() * 1024L * 1024L;
                 int removed = com.fishbowl.app.core.HostMaintenance.pruneSegmentsForStorage(
@@ -1995,7 +1994,18 @@ public class JellyfinController {
             } catch (Exception ex) {
                 Log.w(TAG, "Post-stop transcode cleanup skipped", ex);
             }
+            pruneMs = Math.max(0L, (System.nanoTime() - pruneBeginNs) / 1_000_000L);
         }
+        long stopDurationMs = Math.max(0L, (System.nanoTime() - stopBeginNs) / 1_000_000L);
+        DiagnosticHistory.put(stopEvent, "exitCode", observedExit);
+        DiagnosticHistory.put(stopEvent, "durationMs", stopDurationMs);
+        DiagnosticHistory.put(stopEvent, "sigtermWaitMs", sigtermWaitMs);
+        DiagnosticHistory.put(stopEvent, "orphanCleanupMs", orphanCleanupMs);
+        DiagnosticHistory.put(stopEvent, "pruneMs", pruneMs);
+        DiagnosticHistory.put(stopEvent, "portReleased", !portStillBound);
+        DiagnosticHistory.put(stopEvent, "appInForeground", com.fishbowl.app.diagnostics.PerformanceSampler.isAppForeground());
+        DiagnosticHistory.put(stopEvent, "forceKillRequested", !exited);
+        DiagnosticHistory.eventAsync(appContext, stopEvent);
         if (canCacheShutdown(exited, exited ? process.exitValue() : -1, portStillBound)) {
             recordCleanDbSignature(appContext);
         }

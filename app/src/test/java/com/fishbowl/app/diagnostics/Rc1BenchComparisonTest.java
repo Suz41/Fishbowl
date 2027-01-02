@@ -110,4 +110,37 @@ public class Rc1BenchComparisonTest {
         assertTrue(conclusions.stream().anyMatch(s -> s.contains("Direct Play")));
         assertTrue(conclusions.stream().anyMatch(s -> s.contains("0 crashes")));
     }
+
+    @Test
+    public void benchmarkRunnerParsesChildPidAndVmHwm() {
+        assertEquals(12345, BenchmarkRunner.parseProcessPid("Process[pid=12345, hasExited=false]"));
+        assertEquals(-1, BenchmarkRunner.parseProcessPid("no pid here"));
+        assertEquals(42112L, BenchmarkRunner.parseVmHwmKiB("VmHWM:\t   42112 kB\nVmRSS:\t   31000 kB\n"));
+        assertEquals(31000L, BenchmarkRunner.parseVmHwmKiB("VmRSS:\t   31000 kB\n"));
+        assertEquals(-1L, BenchmarkRunner.parseVmHwmKiB("Name:\tffmpeg\n"));
+    }
+
+    @Test
+    public void modeDurationTotalsSeparateActualBucketsAndLegacyUnbucketed() throws Exception {
+        JSONArray reports = new JSONArray()
+                .put(new JSONObject()
+                        .put("durationMs", 120_000L)
+                        .put("directPlayMs", 90_000L)
+                        .put("audioOnlyTranscodeMs", 30_000L))
+                .put(new JSONObject()
+                        .put("durationMs", 100_000L)
+                        .put("hwVideoTranscodeMs", 40_000L)
+                        .put("swVideoTranscodeMs", 60_000L))
+                .put(new JSONObject()
+                        .put("durationMs", 50_000L)
+                        .put("directStreamMs", 10_000L));
+        DiagnosticHistory.ModeDurationTotals totals = DiagnosticHistory.buildModeDurationTotals(reports);
+        assertTrue(totals.hasAny());
+        assertEquals(90_000L, totals.directPlayMs);
+        assertEquals(10_000L, totals.directStreamMs);
+        assertEquals(30_000L, totals.audioOnlyMs);
+        assertEquals(40_000L, totals.hwVideoMs);
+        assertEquals(60_000L, totals.swVideoMs);
+        assertEquals(40_000L, totals.unbucketedMs);
+    }
 }

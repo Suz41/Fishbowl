@@ -114,6 +114,51 @@ public final class BenchmarkRunner {
         Integer exitCode;
         String output = "";
         long elapsedMs;
+        long procVmHwmKiB = -1L;
+    }
+
+    static int parseProcessPid(String processToString) {
+        if (processToString == null || processToString.isEmpty()) return -1;
+        Matcher m = Pattern.compile("\\bpid=(\\d+)\\b").matcher(processToString);
+        if (!m.find()) return -1;
+        try {
+            int pid = Integer.parseInt(m.group(1));
+            return pid > 0 ? pid : -1;
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
+
+    /** Extracts child VmHWM (peak RSS in KiB), falling back to VmRSS if HWM is absent. */
+    static long parseVmHwmKiB(String procStatusText) {
+        if (procStatusText == null || procStatusText.isEmpty()) return -1L;
+        Matcher hwm = Pattern.compile("(?m)^VmHWM:\\s+(\\d+)\\s+kB\\b").matcher(procStatusText);
+        if (hwm.find()) {
+            try { return Long.parseLong(hwm.group(1)); } catch (NumberFormatException ignored) {}
+        }
+        Matcher rss = Pattern.compile("(?m)^VmRSS:\\s+(\\d+)\\s+kB\\b").matcher(procStatusText);
+        if (rss.find()) {
+            try { return Long.parseLong(rss.group(1)); } catch (NumberFormatException ignored) {}
+        }
+        return -1L;
+    }
+
+    private static long readProcPeakRssKiB(int pid) {
+        if (pid <= 0) return -1L;
+        File statusFile = new File("/proc/" + pid + "/status");
+        if (!statusFile.isFile()) return -1L;
+        StringBuilder sb = new StringBuilder(1024);
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new java.io.FileInputStream(statusFile)))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("VmHWM:") || line.startsWith("VmRSS:")) {
+                    sb.append(line).append('\n');
+                }
+            }
+        } catch (Exception ignored) {
+            return -1L;
+        }
+        return parseVmHwmKiB(sb.toString());
     }
 
     private static Result execute(Context context, List<String> args, long timeoutMs) {
@@ -133,6 +178,9 @@ public final class BenchmarkRunner {
             builder.environment().put("HOME", AppPaths.getHomeDir().getAbsolutePath());
             builder.environment().put("TMPDIR", context.getCacheDir().getAbsolutePath());
             proc = builder.start();
+            int childPid = parseProcessPid(proc.toString());
+            long initialRss = readProcPeakRssKiB(childPid);
+            if (initialRss > result.procVmHwmKiB) result.procVmHwmKiB = initialRss;
             final Process running = proc;
             reader = new Thread(() -> {
                 try (BufferedReader stream = new BufferedReader(new InputStreamReader(running.getInputStream()))) {
@@ -144,6 +192,8 @@ public final class BenchmarkRunner {
             reader.start();
             long nextSafetyCheck = SystemClock.elapsedRealtime();
             while (isProcessAlive(proc)) {
+                long sampleRss = readProcPeakRssKiB(childPid);
+                if (sampleRss > result.procVmHwmKiB) result.procVmHwmKiB = sampleRss;
                 long now = SystemClock.elapsedRealtime();
                 if (CANCELLED.get()) { result.status = "cancelled"; break; }
                 if (now - start > timeoutMs) { result.status = "timeout"; break; }
@@ -190,6 +240,24 @@ public final class BenchmarkRunner {
         Double value = null;
         while (m.find()) value = Double.parseDouble(m.group(1));
         return value;
+    }
+
+    /**
+     * Prefers child `/proc/<pid>/status` VmHWM because forked children on Linux/Android can inherit
+     * the parent app's `ru_maxrss` across execve(), producing identical misleading readings.
+     */
+    private static void applyPeakRssMetrics(JSONObject item, Result result) {
+        Double ffmpegMaxRss = lastNumber(result.output, "maxrss");
+        if (ffmpegMaxRss != null) {
+            DiagnosticHistory.put(item, "ffmpegMaxRssKiB", ffmpegMaxRss);
+        }
+        if (result.procVmHwmKiB > 0L) {
+            DiagnosticHistory.put(item, "peakRssKiB", result.procVmHwmKiB);
+            DiagnosticHistory.put(item, "peakRssSource", "proc_vmhwm");
+        } else if (ffmpegMaxRss != null) {
+            DiagnosticHistory.put(item, "peakRssKiB", ffmpegMaxRss);
+            DiagnosticHistory.put(item, "peakRssSource", "ffmpeg_maxrss");
+        }
     }
 
     /** Parses FFmpeg `-benchmark` summary line (`bench: utime=Xs stime=Ys rtime=Zs`). */
@@ -314,7 +382,7 @@ public final class BenchmarkRunner {
                     ? frames / wallSeconds : null);
             DiagnosticHistory.put(item, "reportedFps", lastNumber(result.output, "fps"));
             DiagnosticHistory.put(item, "speedX", lastNumber(result.output, "speed"));
-            DiagnosticHistory.put(item, "peakRssKiB", lastNumber(result.output, "maxrss"));
+            applyPeakRssMetrics(item, result);
             applyBenchCpuMetrics(item, result.output);
             DiagnosticHistory.put(item, "deviceAfter", PerformanceSampler.deviceState(app));
             if ("failed".equals(result.status) || "launch_failed".equals(result.status))
@@ -611,7 +679,7 @@ public final class BenchmarkRunner {
                     DiagnosticHistory.put(item, "ffmpegWallSeconds", wall);
                     DiagnosticHistory.put(item, "fps", frames != null && wall != null && wall > 0 ? frames / wall : null);
                     DiagnosticHistory.put(item, "speedX", lastNumber(decoded.output, "speed"));
-                    DiagnosticHistory.put(item, "peakRssKiB", lastNumber(decoded.output, "maxrss"));
+                    applyPeakRssMetrics(item, decoded);
                     applyBenchCpuMetrics(item, decoded.output);
                     if ("failed".equals(decoded.status) || "launch_failed".equals(decoded.status))
                         DiagnosticHistory.put(item, "failureCategory", failureCategory(decoded.output));

@@ -1509,6 +1509,26 @@ class LogsScreen(
             )
 
             val pathBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            if (data.modeDurationTotals.hasAny()) {
+                val md = data.modeDurationTotals
+                val dParts = ArrayList<String>()
+                if (md.directPlayMs > 0L) dParts.add("DP ${DiagnosticHistory.formatDurationShort(md.directPlayMs)}")
+                if (md.directStreamMs > 0L) dParts.add("Remux ${DiagnosticHistory.formatDurationShort(md.directStreamMs)}")
+                if (md.audioOnlyMs > 0L) dParts.add("Audio ${DiagnosticHistory.formatDurationShort(md.audioOnlyMs)}")
+                if (md.hwVideoMs > 0L) dParts.add("HW ${DiagnosticHistory.formatDurationShort(md.hwVideoMs)}")
+                if (md.swVideoMs > 0L) dParts.add("SW ${DiagnosticHistory.formatDurationShort(md.swVideoMs)}")
+                if (md.unbucketedMs > 0L) dParts.add("Legacy ${DiagnosticHistory.formatDurationShort(md.unbucketedMs)}")
+                addMetricRow(
+                    pathBody,
+                    DiagnosticHistory.MetricRow(
+                        "Actual Duration by Mode",
+                        dParts.size.toString() + " buckets",
+                        dParts.joinToString(" · "),
+                        0
+                    ),
+                    false
+                )
+            }
             if (data.pathBreakdown.isEmpty()) {
                 pathBody.addView(TextView(activity).apply {
                     text = "Play media to populate Full HW / Full SW / Hybrid / Audio-Only / Remux / Direct Play stats."
@@ -1525,7 +1545,7 @@ class LogsScreen(
                     addMetricRow(
                         pathBody,
                         DiagnosticHistory.MetricRow(ps.path, String.format(Locale.US, "%.1f stalls", ps.avgStalls), parts.joinToString(" · "), ps.tone),
-                        idx > 0
+                        idx > 0 || data.modeDurationTotals.hasAny()
                     )
                 }
             }

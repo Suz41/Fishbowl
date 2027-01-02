@@ -210,10 +210,13 @@ object AndroidLocalDeviceInspector {
     }
 
     private fun isHardwareAcceleratedCompat(info: MediaCodecInfo): Boolean {
+        val n = info.name.lowercase(Locale.ROOT)
+        if (com.fishbowl.app.core.DeviceCapabilityModel.isSoftwareCodecName(n)) return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            info.isHardwareAccelerated
+            val canon = info.canonicalName.orEmpty().lowercase(Locale.ROOT)
+            info.isHardwareAccelerated && !info.isSoftwareOnly
+                && !com.fishbowl.app.core.DeviceCapabilityModel.isSoftwareCodecName(canon)
         } else {
-            val n = info.name.lowercase(Locale.ROOT)
             !n.startsWith("omx.google.") && !n.startsWith("c2.android.")
         }
     }

@@ -87,12 +87,13 @@ object ServerResources {
     fun pollDelayMs(active: Boolean, severeHeat: Boolean): Long =
         pollDelayMs(active, severeHeat, true, 0L)
 
-    /** Adaptive idle polling: stays 5s during active playback, halves wakeups when idle with screen off. */
+    /** Adaptive idle polling: stays 5s during active playback, backs off when idle to cut wakeups. */
     @JvmStatic
     fun pollDelayMs(active: Boolean, severeHeat: Boolean, screenInteractive: Boolean, idleMs: Long): Long = when {
         active -> 5_000L
         severeHeat -> 30_000L
-        !screenInteractive && idleMs >= 60_000L -> 30_000L
+        !screenInteractive && idleMs >= 60_000L -> 45_000L
+        screenInteractive && idleMs >= 300_000L -> 30_000L
         else -> 15_000L
     }
 
