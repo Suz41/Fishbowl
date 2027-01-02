@@ -7,8 +7,8 @@
   "minAndroidApi": 24,
   "targetAndroidApi": 35,
   "xzLevel": 7,
-  "totalCompressedBytes": 108990580,
-  "totalUncompressedBytes": 343419648,
+  "totalCompressedBytes": 108991228,
+  "totalUncompressedBytes": 343419664,
   "entryCount": 3087,
   "components": {
     "jellyfinServer": {
@@ -31,7 +31,7 @@
     },
     "jellyfinWeb": {
       "version": "12.4.0",
-      "source": "bundled-baseline-8b220fce8b4f9cf3ea9ea57c98b4ac3257b8fecfc9e9038703ef85c88af99499"
+      "source": "repo.jellyfin.org/jellyfin-web_12.4+deb12_all.deb (commit 0a580ce8df, changes-sha256 e32e0a76732d99c2619e01dcb7c1910cb97f7798c3d53d3cdec7ab78a40df908)"
     },
     "dotnetRuntime": {
       "version": "10.0.16-2",
@@ -108,15 +108,15 @@
     },
     {
       "id": "web",
-      "archiveSha256": "6dfbabe81a796e277846e7315cbc9d314393deeff379775cb26ecce61fd78ffd",
-      "compressedBytes": 31912620,
-      "uncompressedBytes": 57737643,
+      "archiveSha256": "b4963965ec0e5e6d45dd965cf289ae8fb594df1f341fad006871fe03acb053f2",
+      "compressedBytes": 31913268,
+      "uncompressedBytes": 57737659,
       "entryCount": 2363,
       "parts": [
         {
           "name": "runtime-web.tar.xz",
-          "bytes": 31912620,
-          "sha256": "6dfbabe81a796e277846e7315cbc9d314393deeff379775cb26ecce61fd78ffd"
+          "bytes": 31913268,
+          "sha256": "b4963965ec0e5e6d45dd965cf289ae8fb594df1f341fad006871fe03acb053f2"
         }
       ]
     }
