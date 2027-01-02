@@ -85,6 +85,33 @@ class HomeScreen(
             }
         }
 
+        /** Compact uptime for idle Home display: avoids 1 Hz RenderThread redraws once past 60s. */
+        @JvmStatic
+        fun formatIdleUptime(uptimeSeconds: Long): String {
+            val safe = maxOf(0L, uptimeSeconds)
+            val h = safe / 3600
+            val m = (safe % 3600) / 60
+            return when {
+                h > 0 -> String.format(Locale.ROOT, "%dh %dm", h, m)
+                m > 0 -> String.format(Locale.ROOT, "%dm", m)
+                else -> String.format(Locale.ROOT, "%ds", safe)
+            }
+        }
+
+        /** Next tick aligned to 5s during the first minute and 60s once running for >= 1 min. */
+        @JvmStatic
+        fun nextUptimeTickDelayMs(uptimeSeconds: Long, elapsedSinceAnchorMs: Long): Long {
+            val safeSec = maxOf(0L, uptimeSeconds)
+            val safeElapsed = maxOf(0L, elapsedSinceAnchorMs)
+            return if (safeSec < 60L) {
+                (5_000L - (safeElapsed % 5_000L)).coerceIn(500L, 5_000L)
+            } else {
+                val secIntoMinute = safeSec % 60L
+                val msIntoMinute = (secIntoMinute * 1_000L) + (safeElapsed % 1_000L)
+                (60_000L - msIntoMinute).coerceIn(1_000L, 60_000L)
+            }
+        }
+
         @JvmStatic
         fun classifyError(
             state: JellyfinController.State,
@@ -228,9 +255,11 @@ class HomeScreen(
             }
             val elapsedMs = (SystemClock.elapsedRealtime() - uptimeAnchorElapsedMs).coerceAtLeast(0L)
             val liveSec = uptimeAnchorSeconds + (elapsedMs / 1000L)
-            healthUptimeText?.text = formatUptime(liveSec)
-            val nextTickMs = (1000L - (elapsedMs % 1000L)).coerceIn(200L, 1000L)
-            uptimeHandler.postDelayed(this, nextTickMs)
+            val nextLabel = formatIdleUptime(liveSec)
+            if (healthUptimeText?.text?.toString() != nextLabel) {
+                healthUptimeText?.text = nextLabel
+            }
+            uptimeHandler.postDelayed(this, nextUptimeTickDelayMs(liveSec, elapsedMs))
         }
     }
 
@@ -379,7 +408,7 @@ class HomeScreen(
         }
         refreshJellyfinSessionsAsync()
         val elapsedSinceLib = SystemClock.elapsedRealtime() - lastLibraryFetchElapsedMs
-        if (!hasFetchedLibraryForCurrentRun || elapsedSinceLib >= 60_000L) {
+        if (!hasFetchedLibraryForCurrentRun || elapsedSinceLib >= 5L * 60_000L) {
             refreshJellyfinLibraryAsync(force = false)
         }
     }
@@ -537,9 +566,12 @@ class HomeScreen(
             uptimeHandler.removeCallbacks(uptimeTickerRunnable)
             uptimeAnchorSeconds = if (ctrl?.state == JellyfinController.State.RUNNING) safeSec else -1L
             uptimeAnchorElapsedMs = SystemClock.elapsedRealtime()
-            healthUptimeText?.text = formatUptime(safeSec)
+            val lbl = formatIdleUptime(safeSec)
+            if (healthUptimeText?.text?.toString() != lbl) {
+                healthUptimeText?.text = lbl
+            }
             if (ctrl?.state == JellyfinController.State.RUNNING && safeSec == 0L) {
-                uptimeHandler.postDelayed(uptimeTickerRunnable, 1000L)
+                uptimeHandler.postDelayed(uptimeTickerRunnable, 5_000L)
             }
             return
         }
@@ -549,16 +581,19 @@ class HomeScreen(
         } else {
             -10L
         }
-        // Keep the smooth 1s anchor unless the server actually drifted >2s or restarted.
+        // Keep the anchor unless the server actually drifted >2s or restarted.
         if (uptimeAnchorSeconds < 0L || kotlin.math.abs(safeSec - predictedSec) > 2L) {
             uptimeAnchorSeconds = safeSec
             uptimeAnchorElapsedMs = nowMs
-            healthUptimeText?.text = formatUptime(safeSec)
+            val lbl = formatIdleUptime(safeSec)
+            if (healthUptimeText?.text?.toString() != lbl) {
+                healthUptimeText?.text = lbl
+            }
         }
         uptimeHandler.removeCallbacks(uptimeTickerRunnable)
         val elapsedMs = (SystemClock.elapsedRealtime() - uptimeAnchorElapsedMs).coerceAtLeast(0L)
-        val nextTickMs = (1000L - (elapsedMs % 1000L)).coerceIn(200L, 1000L)
-        uptimeHandler.postDelayed(uptimeTickerRunnable, nextTickMs)
+        val liveSec = uptimeAnchorSeconds + (elapsedMs / 1000L)
+        uptimeHandler.postDelayed(uptimeTickerRunnable, nextUptimeTickDelayMs(liveSec, elapsedMs))
     }
 
     fun updateEndpoints(rawLan: String?, rawTailscale: String?) {

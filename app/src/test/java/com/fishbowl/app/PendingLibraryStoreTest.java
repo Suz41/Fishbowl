@@ -160,4 +160,15 @@ public class PendingLibraryStoreTest {
         assertTrue(libs.get(0).getLocations().contains("/storage/emulated/0/FishbowlMedia/Movies"));
         assertTrue(libs.get(0).getLocations().contains("/storage/emulated/0/ExtraMovies"));
     }
+
+    @Test
+    public void shouldSkipRedundantServerStartScan_respectsWindowAndChanges() {
+        long now = 2_000_000L;
+        assertTrue(PendingLibraryStore.shouldSkipRedundantServerStartScan("server_start", false, now - 60_000L, now));
+        assertFalse(PendingLibraryStore.shouldSkipRedundantServerStartScan("server_start", true, now - 60_000L, now));
+        assertFalse(PendingLibraryStore.shouldSkipRedundantServerStartScan("server_start", false, 0L, now));
+        assertFalse(PendingLibraryStore.shouldSkipRedundantServerStartScan("server_start", false, now - 31L * 60_000L, now));
+        assertFalse(PendingLibraryStore.shouldSkipRedundantServerStartScan("drive_returned", false, now - 60_000L, now));
+        assertFalse(PendingLibraryStore.shouldSkipRedundantServerStartScan("manual", false, now - 60_000L, now));
+    }
 }

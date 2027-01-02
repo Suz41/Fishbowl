@@ -90,6 +90,19 @@ public class Phase6UiAndLifecycleTest {
     }
 
     @Test
+    public void testHomeScreenIdleUptimeFormattingAndTickBackoff() {
+        assertEquals("0s", HomeScreen.formatIdleUptime(-5L));
+        assertEquals("45s", HomeScreen.formatIdleUptime(45L));
+        assertEquals("2m", HomeScreen.formatIdleUptime(125L));
+        assertEquals("1h 1m", HomeScreen.formatIdleUptime(3661L));
+        assertEquals(5000L, HomeScreen.nextUptimeTickDelayMs(10L, 0L));
+        assertEquals(3000L, HomeScreen.nextUptimeTickDelayMs(12L, 2000L));
+        assertEquals(60000L, HomeScreen.nextUptimeTickDelayMs(60L, 0L));
+        assertEquals(45000L, HomeScreen.nextUptimeTickDelayMs(75L, 0L));
+        assertEquals(44500L, HomeScreen.nextUptimeTickDelayMs(75L, 500L));
+    }
+
+    @Test
     public void testHomeScreenClassifyErrorUserFriendlyMessages() {
         HomeScreen.ErrorSummary lowSpace = HomeScreen.classifyError(
                 JellyfinController.State.FAILED,

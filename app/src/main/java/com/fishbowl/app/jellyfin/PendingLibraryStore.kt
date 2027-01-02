@@ -37,7 +37,9 @@ object PendingLibraryStore {
     private const val PREFS_NAME = "fishbowl_pending_libraries"
     private const val KEY_PENDING_OPS = "pending_ops_json"
     private const val KEY_CACHED_LIBRARIES = "cached_libraries_json"
-    private const val AUTO_SCAN_COOLDOWN_MS = 15_000L
+    private const val KEY_LAST_FULL_SCAN_WALL_MS = "last_full_scan_wall_ms"
+    private const val AUTO_SCAN_COOLDOWN_MS = 60_000L
+    private const val SERVER_START_SKIP_WINDOW_MS = 30L * 60L * 1000L
 
     const val OP_ADD = "ADD"
     const val OP_REMOVE = "REMOVE"
@@ -500,8 +502,20 @@ object PendingLibraryStore {
     private val deferredWorkerQueued = AtomicBoolean(false)
 
     @JvmStatic
+    fun shouldSkipRedundantServerStartScan(
+        reason: String,
+        hasPendingOrChanged: Boolean,
+        lastConfirmedFullScanWallMs: Long,
+        nowWallMs: Long
+    ): Boolean {
+        if (reason != "server_start" || hasPendingOrChanged) return false
+        if (lastConfirmedFullScanWallMs <= 0L || nowWallMs < lastConfirmedFullScanWallMs) return false
+        return (nowWallMs - lastConfirmedFullScanWallMs) < SERVER_START_SKIP_WINDOW_MS
+    }
+
+    @JvmStatic
     fun requestAutoScan(reason: String) {
-        if (reason == "server_start" || reason == "drive_returned" || reason == "drive_recheck") {
+        if (reason == "drive_returned" || reason == "drive_recheck") {
             lastConfirmedFullScanElapsedMs = -1L
         }
         while (true) {
@@ -664,9 +678,18 @@ object PendingLibraryStore {
 
             val changed = (adds + removes) > 0
             val nowMs = SystemClock.elapsedRealtime()
-            val shouldScan = reason == "drive_returned" || changed ||
+            val nowWallMs = System.currentTimeMillis()
+            val lastFullWallMs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong(KEY_LAST_FULL_SCAN_WALL_MS, 0L)
+            val skipRedundantStart = shouldSkipRedundantServerStartScan(
+                reason, pending.isNotEmpty() || changed, lastFullWallMs, nowWallMs
+            )
+            if (skipRedundantStart) {
+                Log.i(TAG, "Skipping redundant server_start full scan (last confirmed full scan ${(nowWallMs - lastFullWallMs) / 1000L}s ago, no pending changes)")
+            }
+            val shouldScan = !skipRedundantStart && (reason == "drive_returned" || changed ||
                 (triggerScanWhenEmpty && (reason == "server_start" || reason == "drive_recheck" ||
-                    lastAutoScanElapsedMs == 0L || nowMs - lastAutoScanElapsedMs >= AUTO_SCAN_COOLDOWN_MS))
+                    lastAutoScanElapsedMs == 0L || nowMs - lastAutoScanElapsedMs >= AUTO_SCAN_COOLDOWN_MS)))
             var scanStarted = false
             if (shouldScan && !JellyfinLibrarySync.isScanInProgress()) {
                 lastAutoScanElapsedMs = nowMs
@@ -680,6 +703,8 @@ object PendingLibraryStore {
                     else JellyfinLibrarySync.runFullScan(appCtx, scanProgressBridge(), false)
                 if (!quick && report.success && report.errors.isEmpty()) {
                     lastConfirmedFullScanElapsedMs = SystemClock.elapsedRealtime()
+                    appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putLong(KEY_LAST_FULL_SCAN_WALL_MS, System.currentTimeMillis()).apply()
                 }
                 // A failed quick scan must not establish a new reuse window.
                 if (quick && (!report.success || report.errors.isNotEmpty())) lastConfirmedFullScanElapsedMs = -1L
