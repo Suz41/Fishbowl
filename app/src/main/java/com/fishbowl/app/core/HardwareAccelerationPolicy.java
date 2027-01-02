@@ -306,7 +306,7 @@ public final class HardwareAccelerationPolicy {
         return DeviceCapabilityModel.currentDeviceFingerprint(context, ffmpegSig, ffprobeSig, libavSig, codecCfg);
     }
 
-    static String extractMediaCodecComponentName(String ffmpegOutput) {
+    public static String extractMediaCodecComponentName(String ffmpegOutput) {
         if (ffmpegOutput == null || ffmpegOutput.isEmpty()) return "";
         Matcher m = MEDIACODEC_STARTED.matcher(ffmpegOutput);
         if (m.find()) return m.group(1).trim().toLowerCase(Locale.US);
@@ -427,7 +427,7 @@ public final class HardwareAccelerationPolicy {
         return new SelfCheckResult(okDec, okEnc, ffSig, capFp, componentNames, notes.toString());
     }
 
-    static boolean mentionsSoftwareMediaCodecFallback(String ffmpegOutput) {
+    public static boolean mentionsSoftwareMediaCodecFallback(String ffmpegOutput) {
         if (ffmpegOutput == null || ffmpegOutput.isEmpty()) return false;
         String lower = ffmpegOutput.toLowerCase(Locale.US);
         return lower.contains("c2.android.")

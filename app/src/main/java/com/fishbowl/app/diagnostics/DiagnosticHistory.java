@@ -1251,20 +1251,51 @@ public final class DiagnosticHistory {
         java.util.Map<String, JSONObject> latestNativeHwDec = new java.util.LinkedHashMap<>();
         JSONObject latestEncHw = null, latestEncSw = null;
 
+        // Guard against historical *_mediacodec rows where a device lacked genuine HW decode (e.g. AV1 on SM6450).
+        java.util.Set<String> inventoryHwDecs = null;
+        for (int i = benchmarks.length() - 1; i >= 0; i--) {
+            JSONObject inv = benchmarks.optJSONObject(i);
+            if (inv != null && "codec_inventory".equals(inv.optString("type"))) {
+                JSONArray arr = inv.optJSONArray("androidHardwareCodecs");
+                if (arr != null && arr.length() > 0) {
+                    inventoryHwDecs = new java.util.HashSet<>();
+                    for (int j = 0; j < arr.length(); j++) {
+                        JSONObject c = arr.optJSONObject(j);
+                        if (c == null || c.optBoolean("encoder")) continue;
+                        if (c.has("hardwareAccelerated") && !c.optBoolean("hardwareAccelerated")) continue;
+                        if (c.optBoolean("softwareOnly")) continue;
+                        String shortC = c.optString("codec", "").toLowerCase(java.util.Locale.US);
+                        if (!shortC.isEmpty()) inventoryHwDecs.add(shortC);
+                    }
+                }
+                break;
+            }
+        }
+
         for (int i = benchmarks.length() - 1; i >= 0; i--) {
             JSONObject b = benchmarks.optJSONObject(i);
             if (b == null || !"completed".equals(b.optString("status"))) continue;
             String type = b.optString("type", "");
             if ("synthetic_encode".equals(type)) {
                 String enc = b.optString("encoder", "");
-                if ("h264_mediacodec".equals(enc) && latestEncHw == null) latestEncHw = b;
-                else if ("libx264".equals(enc) && latestEncSw == null) latestEncSw = b;
+                if ("h264_mediacodec".equals(enc) && !"sw_codec2_fallback".equals(b.optString("processingPath")) && latestEncHw == null) {
+                    latestEncHw = b;
+                } else if ("libx264".equals(enc) && latestEncSw == null) {
+                    latestEncSw = b;
+                }
             } else if ("ffmpeg_decode".equals(type)) {
                 String sc = b.optString("sourceCodec", "");
                 String be = b.optString("backend", "");
                 if (!sc.isEmpty()) {
-                    if ("software".equals(be) && !latestSwDec.containsKey(sc)) latestSwDec.put(sc, b);
-                    else if ("ffmpeg_mediacodec".equals(be) && !latestFfHwDec.containsKey(sc)) latestFfHwDec.put(sc, b);
+                    if ("software".equals(be) && !latestSwDec.containsKey(sc)) {
+                        latestSwDec.put(sc, b);
+                    } else if ("ffmpeg_mediacodec".equals(be) && !latestFfHwDec.containsKey(sc)) {
+                        boolean hwSupportedByInv = inventoryHwDecs == null
+                                || inventoryHwDecs.contains(sc.toLowerCase(java.util.Locale.US));
+                        if (hwSupportedByInv) {
+                            latestFfHwDec.put(sc, b);
+                        }
+                    }
                 }
             } else if ("android_decode".equals(type)) {
                 String sc = b.optString("sourceCodec", "");

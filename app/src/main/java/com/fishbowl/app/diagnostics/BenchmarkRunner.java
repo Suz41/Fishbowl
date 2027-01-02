@@ -332,9 +332,50 @@ public final class BenchmarkRunner {
         return "ffmpeg_error";
     }
 
+    static String classifyMediaCodecEncodePath(String encoderName, String ffmpegOutput, boolean hasAndroidHwEncoder) {
+        if ("libx264".equals(encoderName)) return "full_sw";
+        if (encoderName != null && encoderName.endsWith("_mediacodec")) {
+            if (!hasAndroidHwEncoder
+                    || com.fishbowl.app.core.HardwareAccelerationPolicy.mentionsSoftwareMediaCodecFallback(ffmpegOutput)) {
+                return "sw_codec2_fallback";
+            }
+            return "hybrid_encode";
+        }
+        return "hybrid_encode";
+    }
+
+    static String classifyMediaCodecDecodeBackend(String decoderName, String swDecoder,
+                                                    String ffmpegOutput, boolean hasAndroidHwCodec) {
+        if (decoderName != null && decoderName.equals(swDecoder)) return "software";
+        if (decoderName != null && decoderName.endsWith("_mediacodec")) {
+            if (!hasAndroidHwCodec
+                    || com.fishbowl.app.core.HardwareAccelerationPolicy.mentionsSoftwareMediaCodecFallback(ffmpegOutput)) {
+                return "ffmpeg_mediacodec_sw_fallback";
+            }
+            return "ffmpeg_mediacodec";
+        }
+        return "ffmpeg_v4l2m2m";
+    }
+
+    private static java.util.Set<String> probeAndroidHwCodecs(boolean wantEncoder) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        try {
+            java.util.List<com.fishbowl.app.core.DeviceCapabilityModel.CodecEntry> entries =
+                    NativeDecodeProbe.probeCodecEntries(
+                            new String[]{"video/avc", "video/hevc", "video/x-vnd.on2.vp9", "video/av01"});
+            for (com.fishbowl.app.core.DeviceCapabilityModel.CodecEntry c : entries) {
+                if (c.encoder == wantEncoder && c.hardwareAccelerated && !c.softwareOnly && !c.shortCodec.isEmpty()) {
+                    out.add(c.shortCodec);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
     private static String runEncodeSuiteInternal(Context app, String runId, String ffmpegVersion,
                                                  ProgressListener progressListener) {
         String message = null;
+        java.util.Set<String> androidHwEncoders = probeAndroidHwCodecs(true);
         for (String encoder : new String[]{"libx264", "h264_v4l2m2m", "h264_mediacodec"}) {
             String block = unsafeReason(app);
             if (block != null) return "Benchmark stopped: " + block.replace('_', ' ');
@@ -382,6 +423,12 @@ public final class BenchmarkRunner {
                     ? frames / wallSeconds : null);
             DiagnosticHistory.put(item, "reportedFps", lastNumber(result.output, "fps"));
             DiagnosticHistory.put(item, "speedX", lastNumber(result.output, "speed"));
+            DiagnosticHistory.put(item, "processingPath",
+                    classifyMediaCodecEncodePath(encoder, result.output, androidHwEncoders.contains("h264")));
+            if (encoder.endsWith("_mediacodec")) {
+                String comp = com.fishbowl.app.core.HardwareAccelerationPolicy.extractMediaCodecComponentName(result.output);
+                if (!comp.isEmpty()) DiagnosticHistory.put(item, "mediacodecComponent", comp);
+            }
             applyPeakRssMetrics(item, result);
             applyBenchCpuMetrics(item, result.output);
             DiagnosticHistory.put(item, "deviceAfter", PerformanceSampler.deviceState(app));
@@ -637,6 +684,7 @@ public final class BenchmarkRunner {
                 name.startsWith("fishbowl-decode-fixture-") && (name.endsWith(".mp4") || name.endsWith(".webm")));
         if (stale != null) for (File old : stale) old.delete();
 
+        java.util.Set<String> androidHwDecoders = probeAndroidHwCodecs(false);
         for (String codec : new String[]{"h264", "hevc", "vp9", "av1"}) {
             String block = unsafeReason(app);
             if (block != null) return "Decoder tests stopped: " + block.replace('_', ' ');
@@ -664,15 +712,22 @@ public final class BenchmarkRunner {
                     DiagnosticHistory.put(item, "chipset", DiagnosticHistory.chipsetLabel());
                     DiagnosticHistory.put(item, "decoder", decoder);
                     DiagnosticHistory.put(item, "codec", codec);
-                    DiagnosticHistory.put(item, "backend", decoder.equals(swDecoder) ? "software"
-                            : decoder.endsWith("_mediacodec") ? "ffmpeg_mediacodec" : "ffmpeg_v4l2m2m");
-                    DiagnosticHistory.put(item, "processingPath", decoder.equals(swDecoder) ? "full_sw" : "full_hw");
-                    DiagnosticHistory.put(item, "ffmpegVersion", ffmpegVersion);
                     Result decoded = execute(app, decoderArguments(decoder, fixture), 30_000);
+                    boolean hasHwDec = androidHwDecoders.contains(codec);
+                    String backend = classifyMediaCodecDecodeBackend(decoder, swDecoder, decoded.output, hasHwDec);
+                    DiagnosticHistory.put(item, "backend", backend);
+                    DiagnosticHistory.put(item, "processingPath",
+                            "software".equals(backend) ? "full_sw"
+                                    : ("ffmpeg_mediacodec_sw_fallback".equals(backend) ? "sw_codec2_fallback" : "full_hw"));
+                    if (decoder.endsWith("_mediacodec")) {
+                        String comp = com.fishbowl.app.core.HardwareAccelerationPolicy.extractMediaCodecComponentName(decoded.output);
+                        if (!comp.isEmpty()) DiagnosticHistory.put(item, "mediacodecComponent", comp);
+                    }
                     Double frames = lastNumber(decoded.output, "frame");
                     if ("completed".equals(decoded.status) && (frames == null || frames != DECODE_FRAMES))
                         decoded.status = "incomplete_output";
                     DiagnosticHistory.put(item, "exitCode", decoded.exitCode);
+                    DiagnosticHistory.put(item, "ffmpegVersion", ffmpegVersion);
                     DiagnosticHistory.put(item, "elapsedMs", decoded.elapsedMs);
                     DiagnosticHistory.put(item, "frames", frames);
                     Double wall = lastNumber(decoded.output, "rtime");

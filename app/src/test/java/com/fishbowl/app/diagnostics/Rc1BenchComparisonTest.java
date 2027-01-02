@@ -143,4 +143,34 @@ public class Rc1BenchComparisonTest {
         assertEquals(60_000L, totals.swVideoMs);
         assertEquals(40_000L, totals.unbucketedMs);
     }
+
+    @Test
+    public void mediaCodecClassificationExcludesSoftwareFallbackAndAv1WithoutHw() throws Exception {
+        assertEquals("software", BenchmarkRunner.classifyMediaCodecDecodeBackend("libdav1d", "libdav1d", "", false));
+        assertEquals("ffmpeg_mediacodec_sw_fallback",
+                BenchmarkRunner.classifyMediaCodecDecodeBackend("av1_mediacodec", "libdav1d", "", false));
+        assertEquals("ffmpeg_mediacodec_sw_fallback",
+                BenchmarkRunner.classifyMediaCodecDecodeBackend("h264_mediacodec", "h264", "Using c2.android.avc.decoder", true));
+        assertEquals("ffmpeg_mediacodec",
+                BenchmarkRunner.classifyMediaCodecDecodeBackend("vp9_mediacodec", "vp9", "Using c2.qti.vp9.decoder", true));
+        assertEquals("sw_codec2_fallback",
+                BenchmarkRunner.classifyMediaCodecEncodePath("h264_mediacodec", "Using c2.android.avc.encoder", true));
+        assertEquals("hybrid_encode",
+                BenchmarkRunner.classifyMediaCodecEncodePath("h264_mediacodec", "Using c2.qti.avc.encoder", true));
+
+        JSONArray arr = new JSONArray()
+                .put(new JSONObject().put("type", "codec_inventory").put("androidHardwareCodecs", new JSONArray()
+                        .put(new JSONObject().put("codec", "vp9").put("encoder", false).put("hardwareAccelerated", true).put("softwareOnly", false))))
+                .put(new JSONObject().put("type", "ffmpeg_decode").put("status", "completed").put("backend", "software")
+                        .put("sourceCodec", "av1").put("decoder", "libdav1d").put("width", 1280).put("height", 720).put("speedX", 4.0))
+                .put(new JSONObject().put("type", "ffmpeg_decode").put("status", "completed").put("backend", "ffmpeg_mediacodec")
+                        .put("sourceCodec", "av1").put("decoder", "av1_mediacodec").put("width", 1280).put("height", 720).put("speedX", 1.8))
+                .put(new JSONObject().put("type", "ffmpeg_decode").put("status", "completed").put("backend", "software")
+                        .put("sourceCodec", "vp9").put("decoder", "vp9").put("width", 1280).put("height", 720).put("speedX", 15.0))
+                .put(new JSONObject().put("type", "ffmpeg_decode").put("status", "completed").put("backend", "ffmpeg_mediacodec")
+                        .put("sourceCodec", "vp9").put("decoder", "vp9_mediacodec").put("width", 1280).put("height", 720).put("speedX", 6.0));
+        List<DiagnosticHistory.HwSwComparisonCard> cards = DiagnosticHistory.buildHwSwComparisons(arr);
+        assertEquals(1, cards.size());
+        assertEquals("VP9", cards.get(0).codec);
+    }
 }
