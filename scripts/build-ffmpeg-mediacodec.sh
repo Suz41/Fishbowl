@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible cross-compile recipe for standalone jellyfin-ffmpeg 8.1.3-2 on Android ARM64
+# Reproducible cross-compile recipe for standalone jellyfin-ffmpeg 8.1.4-1 on Android ARM64
 # with NDK AMediaCodec enabled (no root or V4L2; runtime validation required).
 #
 # Run on Linux x86_64 or GitHub Actions ubuntu-latest (with Android NDK r29 installed).
@@ -7,7 +7,7 @@
 #
 # Usage:
 #   export ANDROID_NDK_HOME=/path/to/android-ndk-r29   # tested target: 29.0.14206865
-#   export FFMPEG_SRC=/path/to/jellyfin-ffmpeg-8.1.3-2
+#   export FFMPEG_SRC=/path/to/jellyfin-ffmpeg-8.1.4-1
 #   export DEPS_PREFIX=/path/to/termux-arm64-prefix    # headers/libs matching bundled runtime
 #   export OUT_PREFIX=/path/to/out/opt/jellyfin
 #   bash scripts/build-ffmpeg-mediacodec.sh
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to Android NDK r29 (29.0.14206865)}"
-: "${FFMPEG_SRC:?Set FFMPEG_SRC to extracted jellyfin-ffmpeg 8.1.3-2 source tree}"
+: "${FFMPEG_SRC:?Set FFMPEG_SRC to extracted jellyfin-ffmpeg 8.1.4-1 source tree}"
 : "${DEPS_PREFIX:?Set DEPS_PREFIX to ARM64 dependency prefix (x264/x265/dav1d/svtav1/vpx/ass/ssl/zimg/opencl)}"
 : "${OUT_PREFIX:?Set OUT_PREFIX to output installation directory}"
 
@@ -51,7 +51,7 @@ mkdir -p "$BUILD_DIR" "$OUT_PREFIX"
 cd "$BUILD_DIR"
 
 # Preserves Android-compatible external codec/filter flags from the prior 7.1.4 build
-# and adds --enable-mediacodec and --enable-jni. Both upstream 8.1.3-2
+# and adds --enable-mediacodec and --enable-jni. Both upstream 8.1.4-1
 # configure require JNI to compile MediaCodec; NDK mode can still be selected at runtime.
 "$FFMPEG_SRC/configure" \
   --prefix="$OUT_PREFIX" \
@@ -70,7 +70,7 @@ cd "$BUILD_DIR"
   --extra-libs="-lmediandk -llog -ldl -landroid-glob" \
   --disable-static \
   --enable-shared \
-  --extra-version=Jellyfin-Fishbowl-8.1.3-2 \
+  --extra-version=Jellyfin-Fishbowl-8.1.4-1 \
   --enable-gpl \
   --enable-version3 \
   --disable-ffplay \

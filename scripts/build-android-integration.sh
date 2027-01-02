@@ -11,7 +11,7 @@ WORK="$ROOT/work"
 OUT="$ROOT/artifact"
 mkdir -p "$WORK" "$OUT/evidence" "$OUT/source" "$OUT/usr"
 TERMUX_REF=f652a35a54e709e2e24e7685f36ef17dc66cdab7
-FFMPEG_REF=7250de8375a4959ac1c25c139ce9789fdac199fb
+FFMPEG_REF=97f6b83c55a4049a96f6358a60c21da14e8b73b6
 OPENSSL_REF=938b2b47eb2a7c2d12fd0f23aa14b560249883ca
 SQLITE_SHA3=d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214
 TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
@@ -142,6 +142,6 @@ python3 "$HERE/prune-runtime-artifacts.py" --usr "$OUT/usr" --readelf "$TC/bin/l
 # Prove FFmpeg loaded the intended SSL ABI at link time (not Android runtime performance).
 "$TC/bin/llvm-readelf" -d "$OUT_PREFIX/lib/libavformat.so" | tee "$OUT/evidence/ffmpeg-ssl-linkage.txt"
 grep -q 'libssl.so.3' "$OUT/evidence/ffmpeg-ssl-linkage.txt"
-printf '%s\n' 'FFmpeg 8.1.3-2; .NET/ASP.NET 10.0.16 Termux Bionic; OpenSSL 3.5.10; SQLite 3.55.0 libe_sqlite3' 'DEVICE AND APK VALIDATION NOT PERFORMED; NOT FOR INSTALLATION' > "$OUT/evidence/status.txt"
+printf '%s\n' 'FFmpeg 8.1.4-1; .NET/ASP.NET 10.0.16 Termux Bionic; OpenSSL 3.5.10; SQLite 3.55.0 libe_sqlite3' 'DEVICE AND APK VALIDATION NOT PERFORMED; NOT FOR INSTALLATION' > "$OUT/evidence/status.txt"
 cp "$HERE/build-android-integration.sh" "$HERE/build-ffmpeg-mediacodec.sh" "$HERE/verify-android-elf.py" "$HERE/prune-system-shadow-links.py" "$HERE/../patches/ffmpeg-mediacodec-hls.patch" "$OUT/source/"
 (cd "$OUT"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS > /dev/null)

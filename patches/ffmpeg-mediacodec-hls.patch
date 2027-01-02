@@ -103,11 +103,11 @@ index 507c48d..a13e1b2 100644
      ret = 0;
  
      av_log(avctx, AV_LOG_TRACE, "receive packet pts %" PRId64 " dts %" PRId64
-@@ -1003,6 +1050,10 @@ static av_cold int mediacodec_close(AVCodecContext *avctx)
+@@ -1003,7 +1050,10 @@ static av_cold int mediacodec_close(AVCodecContext *avctx)
  
      av_bsf_free(&s->bsf);
      av_frame_free(&s->frame);
-+    av_freep(&s->extradata);
+     av_freep(&s->extradata);
 +    s->extradata_size = 0;
 +    av_freep(&s->csd);
 +    s->csd_size = 0;
