@@ -103,6 +103,16 @@ public class Phase6UiAndLifecycleTest {
     }
 
     @Test
+    public void testHomeScreenStopConfirmationOnlyWhenPlaying() {
+        assertFalse(HomeScreen.shouldConfirmStop(0));
+        assertFalse(HomeScreen.shouldConfirmStop(-1));
+        assertTrue(HomeScreen.shouldConfirmStop(1));
+        assertTrue(HomeScreen.shouldConfirmStop(3));
+        assertTrue(HomeScreen.formatStopConfirmMessage(1).contains("1 client"));
+        assertTrue(HomeScreen.formatStopConfirmMessage(3).contains("3 clients"));
+    }
+
+    @Test
     public void testHomeScreenClassifyErrorUserFriendlyMessages() {
         HomeScreen.ErrorSummary lowSpace = HomeScreen.classifyError(
                 JellyfinController.State.FAILED,

@@ -709,6 +709,7 @@ class MkvRepairService : Service() {
                     options
                 )
                 if (!rep.success || rep.tempOutputFile == null) {
+                    MkvRepairEngine.safeDelete(rep.tempOutputFile)
                     failed++
                     results.add(BatchRepairItemResult(src.displayName, src.file.absolutePath, false, null, rep.errorMessage ?: "Repair failed."))
                     continue
@@ -720,8 +721,13 @@ class MkvRepairService : Service() {
                         val doc = outTree.createFile("video/x-matroska", suggested)
                         if (doc != null) {
                             val saved = MkvRepairEngine.saveRepairedCopyToUri(applicationContext, doc.uri, tempOut)
-                            if (saved.isSuccess) Triple(true, doc.uri.toString(), "Saved ${doc.name ?: suggested} (original kept intact)")
-                            else Triple(false, null, saved.exceptionOrNull()?.message ?: "Failed to write SAF copy.")
+                            if (saved.isSuccess) {
+                                Triple(true, doc.uri.toString(), "Saved ${doc.name ?: suggested} (original kept intact)")
+                            } else {
+                                // Remove partial/empty SAF placeholder so failed writes never leave orphan files.
+                                try { doc.delete() } catch (_: Throwable) {}
+                                Triple(false, null, saved.exceptionOrNull()?.message ?: "Failed to write SAF copy.")
+                            }
                         } else {
                             Triple(false, null, "Could not create output document in selected folder.")
                         }

@@ -73,6 +73,17 @@ class HomeScreen(
         private const val STARTUP_READY_GRACE_MS = 1500L
 
         @JvmStatic
+        fun shouldConfirmStop(activePlaybackCount: Int): Boolean = activePlaybackCount > 0
+
+        @JvmStatic
+        fun formatStopConfirmMessage(activePlaybackCount: Int): String =
+            if (activePlaybackCount <= 1) {
+                "1 client is currently playing media. Stopping the server will interrupt playback."
+            } else {
+                "$activePlaybackCount clients are currently playing media. Stopping the server will interrupt playback."
+            }
+
+        @JvmStatic
         fun formatUptime(uptimeSeconds: Long): String {
             val safe = maxOf(0L, uptimeSeconds)
             val h = safe / 3600
@@ -1326,12 +1337,28 @@ class HomeScreen(
         btnStopServer = UiStyle.createActionButton(activity, "STOP", Color.TRANSPARENT, Color.WHITE).apply {
             setOnClickListener {
                 if (!debouncePass()) return@setOnClickListener
-                isRestartInProgress = false
-                hasObservedRestartStopPhase = false
-                UiStyle.applyDockButtonStyle(activity, this, "STOPPING...", 0xFF3F1D24.toInt(), 0xFFF43F5E.toInt(), false)
-                btnPrimaryServer?.isEnabled = false
-                btnScanLibrary?.isEnabled = false
-                onServerAction.onAction(JellyfinServerService.ACTION_STOP_JELLYFIN)
+                val activeCount = JellyfinServerService.getActivePlaybackSessionCount()
+                if (shouldConfirmStop(activeCount)) {
+                    val body = TextView(activity).apply {
+                        text = formatStopConfirmMessage(activeCount)
+                        textSize = 12f
+                        setTextColor(UiStyle.secondaryText(activity))
+                        setPadding(0, UiStyle.dp(activity, 2), 0, UiStyle.dp(activity, 6))
+                    }
+                    UiStyle.showOledDialog(
+                        activity,
+                        "Stop Server?",
+                        "Active playback detected",
+                        body,
+                        "STOP SERVER",
+                        0xFFE11D48.toInt(),
+                        Runnable { performStopServer() },
+                        "CANCEL",
+                        null
+                    )
+                } else {
+                    performStopServer()
+                }
             }
         }
         UiStyle.applyDockButtonStyle(activity, btnStopServer, "STOP", 0xFF18181B.toInt(), 0xFF52525B.toInt(), false)
@@ -1355,6 +1382,17 @@ class HomeScreen(
 
         dock.addView(inner)
         return dock
+    }
+
+    private fun performStopServer() {
+        isRestartInProgress = false
+        hasObservedRestartStopPhase = false
+        btnStopServer?.let { btn ->
+            UiStyle.applyDockButtonStyle(activity, btn, "STOPPING...", 0xFF3F1D24.toInt(), 0xFFF43F5E.toInt(), false)
+        }
+        btnPrimaryServer?.isEnabled = false
+        btnScanLibrary?.isEnabled = false
+        onServerAction.onAction(JellyfinServerService.ACTION_STOP_JELLYFIN)
     }
 
     private fun triggerLibraryScan() {

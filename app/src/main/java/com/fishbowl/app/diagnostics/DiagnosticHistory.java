@@ -1856,7 +1856,7 @@ public final class DiagnosticHistory {
                 String val = ffmpegJobCount + " FFmpeg job" + (ffmpegJobCount == 1 ? "" : "s")
                         + (logCounts.trakt422Count > 0 ? " · " + logCounts.trakt422Count + " Trakt.dll 422s" : "");
                 String note = logCounts.trakt422Count > 0
-                        ? "Third-party Trakt.dll rejection (not a Fishbowl server fault)"
+                        ? "Third-party Trakt.dll rejection · check metadata IDs (not a Fishbowl fault)"
                         : (logCounts.fontDirWarnCount > 0
                                 ? "Font path warnings: " + logCounts.fontDirWarnCount + " (fallback active)"
                                 : "Short jobs do not prove client playback");
