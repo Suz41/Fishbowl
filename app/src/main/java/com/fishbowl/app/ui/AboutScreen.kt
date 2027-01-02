@@ -38,6 +38,7 @@ class AboutScreen(
     private var specsContainer: LinearLayout? = null
     private var btnSettingsRetry: Button? = null
     private var btnSettingsReinstall: Button? = null
+    private var btnCheckRuntimeUpdate: Button? = null
     @Volatile
     private var cachedRuntimeInfo: InstalledRuntimeInfo.Snapshot? = null
 
@@ -202,23 +203,24 @@ class AboutScreen(
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(-1, UiStyle.dp(activity, 34))
         }
-        val btnCheckRuntimeUpdate = Button(activity).apply {
+        val checkBtn = Button(activity).apply {
             UiStyle.styleSecondaryButton(activity, this, "CHECK UPDATE")
             textSize = 9.5f
         }
-        btnCheckRuntimeUpdate.setOnClickListener {
+        btnCheckRuntimeUpdate = checkBtn
+        checkBtn.setOnClickListener {
             if (JellyfinBootstrapper.hasBundledComponentUpdates(activity.applicationContext)) {
                 Toast.makeText(activity, "Applying incremental component update...", Toast.LENGTH_SHORT).show()
                 com.fishbowl.app.JellyfinServerService.ensureForeground(activity)
                 controller?.updateBundledRuntimeIncremental(activity)
             } else {
-                checkForRuntimeUpdateAsync(btnCheckRuntimeUpdate)
+                checkForRuntimeUpdateAsync(checkBtn)
             }
         }
         if (JellyfinBootstrapper.hasBundledComponentUpdates(activity.applicationContext)) {
-            btnCheckRuntimeUpdate.text = "UPDATE BUNDLE"
+            checkBtn.text = "UPDATE BUNDLE"
         }
-        actionPair.addView(btnCheckRuntimeUpdate, LinearLayout.LayoutParams(0, -1, 1.0f).apply {
+        actionPair.addView(checkBtn, LinearLayout.LayoutParams(0, -1, 1.0f).apply {
             rightMargin = UiStyle.dp(activity, 4)
         })
 
@@ -308,6 +310,16 @@ class AboutScreen(
             isEnabled = !busy
         }
         btnSettingsReinstall?.isEnabled = !busy
+        btnCheckRuntimeUpdate?.let { btn ->
+            btn.isEnabled = !busy
+            if (!busy && (btn.text == "UPDATE BUNDLE" || btn.text == "CHECK UPDATE")) {
+                btn.text = if (JellyfinBootstrapper.hasBundledComponentUpdates(activity.applicationContext)) {
+                    "UPDATE BUNDLE"
+                } else {
+                    "CHECK UPDATE"
+                }
+            }
+        }
     }
 
     private fun refreshRuntimeInfoAsync() {

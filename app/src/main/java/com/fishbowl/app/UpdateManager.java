@@ -815,7 +815,11 @@ public final class UpdateManager {
     public java.util.List<ServiceVersionInfo> getUniversalServiceVersionMatrix() {
         java.util.List<ServiceVersionInfo> list = new java.util.ArrayList<>();
         list.add(new ServiceVersionInfo("jellyfin", "Jellyfin Server", "12.4.0", "12.4.0", false,
-                "Official release v12.4.0 active (.NET 10.0.14 ARM64 maintenance update & security patches). Minimum requirements: Android API 24+, ARM64 (aarch64), .NET 10 LTS, FFmpeg 7.x, 1GB free storage. Verified 100% compatible with Fishbowl runtime."));
+                "Official release v12.4.0 active (.NET "
+                        + com.fishbowl.app.install.RuntimeManifest.CURRENT_DOTNET_VERSION
+                        + " ARM64 maintenance update & security patches). Minimum requirements: Android API 24+, ARM64 (aarch64), .NET 10 LTS, FFmpeg "
+                        + com.fishbowl.app.install.RuntimeManifest.CURRENT_FFMPEG_VERSION
+                        + ", 1GB free storage. Verified 100% compatible with Fishbowl runtime."));
         return list;
     }
 
@@ -879,7 +883,8 @@ public final class UpdateManager {
         sb.append("• Android OS: API 24+ (Android 7.0+) -> ").append(apiOk ? "SUPPORTED (API " + apiLevel + ")" : "UNSUPPORTED").append("\n");
         sb.append("• Storage Free Space: >= 1.0 GB -> ").append(storageOk ? "ADEQUATE (" + (freeBytes / (1024 * 1024)) + " MB free)" : "INSUFFICIENT").append("\n");
         sb.append("• .NET 10 LTS Runtime: ").append(dotnetOk ? "READY ($PREFIX/lib/dotnet/dotnet)" : "MISSING").append("\n");
-        sb.append("• FFmpeg 7.x Transcoding Engine: ").append(ffmpegOk ? "READY ($PREFIX/opt/jellyfin/bin/ffmpeg)" : "MISSING").append("\n");
+        sb.append("• FFmpeg ").append(com.fishbowl.app.install.RuntimeManifest.CURRENT_FFMPEG_VERSION)
+                .append(" Transcoding Engine: ").append(ffmpegOk ? "READY ($PREFIX/opt/jellyfin/bin/ffmpeg)" : "MISSING").append("\n");
         sb.append("Compatibility Verdict: ").append(allOk ? "100% Fully Compatible" : "Requirements Check Incomplete");
 
         return new JellyfinCompatibilityReport(allOk, targetVer, arch, isArm64, apiLevel, apiOk,
